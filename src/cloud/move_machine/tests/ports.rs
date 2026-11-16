@@ -36,6 +36,7 @@ fn move_preserves_guest_ports_and_records_a_browser_url_after_readiness() {
         (200, app("stopped", &[8080])),
         (200, app("started", &[8080])),
         (200, app("started", &[8080])),
+        (200, execution()),
         (200, app("started", &[8080])),
         (200, json!({"subject":"test","tenantId":"t-team","tenantStatus":"active","scopes":["machine:read","machine:exec"]}).to_string()),
     ]);
@@ -131,6 +132,7 @@ fn interrupted(root: &Path, url: &str, configured: bool) -> (Backend, Record) {
     let plan = with_ports(root, url);
     fs::copy(root.join("paused.json"), root.join("status.json")).unwrap();
     let mut record = Record::new(plan);
+    record.boot_id = Some(BOOT.into());
     record.stage = "Publishing app ports".into();
     record.checkpoint_file = Some(root.join("saved.checkpoint"));
     record.checkpoint_id = Some("ckpt-owned".into());
@@ -154,6 +156,7 @@ fn lost_port_update_reply_is_reconciled_without_republishing() {
         (200, app("stopped", &[8080])),
         (200, app("started", &[8080])),
         (200, app("started", &[8080])),
+        (200, execution()),
         (200, app("started", &[8080])),
     ]);
     let (mut b, record) = interrupted(root.path(), &url, false);

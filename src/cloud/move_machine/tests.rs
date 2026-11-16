@@ -1,7 +1,29 @@
 use super::*;
-use crate::cloud::tests::{backend, server};
+use crate::cloud::tests::{backend, server_with};
 use crate::runtime::Runtime;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+
+const BOOT: &str = "7f0f9472-3741-48c6-899b-92817f81bedc";
+fn execution() -> String {
+    json!({"checkpointId":"ckpt-owned","requestId":"$REQUEST_ID","machineId":"mach-owned","bootId":BOOT}).to_string()
+}
+fn server(replies: Vec<(u16, String)>) -> (String, mpsc::Receiver<String>, thread::JoinHandle<()>) {
+    server_with(replies, |request, body| {
+        if body.contains("$REQUEST_ID") {
+            assert!(request.starts_with("GET /v1/checkpoints/ckpt-owned/restores/"));
+            assert!(
+                request
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .ends_with("/execution HTTP/1.1")
+            );
+            body.replace("$REQUEST_ID", request.split('/').nth(5).unwrap())
+        } else {
+            body
+        }
+    })
+}
 
 fn fixture(root: &Path, endpoint: &str) -> Plan {
     let checkpoint = root.join("saved.checkpoint");
@@ -19,6 +41,7 @@ fn fixture(root: &Path, endpoint: &str) -> Plan {
         json!({"name":"dev","created_at":42,"state":"paused","checkpoint":checkpoint}).to_string(),
     )
     .unwrap();
+    fs::write(root.join("boot-id"), BOOT).unwrap();
     let executable = root.join("smol");
     fs::write(
         &executable,
@@ -28,6 +51,7 @@ case "$*" in *--help*) echo --json; exit 0;; esac
 printf '%s\n' "$2" >> "$base/commands"
 case "$2" in
 status) cat "$base/status.json";;
+exec) cat "$base/boot-id";;
 pause) cp "$base/paused.json" "$base/status.json"; cat "$base/pause-result.json";;
 resume)
     [ "$*" = "machine resume --local --name dev" ] || exit 82
@@ -70,7 +94,7 @@ esac
     }
 }
 fn identity(tenant: &str) -> String {
-    json!({"subject":"test","tenantId":tenant,"tenantName":"Team","tenantStatus":"active","scopes":["machine:read","machine:create"]}).to_string()
+    json!({"subject":"test","tenantId":tenant,"tenantName":"Team","tenantStatus":"active","scopes":["machine:read","machine:create","machine:exec"]}).to_string()
 }
 fn checkpoint() -> Value {
     json!({"id":"ckpt-owned","machineId":"","status":"available","sizeBytes":4,"arch":"amd64","createdAt":"now"})
@@ -122,6 +146,7 @@ fn reviewed_move_scopes_requests_and_records_ids_before_upload_and_start() {
             200,
             json!({"id":"mach-owned","state":"started","ready":true}).to_string(),
         ),
+        (200, execution()),
     ]);
     let plan = fixture(root.path(), &url);
     let mut backend = backend(&url);
@@ -131,6 +156,9 @@ fn reviewed_move_scopes_requests_and_records_ids_before_upload_and_start() {
         backend
             .move_machine(plan, &mut |stage| {
                 let r = journal(&saved);
+                if stage == "Pausing local execution" {
+                    assert_eq!(r.boot_id.as_deref(), Some(BOOT));
+                }
                 if stage == "Uploading saved execution" {
                     assert_eq!(r.checkpoint_id.as_deref(), Some("ckpt-owned"));
                 }
@@ -156,7 +184,7 @@ fn reviewed_move_scopes_requests_and_records_ids_before_upload_and_start() {
     join.join().unwrap();
     object_join.join().unwrap();
     let rows: Vec<_> = requests.try_iter().collect();
-    assert_eq!(rows.len(), 7);
+    assert_eq!(rows.len(), 8);
     requests_scoped(&rows);
     assert!(rows[4].contains("\"mode\":\"blocked\""));
     let key = record.restore_request_id.as_deref().unwrap();
@@ -507,4 +535,43 @@ fn stopping_upload_retains_owned_checkpoint_without_completing_or_resuming() {
             .unwrap()
             .contains("resume")
     );
+}
+
+#[test]
+fn missing_exec_permission_or_invalid_local_identity_refuses_before_pause() {
+    for scoped in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let mut responses = vec![(
+            200,
+            if scoped {
+                identity("t-team")
+            } else {
+                let mut identity: Value = serde_json::from_str(&identity("t-team")).unwrap();
+                identity["scopes"] = json!(["machine:read", "machine:create"]);
+                identity.to_string()
+            },
+        )];
+        if scoped {
+            responses.push((200, "[]".into()));
+        }
+        let (url, requests, join) = server(responses);
+        let plan = fixture(root.path(), &url);
+        fs::write(root.path().join("boot-id"), "invalid-guest-output").unwrap();
+        let mut b = backend(&url);
+        b.transfer_root = root.path().join("journal");
+        let outcome = b.move_machine(plan, &mut |_| {});
+        if scoped {
+            let record = finished(outcome.unwrap());
+            assert!(!record.complete);
+            assert!(record.error.unwrap().contains("boot identity"));
+            assert!(record.checkpoint_id.is_none());
+        } else {
+            assert!(outcome.is_err());
+        }
+        let commands = fs::read_to_string(root.path().join("commands")).unwrap();
+        assert!(!commands.contains("pause"));
+        assert!(!commands.contains("resume"));
+        join.join().unwrap();
+        assert!(requests.try_iter().all(|r| r.starts_with("GET ")));
+    }
 }

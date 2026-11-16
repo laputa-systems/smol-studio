@@ -1060,6 +1060,12 @@ mod tests {
     pub(super) fn server(
         replies: Vec<(u16, String)>,
     ) -> (String, mpsc::Receiver<String>, thread::JoinHandle<()>) {
+        server_with(replies, |_, body| body)
+    }
+    pub(super) fn server_with(
+        replies: Vec<(u16, String)>,
+        respond: impl Fn(&str, String) -> String + Send + 'static,
+    ) -> (String, mpsc::Receiver<String>, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
         let (tx, rx) = mpsc::channel();
@@ -1091,7 +1097,9 @@ mod tests {
                         }
                     }
                 }
-                let _ = tx.send(String::from_utf8(bytes).unwrap());
+                let request = String::from_utf8(bytes).unwrap();
+                let body = respond(&request, body);
+                let _ = tx.send(request);
                 write!(socket, "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
         });

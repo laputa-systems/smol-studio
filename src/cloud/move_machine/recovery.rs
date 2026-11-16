@@ -98,7 +98,7 @@ impl Backend {
                 "stopped" | "error" if receipt.as_ref().is_some_and(|r| r.pending_checkpoint_id == record.checkpoint_id) => (Some(Continuation::Start), "Continue by starting the restored cloud machine from its saved execution; no second machine will be created.".into()),
                 "stopped" | "error" => (None, "Cloud has not confirmed that this machine still holds the saved execution. It will not be started as a fresh machine; check again or inspect it in Machines.".into()),
                 _ if record.restore_request_id.is_some() && receipt.is_none() => (None, "Cloud has not confirmed the restore receipt yet. Check again; recovery will not create another machine or resume the local source.".into()),
-                "started" | "starting" => (Some(Continuation::Observe), "Continue by checking readiness of the recorded cloud machine; its start request will not be repeated.".into()),
+                "started" | "starting" | "creating" => (Some(Continuation::Observe), "Continue by checking readiness of the recorded cloud machine; its start request will not be repeated.".into()),
                 _ => (None, "The cloud machine is changing state or needs a different lifecycle action; check again or inspect it in Machines.".into()),
             }
         } else if record.machine_id.is_some() {
@@ -121,7 +121,10 @@ impl Backend {
         if let Err(error) = &local {
             continuation = None;
             detail = error.clone();
-        } else if !identity.allows("machine:create") {
+        } else if !record.complete && record.boot_id.is_none() {
+            continuation = None;
+            detail = "This older transfer has no saved guest identity. Preserved execution cannot be verified; inspect both copies before continuing.".into();
+        } else if !identity.allows("machine:create") || !identity.allows("machine:exec") {
             continuation = None;
             detail = "This account allows inspection but not continuing a transfer.".into();
         }
@@ -268,6 +271,8 @@ impl Backend {
         self.transfer_client(&record.plan)?
             .wait_until_ready(&id, Duration::from_secs(600), Duration::from_millis(500))
             .map_err(cloud_error)?;
+        stage(record, journal, report, "Verifying saved execution")?;
+        self.verify_move_execution(record)?;
         self.capture_move_app(record)?;
         transfer::ensure_paused(&record.plan, &path)?;
         self.finish_move_apps(record)?;

@@ -70,6 +70,9 @@ pub struct Record {
     /// Persisted before restore submission; absent on older transfer journals.
     #[serde(default)]
     pub restore_request_id: Option<String>,
+    /// Guest boot identity captured before pausing; absent in older journals.
+    #[serde(default)]
+    pub boot_id: Option<String>,
     pub complete: bool,
     #[serde(default)]
     pub stopped: bool,
@@ -95,6 +98,7 @@ impl Record {
             checkpoint_id: None,
             machine_id: None,
             restore_request_id: None,
+            boot_id: None,
             complete: false,
             stopped: false,
             upload_removed: false,
@@ -209,6 +213,45 @@ pub fn check_cli(runtime: &Runtime, name: &str) -> Result<()> {
     }
     Ok(())
 }
+pub fn execution_identity(plan: &Plan) -> Result<String> {
+    if source(&plan.runtime, &plan.source.name)? != plan.source {
+        return Err("The source machine changed after review. Review the move again.".into());
+    }
+    let bytes = capture(
+        &mut plan.runtime.command(&Operation::Exec {
+            name: plan.source.name.clone(),
+            command:
+                "IFS= read -r boot < /proc/sys/kernel/random/boot_id && printf '%s\n' \"$boot\""
+                    .into(),
+        })?,
+        Duration::from_secs(20),
+        4096,
+        &AtomicBool::new(false),
+    )?;
+    parse_boot_id(&bytes)
+}
+pub(crate) fn parse_boot_id(bytes: &[u8]) -> Result<String> {
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| "Cannot read guest boot identity.")?
+        .trim();
+    if text.len() != 36
+        || !text.bytes().enumerate().all(|(i, b)| {
+            if [8, 13, 18, 23].contains(&i) {
+                b == b'-'
+            } else {
+                b.is_ascii_hexdigit()
+            }
+        })
+        || !text.bytes().any(|b| b.is_ascii_hexdigit() && b != b'0')
+    {
+        return Err(
+            "Cannot read guest boot identity. The transfer cannot verify preserved execution."
+                .into(),
+        );
+    }
+    Ok(text.to_ascii_lowercase())
+}
+
 pub fn pause(plan: &Plan) -> Result<PathBuf> {
     if source(&plan.runtime, &plan.source.name)? != plan.source {
         return Err("The source machine changed after review. Review the move again.".into());
@@ -391,6 +434,113 @@ pub(crate) fn read_small(path: &Path) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "creates an isolated local VM; requires SMOL_STUDIO_SETTINGS_CLI and a working hypervisor"]
+    fn live_boot_identity_survives_pause_but_changes_after_cold_start() {
+        let root = tempfile::Builder::new()
+            .prefix("ss-boot-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let runtime = Runtime {
+            executable: std::env::var_os("SMOL_STUDIO_SETTINGS_CLI")
+                .expect("public CLI")
+                .into(),
+            state_dir: Some(root.path().join("state")),
+        };
+        let name = "studio-boot-owned".to_string();
+        let stopped = AtomicBool::new(false);
+        struct Cleanup(Runtime, String);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let stop = AtomicBool::new(false);
+                for operation in [
+                    Operation::Stop(self.1.clone()),
+                    Operation::Delete(self.1.clone()),
+                ] {
+                    if let Ok(mut command) = self.0.command(&operation) {
+                        let _ = capture(&mut command, Duration::from_secs(60), 64 * 1024, &stop);
+                    }
+                }
+            }
+        }
+        let cleanup = Cleanup(runtime.clone(), name.clone());
+        capture(
+            runtime
+                .command(&Operation::Create(crate::model::NewMachine {
+                    name: name.clone(),
+                    cpus: 1,
+                    memory_mib: 512,
+                    ..Default::default()
+                }))
+                .unwrap()
+                .args(["--storage", "1", "--overlay", "1"]),
+            Duration::from_secs(120),
+            64 * 1024,
+            &stopped,
+        )
+        .unwrap();
+        let start = || {
+            capture(
+                runtime
+                    .command(&Operation::Start(name.clone()))
+                    .unwrap()
+                    .arg("--branchable"),
+                Duration::from_secs(120),
+                64 * 1024,
+                &stopped,
+            )
+            .unwrap()
+        };
+        start();
+        let mut plan = Plan {
+            runtime: runtime.clone(),
+            source: source(&runtime, &name).unwrap(),
+            account: "owned-test".into(),
+            account_label: "Owned test".into(),
+            endpoint: "https://unused.invalid".into(),
+            cloud_name: name.clone(),
+            outbound: false,
+        };
+        let original = execution_identity(&plan).unwrap();
+        let checkpoint = pause(&plan).unwrap();
+        ensure_paused(&plan, &checkpoint).unwrap();
+        capture(
+            &mut runtime.command(&Operation::Resume(name.clone())).unwrap(),
+            Duration::from_secs(120),
+            64 * 1024,
+            &stopped,
+        )
+        .unwrap();
+        plan.source = source(&runtime, &name).unwrap();
+        let resumed = execution_identity(&plan).unwrap();
+        assert_eq!(resumed, original);
+        capture(
+            &mut runtime.command(&Operation::Stop(name.clone())).unwrap(),
+            Duration::from_secs(120),
+            64 * 1024,
+            &stopped,
+        )
+        .unwrap();
+        start();
+        plan.source = source(&runtime, &name).unwrap();
+        let restarted = execution_identity(&plan).unwrap();
+        assert_ne!(restarted, original);
+        println!("original={original} resumed={resumed} cold={restarted}");
+        drop(cleanup);
+        let inventory = capture(
+            &mut runtime.command(&Operation::Refresh).unwrap(),
+            Duration::from_secs(20),
+            64 * 1024,
+            &stopped,
+        )
+        .unwrap();
+        let inventory: serde_json::Value = serde_json::from_slice(&inventory).unwrap();
+        assert!(
+            !inventory.to_string().contains(&name),
+            "owned VM must be removed: {inventory}"
+        );
+    }
+
     fn fixture() -> serde_json::Value {
         serde_json::json!({"name":"dev","created_at":12,"pid":42,"state":"running","cpus":2,"memory_mib":512,"branchable":true,"mounts":0,"image":null})
     }

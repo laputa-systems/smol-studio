@@ -7,6 +7,30 @@ use super::*;
 use crate::machine_transfer::{self as transfer, Journal, Plan, Record};
 
 impl Backend {
+    fn verify_move_execution(&mut self, record: &Record) -> Result<()> {
+        let expected = record.boot_id.as_deref().ok_or("This older transfer has no saved guest identity; preserved execution cannot be verified.")?;
+        let checkpoint = record
+            .checkpoint_id
+            .as_deref()
+            .ok_or("Missing checkpoint ID.")?;
+        let key = record
+            .restore_request_id
+            .as_deref()
+            .ok_or("Missing restore recovery key.")?;
+        let observed = self
+            .transfer_client(&record.plan)?
+            .checkpoint_execution(checkpoint, key)
+            .map_err(cloud_error)?;
+        if Some(&observed.machine_id) != record.machine_id.as_ref() {
+            return Err("Cloud returned a different machine during execution verification.".into());
+        }
+        if transfer::parse_boot_id(observed.boot_id.as_bytes())?
+            != transfer::parse_boot_id(expected.as_bytes())?
+        {
+            return Err("The cloud machine has a different guest boot identity. The saved execution was not preserved; both copies and app addresses have been kept for inspection.".into());
+        }
+        Ok(())
+    }
     fn start_move_execution(&mut self, record: &Record) -> Result<()> {
         let checkpoint = record
             .checkpoint_id
@@ -51,7 +75,10 @@ impl Backend {
         if tenant.is_some() && tenant != identity.tenant_id {
             return Err("Cloud returned a different destination account.".into());
         }
-        if !identity.allows("machine:create") || !identity.allows("machine:read") {
+        if !identity.allows("machine:create")
+            || !identity.allows("machine:read")
+            || !identity.allows("machine:exec")
+        {
             return Err("This account does not allow machine transfers.".into());
         }
         let account = identity
@@ -91,6 +118,7 @@ impl Backend {
         if identity.tenant_id.as_deref() != Some(&plan.account)
             || !identity.allows("machine:create")
             || !identity.allows("machine:read")
+            || !identity.allows("machine:exec")
         {
             return Err("Destination account access changed. Review the move again.".into());
         }
@@ -129,6 +157,8 @@ impl Backend {
         if stop_requested(record, journal, cancel)? {
             return Ok(());
         }
+        record.boot_id = Some(transfer::execution_identity(&record.plan)?);
+        journal.save(record)?;
         stage(record, journal, report, "Pausing local execution")?;
         self.hold_move_apps(record)?;
         let path = transfer::pause(&record.plan)?;
@@ -207,6 +237,8 @@ impl Backend {
                 Duration::from_millis(500),
             )
             .map_err(cloud_error)?;
+        stage(record, journal, report, "Verifying saved execution")?;
+        self.verify_move_execution(record)?;
         self.capture_move_app(record)?;
         transfer::ensure_paused(&record.plan, &path)?;
         self.finish_move_apps(record)?;

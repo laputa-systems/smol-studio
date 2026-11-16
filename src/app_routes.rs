@@ -669,6 +669,9 @@ mod tests {
                 while !stopped.load(Ordering::SeqCst) {
                     match server.accept() {
                         Ok((mut stream, _)) => {
+                            // Accepted sockets inherit nonblocking mode on Windows
+                            // and macOS; the fixture reads a complete HTTP request.
+                            stream.set_nonblocking(false).unwrap();
                             stream
                                 .set_read_timeout(Some(Duration::from_secs(1)))
                                 .unwrap();
