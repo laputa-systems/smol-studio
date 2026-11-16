@@ -70,6 +70,8 @@ pub enum Action {
         tenant: Option<String>,
     },
     Move(Box<crate::machine_transfer::Plan>),
+    InspectMove(String),
+    ContinueMove(String),
     Restore,
     UseCli,
     Login,
@@ -103,6 +105,7 @@ impl Action {
             self,
             Self::Create { .. }
                 | Self::Move(_)
+                | Self::ContinueMove(_)
                 | Self::Machine {
                     action: MachineAction::Start
                         | MachineAction::Stop
@@ -123,6 +126,7 @@ pub enum Event {
     MovePrepared(Box<crate::machine_transfer::Plan>),
     MoveProgress(String),
     MoveFinished(Box<crate::machine_transfer::Record>),
+    MoveInspected(Box<crate::machine_transfer::Recovery>),
     SignedOut,
     Device {
         code: String,
@@ -515,7 +519,10 @@ impl Backend {
                 name,
                 tenant,
             } => self.prepare_move(runtime, name, tenant),
-            Action::Move(_) => Err("Transfer must run on the cloud worker.".into()),
+            Action::InspectMove(id) => self.inspect_move(&id),
+            Action::Move(_) | Action::ContinueMove(_) => {
+                Err("Transfer must run on the cloud worker.".into())
+            }
             Action::Restore => {
                 if crate::preferences::Preferences::load()?.use_cli_session {
                     return self.act(Action::UseCli);
@@ -747,6 +754,12 @@ impl CloudWorker {
                     .map(|p| p.next.saturating_duration_since(Instant::now()))
                     .unwrap_or(Duration::from_secs(86_400));
                 let result = match requests.recv_timeout(wait) {
+                    Ok(Action::ContinueMove(id)) => backend
+                        .continue_move(&id, &mut |stage| {
+                            let _ = responses.send(Event::MoveProgress(stage));
+                            wake();
+                        })
+                        .map(Some),
                     Ok(Action::Move(plan)) => backend
                         .move_machine(*plan, &mut |stage| {
                             let _ = responses.send(Event::MoveProgress(stage));

@@ -109,7 +109,14 @@ impl CloudView {
             }
         );
         let mutation = action.mutates();
-        let transferring = matches!(action, Action::PrepareMove { .. } | Action::Move(_));
+        let transferring = matches!(
+            action,
+            Action::PrepareMove { .. }
+                | Action::Move(_)
+                | Action::InspectMove(_)
+                | Action::ContinueMove(_)
+        );
+        let recovering = matches!(action, Action::InspectMove(_) | Action::ContinueMove(_));
         let creating = matches!(action, Action::Create { .. });
         let loading_logs = matches!(
             action,
@@ -125,6 +132,9 @@ impl CloudView {
                 }
                 self.pending = true;
                 self.transfer.busy = transferring;
+                if recovering {
+                    self.transfer.recovery = None;
+                }
                 self.creating = creating;
                 self.loading_logs = loading_logs;
                 if loading_logs {
@@ -171,7 +181,13 @@ impl CloudView {
                     self.transfer.plan = Some(*plan);
                     self.transfer.stage.clear();
                 }
+                Event::MoveInspected(recovery) => {
+                    self.transfer.record = Some(recovery.record.clone());
+                    self.transfer.recovery = Some(*recovery);
+                    self.transfer.stage.clear();
+                }
                 Event::MoveFinished(record) => {
+                    self.transfer.recovery = None;
                     if record.complete
                         && self
                             .snapshot

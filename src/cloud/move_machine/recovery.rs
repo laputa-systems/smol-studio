@@ -1,0 +1,203 @@
+use super::*;
+use transfer::{Continuation, Recovery};
+
+impl Backend {
+    pub(in crate::cloud) fn inspect_move(&mut self, id: &str) -> Result<Event> {
+        let (_, record) = Journal::load(self.transfer_root.clone(), id)?;
+        self.inspect_move_record(record)
+            .map(|state| Event::MoveInspected(Box::new(state)))
+    }
+
+    fn inspect_move_record(&mut self, record: Record) -> Result<Recovery> {
+        if self.endpoint != record.plan.endpoint {
+            return Err(
+                "Sign in at the original cloud endpoint before recovering this transfer.".into(),
+            );
+        }
+        let identity: Identity =
+            decode(&self.request(Method::GET, "/v1/me", Some(&record.plan.account), None)?)?;
+        if identity.tenant_id.as_deref() != Some(&record.plan.account)
+            || !identity.allows("machine:read")
+        {
+            return Err("This sign-in cannot inspect the transfer's original account.".into());
+        }
+        let local = record.checkpoint_file.as_deref()
+            .ok_or_else(|| "No local checkpoint path was recorded; inspect the local machine before continuing.".to_string())
+            .and_then(|path| transfer::ensure_paused(&record.plan, path));
+        let client = self.transfer_client(&record.plan)?;
+        let machine = if let Some(id) = &record.machine_id {
+            match client.machine(id) {
+                Ok(machine) if machine.id == *id => Some(machine),
+                Ok(_) => return Err("Cloud returned a different machine identity.".into()),
+                Err(e) if e.status() == Some(404) => None,
+                Err(e) => return Err(cloud_error(e)),
+            }
+        } else {
+            None
+        };
+        let checkpoint = if let Some(id) = &record.checkpoint_id {
+            match client.get_checkpoint(id) {
+                Ok(checkpoint) if checkpoint.id == *id => Some(checkpoint),
+                Ok(_) => return Err("Cloud returned a different checkpoint identity.".into()),
+                Err(e) if e.status() == Some(404) => None,
+                Err(e) => return Err(cloud_error(e)),
+            }
+        } else {
+            None
+        };
+        let (mut continuation, mut detail) = if record.complete {
+            (None, "This transfer already completed; use the machine's normal controls for later lifecycle changes.".to_string())
+        } else if let Some(machine) = &machine {
+            match machine.state.as_str() {
+                "stopped" => (Some(Continuation::Start), "Continue by starting the recorded cloud machine; no second machine will be created.".into()),
+                "started" | "starting" => (Some(Continuation::Observe), "Continue by checking readiness of the recorded cloud machine; its start request will not be repeated.".into()),
+                _ => (None, "The cloud machine is changing state or needs a different lifecycle action; check again or inspect it in Machines.".into()),
+            }
+        } else if record.machine_id.is_some() {
+            (None, "The recorded cloud machine no longer exists; recovery will not replace it automatically.".into())
+        } else if matches!(
+            record.stage.as_str(),
+            "Uploading saved execution" | "Validating cloud checkpoint"
+        ) && checkpoint.as_ref().is_some_and(|c| c.status == "available")
+        {
+            (Some(Continuation::Restore), "The checkpoint is available and no restore was attempted; continue by creating and starting the cloud machine.".into())
+        } else if record.stage == "Restoring in cloud" {
+            (None, "The restore reply was lost before its machine ID was saved; check cloud inventory before any new restore, because the first request may still finish.".into())
+        } else {
+            (None, "The upload or pause did not reach a recoverable step; the saved IDs remain available for inspection and cleanup.".into())
+        };
+        if let Err(error) = &local {
+            continuation = None;
+            detail = error.clone();
+        } else if !identity.allows("machine:create") {
+            continuation = None;
+            detail = "This account allows inspection but not continuing a transfer.".into();
+        }
+        Ok(Recovery {
+            local: if local.is_ok() {
+                "Paused at the saved checkpoint"
+            } else {
+                "Needs inspection"
+            }
+            .into(),
+            cloud: machine
+                .as_ref()
+                .map(|m| m.state.clone())
+                .unwrap_or_else(|| {
+                    if record.machine_id.is_some() {
+                        "Not found"
+                    } else {
+                        "No ID recorded"
+                    }
+                    .into()
+                }),
+            checkpoint: checkpoint
+                .as_ref()
+                .map(|c| c.status.clone())
+                .unwrap_or_else(|| {
+                    if record.checkpoint_id.is_some() {
+                        "Not found"
+                    } else {
+                        "No ID recorded"
+                    }
+                    .into()
+                }),
+            record,
+            continuation,
+            detail,
+        })
+    }
+
+    pub(in crate::cloud) fn continue_move(
+        &mut self,
+        id: &str,
+        report: &mut dyn FnMut(String),
+    ) -> Result<Event> {
+        // The UI supplies only a journal ID. Re-read durable ownership and
+        // current account, source and cloud state; never trust stale UI advice.
+        let (journal, record) = Journal::load(self.transfer_root.clone(), id)?;
+        let recovery = self.inspect_move_record(record)?;
+        let Some(continuation) = recovery.continuation else {
+            return Ok(Event::MoveInspected(Box::new(recovery)));
+        };
+        let mut record = recovery.record;
+        record.error = None;
+        let result = self.continue_move_stages(&mut record, &journal, continuation, report);
+        if let Err(error) = result {
+            record.error = Some(error);
+            if let Err(save) = journal.save(&record) {
+                record.error = Some(format!(
+                    "{}\nCould not save the recovery result: {save}",
+                    record.error.as_deref().unwrap()
+                ));
+            }
+        }
+        Ok(Event::MoveFinished(Box::new(record)))
+    }
+
+    fn continue_move_stages(
+        &mut self,
+        record: &mut Record,
+        journal: &Journal,
+        continuation: Continuation,
+        report: &mut dyn FnMut(String),
+    ) -> Result<()> {
+        let path = record
+            .checkpoint_file
+            .clone()
+            .ok_or("Missing local checkpoint path.")?;
+        transfer::ensure_paused(&record.plan, &path)?;
+        if continuation == Continuation::Restore {
+            let client = self.transfer_client(&record.plan)?;
+            if client
+                .machines()
+                .map_err(cloud_error)?
+                .iter()
+                .any(|m| m.name.as_deref() == Some(&record.plan.cloud_name))
+            {
+                return Err(
+                    "A cloud machine now uses this name; inspect it before continuing.".into(),
+                );
+            }
+            stage(record, journal, report, "Restoring in cloud")?;
+            let checkpoint = record
+                .checkpoint_id
+                .as_deref()
+                .ok_or("Missing checkpoint ID.")?;
+            let network = smol_cloud::types::Network {
+                mode: Some(
+                    if record.plan.outbound {
+                        "open"
+                    } else {
+                        "blocked"
+                    }
+                    .into(),
+                ),
+                hosts: vec![],
+                cidrs: vec![],
+            };
+            let machine = client
+                .restore_checkpoint_with_network(checkpoint, &record.plan.cloud_name, &network)
+                .map_err(cloud_error)?;
+            record.machine_id = Some(machine.id);
+        }
+        let id = record
+            .machine_id
+            .clone()
+            .ok_or("Missing cloud machine ID.")?;
+        if continuation != Continuation::Observe {
+            stage(record, journal, report, "Starting cloud machine")?;
+            transfer::ensure_paused(&record.plan, &path)?;
+            self.transfer_client(&record.plan)?
+                .start_ready(&id)
+                .map_err(cloud_error)?;
+        }
+        stage(record, journal, report, "Checking cloud readiness")?;
+        self.transfer_client(&record.plan)?
+            .wait_until_ready(&id, Duration::from_secs(600), Duration::from_millis(500))
+            .map_err(cloud_error)?;
+        transfer::ensure_paused(&record.plan, &path)?;
+        record.complete = true;
+        stage(record, journal, report, "Running in cloud")
+    }
+}

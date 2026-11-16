@@ -37,6 +37,8 @@ pub struct Plan {
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Record {
+    #[serde(default)]
+    pub id: String,
     pub plan: Plan,
     pub stage: String,
     pub checkpoint_file: Option<PathBuf>,
@@ -48,6 +50,7 @@ pub struct Record {
 impl Record {
     pub fn new(plan: Plan) -> Self {
         Self {
+            id: String::new(),
             plan,
             stage: "Preparing".into(),
             checkpoint_file: None,
@@ -57,6 +60,23 @@ impl Record {
             error: None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Continuation {
+    Restore,
+    Start,
+    Observe,
+}
+
+#[derive(Clone, Debug)]
+pub struct Recovery {
+    pub record: Record,
+    pub local: String,
+    pub cloud: String,
+    pub checkpoint: String,
+    pub continuation: Option<Continuation>,
+    pub detail: String,
 }
 
 pub fn source(runtime: &Runtime, name: &str) -> Result<Source> {
@@ -155,9 +175,13 @@ pub fn ensure_paused(plan: &Plan, checkpoint: &Path) -> Result<()> {
     if v["name"].as_str() != Some(&plan.source.name)
         || v["created_at"].as_u64() != Some(plan.source.created_at)
         || v["state"].as_str() != Some("paused")
+        || !v["pid"].is_null()
+        || v["running"].as_bool() != Some(false)
         || v["paused_checkpoint"].as_str().map(Path::new) != Some(checkpoint)
     {
-        return Err("The local machine changed or resumed during upload. The cloud copy was left stopped; inspect both before continuing.".into());
+        return Err(
+            "The local machine changed or resumed. Inspect both copies before continuing.".into(),
+        );
     }
     Ok(())
 }
@@ -191,10 +215,10 @@ pub struct Journal {
     root: PathBuf,
 }
 impl Journal {
-    pub fn create(record: &Record) -> Result<Self> {
+    pub fn create(record: &mut Record) -> Result<Self> {
         Self::create_in(crate::preferences::directory()?.join("transfers"), record)
     }
-    pub(crate) fn create_in(root: PathBuf, record: &Record) -> Result<Self> {
+    pub(crate) fn create_in(root: PathBuf, record: &mut Record) -> Result<Self> {
         fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let directory = tempfile::Builder::new()
             .prefix("move-")
@@ -202,6 +226,12 @@ impl Journal {
             .map_err(|e| e.to_string())?
             .keep();
         let journal = Self { directory, root };
+        record.id = journal
+            .directory
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         journal.save(record)?;
         atomic_json(
             &journal.root,
@@ -211,7 +241,33 @@ impl Journal {
         Ok(journal)
     }
     pub fn save(&self, record: &Record) -> Result<()> {
+        if self.directory.file_name().and_then(|s| s.to_str()) != Some(&record.id) {
+            return Err("The transfer record does not belong to this journal.".into());
+        }
         atomic_json(&self.directory, "record.json", record)
+    }
+    pub(crate) fn load(root: PathBuf, id: &str) -> Result<(Self, Record)> {
+        if !id.starts_with("move-")
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err("Invalid saved transfer location.".into());
+        }
+        let journal = Self {
+            directory: root.join(id),
+            root,
+        };
+        let mut record: Record =
+            serde_json::from_slice(&read_small(&journal.directory.join("record.json"))?)
+                .map_err(|e| e.to_string())?;
+        if !record.id.is_empty() && record.id != id {
+            return Err("The saved transfer identity does not match its journal.".into());
+        }
+        // Older journals predate the explicit ID; their directory already
+        // provides the same durable identity without replaying any operation.
+        record.id = id.into();
+        Ok((journal, record))
     }
 }
 fn atomic_json(directory: &Path, name: &str, value: &impl Serialize) -> Result<()> {
@@ -237,16 +293,7 @@ fn latest_in(root: &Path) -> Result<Option<Record>> {
     }
     let directory: String =
         serde_json::from_slice(&read_small(&path)?).map_err(|e| e.to_string())?;
-    if !directory.starts_with("move-")
-        || !directory
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-    {
-        return Err("Invalid saved transfer location.".into());
-    }
-    serde_json::from_slice(&read_small(&root.join(directory).join("record.json"))?)
-        .map(Some)
-        .map_err(|e| e.to_string())
+    Journal::load(root.to_owned(), &directory).map(|(_, record)| Some(record))
 }
 fn read_small(path: &Path) -> Result<Vec<u8>> {
     use std::io::Read;
@@ -302,7 +349,7 @@ mod tests {
             outbound: false,
         };
         let mut record = Record::new(plan);
-        let journal = Journal::create_in(temp.path().to_owned(), &record).unwrap();
+        let journal = Journal::create_in(temp.path().to_owned(), &mut record).unwrap();
         record.checkpoint_id = Some("ckpt-owned".into());
         record.stage = "Restoring in cloud".into();
         journal.save(&record).unwrap();

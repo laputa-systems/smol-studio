@@ -1,3 +1,5 @@
+mod recovery;
+
 use super::*;
 use crate::machine_transfer::{self as transfer, Journal, Plan, Record};
 
@@ -70,7 +72,7 @@ impl Backend {
             );
         }
         let mut record = Record::new(plan);
-        let journal = Journal::create_in(self.transfer_root.clone(), &record)?;
+        let journal = Journal::create_in(self.transfer_root.clone(), &mut record)?;
         let result = self.move_stages(&mut record, &journal, report);
         if let Err(error) = result {
             record.error = Some(error);
@@ -89,17 +91,6 @@ impl Backend {
         journal: &Journal,
         report: &mut dyn FnMut(String),
     ) -> Result<()> {
-        fn stage(
-            record: &mut Record,
-            journal: &Journal,
-            report: &mut dyn FnMut(String),
-            name: &str,
-        ) -> Result<()> {
-            record.stage = name.into();
-            journal.save(record)?;
-            report(name.into());
-            Ok(())
-        }
         stage(record, journal, report, "Pausing local execution")?;
         let path = transfer::pause(&record.plan)?;
         record.checkpoint_file = Some(path.clone());
@@ -156,11 +147,24 @@ impl Backend {
                 Duration::from_millis(500),
             )
             .map_err(cloud_error)?;
+        transfer::ensure_paused(&record.plan, &path)?;
         record.complete = true;
         stage(record, journal, report, "Running in cloud")?;
         Ok(())
     }
 }
+fn stage(
+    record: &mut Record,
+    journal: &Journal,
+    report: &mut dyn FnMut(String),
+    name: &str,
+) -> Result<()> {
+    record.stage = name.into();
+    journal.save(record)?;
+    report(name.into());
+    Ok(())
+}
+
 fn cloud_error(error: smol_cloud::Error) -> String {
     // Object-store errors can contain presigned URLs; do not persist them or
     // expose them through the desktop event stream.

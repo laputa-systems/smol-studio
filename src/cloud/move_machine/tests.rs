@@ -6,10 +6,11 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 fn fixture(root: &Path, endpoint: &str) -> Plan {
     let checkpoint = root.join("saved.checkpoint");
     fs::write(&checkpoint, b"data").unwrap();
-    let mut status = json!({"name":"dev","created_at":42,"pid":17,"state":"running","cpus":1,"memory_mib":512,"branchable":true,"mounts":0,"image":null});
+    let mut status = json!({"name":"dev","created_at":42,"pid":17,"state":"running","running":true,"cpus":1,"memory_mib":512,"branchable":true,"mounts":0,"image":null});
     fs::write(root.join("status.json"), status.to_string()).unwrap();
     status["state"] = "paused".into();
     status["pid"] = Value::Null;
+    status["running"] = false.into();
     status["paused_checkpoint"] = json!(checkpoint);
     fs::write(root.join("paused.json"), status.to_string()).unwrap();
     fs::write(
@@ -290,6 +291,16 @@ fn start_failure_preserves_both_resources_and_never_resumes_local_automatically(
 #[test]
 #[ignore = "moves an explicitly owned local fixture to cloud; requires SMOL_STUDIO_LIVE_MUTATION=1 and SMOL_STUDIO_TRANSFER_FIXTURE"]
 fn live_owned_local_to_cloud_move() {
+    live_owned_move(false);
+}
+
+#[test]
+#[ignore = "interrupts and recovers an explicitly owned cloud transfer; requires SMOL_STUDIO_LIVE_MUTATION=1 and SMOL_STUDIO_TRANSFER_FIXTURE"]
+fn live_owned_interrupted_move_recovers_from_journal() {
+    live_owned_move(true);
+}
+
+fn live_owned_move(interrupt: bool) {
     assert_eq!(
         std::env::var("SMOL_STUDIO_LIVE_MUTATION").as_deref(),
         Ok("1")
@@ -308,7 +319,10 @@ fn live_owned_local_to_cloud_move() {
     let mut b = backend(DEFAULT_BASE_URL);
     b.http = http_client().unwrap();
     b.act(Action::UseCli).unwrap();
-    b.transfer_root = fixture_path.parent().unwrap().join("live-transfer-journal");
+    b.transfer_root = fixture["journal_root"]
+        .as_str()
+        .map(Into::into)
+        .unwrap_or_else(|| fixture_path.parent().unwrap().join("live-transfer-journal"));
     assert!(
         !b.transfer_root.exists(),
         "inspect the prior transfer before rerunning"
@@ -330,10 +344,36 @@ fn live_owned_local_to_cloud_move() {
         &std::sync::atomic::AtomicBool::new(false),
     )
     .unwrap();
-    let record = finished(
-        b.move_machine(*plan, &mut |stage| println!("{stage}"))
-            .unwrap(),
-    );
+    struct InterruptedAfterRestore;
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        b.move_machine(*plan, &mut |stage| {
+            println!("{stage}");
+            if interrupt && stage == "Starting cloud machine" {
+                std::panic::panic_any(InterruptedAfterRestore);
+            }
+        })
+    }));
+    let record = match outcome {
+        Ok(result) => finished(result.unwrap()),
+        Err(reason) if reason.is::<InterruptedAfterRestore>() => {
+            let root = b.transfer_root.clone();
+            let saved = journal(&root);
+            assert!(saved.machine_id.is_some());
+            assert!(!saved.complete);
+            // Fresh worker/session, with no plan or resource IDs supplied by
+            // the old UI; ownership comes entirely from the durable journal.
+            b = backend(DEFAULT_BASE_URL);
+            b.http = http_client().unwrap();
+            b.act(Action::UseCli).unwrap();
+            b.transfer_root = root;
+            println!("Fresh backend recovering saved transfer {}", saved.id);
+            finished(
+                b.continue_move(&saved.id, &mut |stage| println!("{stage}"))
+                    .unwrap(),
+            )
+        }
+        Err(reason) => std::panic::resume_unwind(reason),
+    };
     let client = b.transfer_client(&record.plan).unwrap();
     let verified: Result<()> = (|| {
         if let Some(error) = &record.error {
@@ -380,8 +420,10 @@ fn live_owned_local_to_cloud_move() {
             .delete_checkpoint(id)
             .map_err(cloud_error)
             .expect("delete owned checkpoint");
-        assert_eq!(client.checkpoint(id).unwrap_err().status(), Some(404));
+        assert_eq!(client.get_checkpoint(id).unwrap_err().status(), Some(404));
     }
     println!("Owned cloud machine and checkpoint removed; local source remains paused.");
     verified.unwrap();
 }
+
+mod recovery;
