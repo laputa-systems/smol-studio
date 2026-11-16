@@ -52,6 +52,14 @@ impl Default for Form {
     }
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum DetailTab {
+    #[default]
+    Pods,
+    Resources,
+    Images,
+}
+
 #[derive(Default)]
 pub struct KubernetesView {
     runtime: Option<Runtime>,
@@ -65,7 +73,7 @@ pub struct KubernetesView {
     activity: String,
     query: String,
     workload_query: String,
-    resources: bool,
+    tab: DetailTab,
     create: Option<Form>,
     delete: Option<String>,
     confirmation: String,
@@ -180,7 +188,7 @@ impl KubernetesView {
                     Ok(Output::Snapshot { clusters, details }) => {
                         self.selected = details.as_ref().map(|d| d.cluster.name.clone());
                         self.clusters = clusters.into();
-                        self.details = details.map(Arc::new);
+                        self.details = details.map(Arc::from);
                         self.valid = true;
                         self.activity = "Clusters up to date".into();
                     }
@@ -454,7 +462,7 @@ impl KubernetesView {
             if ui
                 .add_enabled(
                     enabled && cluster.ready(),
-                    egui::Button::new("Use local image…"),
+                    egui::Button::new("Import image…"),
                 )
                 .clicked()
             {
@@ -468,11 +476,23 @@ impl KubernetesView {
             }
         });
         ui.add_space(16.0);
+        if details
+            .local_images
+            .as_ref()
+            .is_some_and(|images| images.mode == kubernetes::ImageMode::RestartRequired)
+            && ui
+                .link("Restart needed for automatic local images")
+                .clicked()
+        {
+            self.tab = DetailTab::Images;
+        }
         if let Some((name, message)) = &self.image_notice
             && name == &cluster.name
         {
             ui.colored_label(design::palette(ui).green, message);
-            ui.label("Use imagePullPolicy: IfNotPresent or Never; send the image again after rebuilding.");
+            ui.label(
+                "Use imagePullPolicy: IfNotPresent or Never; restart pods to run a rebuilt tag.",
+            );
             ui.add_space(12.0);
         }
         if cluster.ready() {
@@ -495,10 +515,35 @@ impl KubernetesView {
         } else {
             ui.label("Workloads and volumes stay on disk when the cluster is stopped.");
             ui.label("Workload details are available when the cluster is ready.");
+            ui.add_space(16.0);
+            local_images_ui(ui, details, self.valid);
+            return;
+        }
+        ui.add_space(20.0);
+        ui.horizontal(|ui| {
+            ui.selectable_value(
+                &mut self.tab,
+                DetailTab::Pods,
+                format!("Pods ({})", details.workloads.len()),
+            );
+            ui.selectable_value(
+                &mut self.tab,
+                DetailTab::Resources,
+                format!("Services & storage ({})", details.resources.len()),
+            );
+            let label = details
+                .local_images
+                .as_ref()
+                .map(|images| format!("Local images ({})", images.images.len()))
+                .unwrap_or_else(|| "Local images".into());
+            ui.selectable_value(&mut self.tab, DetailTab::Images, label);
+        });
+        ui.add_space(8.0);
+        if self.tab == DetailTab::Images {
+            local_images_ui(ui, details, self.valid);
             return;
         }
         if let Some(error) = &details.resources_error {
-            ui.add_space(12.0);
             ui.colored_label(
                 design::palette(ui).red,
                 "Workload details could not be loaded.",
@@ -506,20 +551,6 @@ impl KubernetesView {
             ui.label(error);
             return;
         }
-        ui.add_space(20.0);
-        ui.horizontal(|ui| {
-            ui.selectable_value(
-                &mut self.resources,
-                false,
-                format!("Pods ({})", details.workloads.len()),
-            );
-            ui.selectable_value(
-                &mut self.resources,
-                true,
-                format!("Services & storage ({})", details.resources.len()),
-            );
-        });
-        ui.add_space(8.0);
         design::workspace_search(ui, &mut self.workload_query, "Filter by name or namespace…");
         ui.add_space(8.0);
         ui.separator();
@@ -531,7 +562,7 @@ impl KubernetesView {
         egui::ScrollArea::both()
             .id_salt("kubernetes-resources")
             .show(ui, |ui| {
-                if self.resources {
+                if self.tab == DetailTab::Resources {
                     egui::Grid::new("kubernetes-services")
                         .striped(true)
                         .spacing([16.0, 12.0])
@@ -786,6 +817,86 @@ fn resource_identity(ui: &mut egui::Ui, name: &str, namespace: &str, width: f32)
             .on_hover_text(namespace);
         },
     );
+}
+
+fn local_images_ui(ui: &mut egui::Ui, details: &Details, fresh: bool) {
+    use kubernetes::{ImageMode, ImageState};
+    let Some(snapshot) = &details.local_images else {
+        if let Some(error) = &details.images_error {
+            ui.label(
+                RichText::new("Local image availability could not be checked")
+                    .small()
+                    .color(design::palette(ui).muted),
+            );
+            ui.label(error);
+        }
+        return;
+    };
+    let ready = snapshot
+        .images
+        .iter()
+        .filter(|image| image.state == ImageState::Ready)
+        .count();
+    let heading = match snapshot.mode {
+        ImageMode::Automatic => format!(
+            "Local images · {ready} of {} tags ready",
+            snapshot.images.len()
+        ),
+        ImageMode::RestartRequired => "Local images · restart needed for automatic imports".into(),
+        ImageMode::Stopped => "Local images · cluster stopped".into(),
+        ImageMode::Paused => "Local images · cluster paused".into(),
+        ImageMode::Unavailable => "Local images · availability not checked".into(),
+    };
+    ui.strong(heading);
+    ui.add_space(8.0);
+    ui.scope(|ui| {
+            if !fresh { ui.label("Previous snapshot; availability will refresh after this operation."); }
+            match snapshot.mode {
+                ImageMode::Automatic => {
+                    ui.label("Tagged builds in Smol are imported automatically into this cluster.");
+                    ui.horizontal_wrapped(|ui| {
+                        let command = "docker --context smol build -t my-app:dev .";
+                        ui.code(command);
+                        if ui.small_button("Copy").clicked() { ui.ctx().copy_text(command.into()); }
+                    });
+                }
+                ImageMode::RestartRequired => {
+                    ui.label("Stop this cluster, then start it to enable automatic imports. Workloads and volumes stay on disk; running pods will be interrupted.");
+                }
+                ImageMode::Stopped => { ui.label("Start the cluster to import local builds and check which image tags are ready."); }
+                ImageMode::Paused => { ui.label("Resume the backing machine to check image availability."); }
+                ImageMode::Unavailable => { ui.label("Image availability can be checked when this cluster is running."); }
+            }
+            ui.label(RichText::new("Use imagePullPolicy: IfNotPresent or Never; restart pods to run a rebuilt tag.")
+                .small().color(design::palette(ui).muted));
+            if snapshot.images.is_empty() {
+                ui.add_space(8.0);
+                ui.label("No tagged local images yet.");
+                return;
+            }
+            ui.add_space(8.0);
+            egui::ScrollArea::vertical().max_height((ui.available_height() - 32.0).max(56.0))
+                .id_salt(("cluster-local-images", &details.cluster.name))
+                .show_rows(ui, 28.0, snapshot.images.len(), |ui, rows| {
+                    for image in &snapshot.images[rows] {
+                        ui.horizontal(|ui| {
+                            let width = (ui.available_width() - 160.0).max(100.0);
+                            ui.allocate_ui_with_layout(egui::vec2(width, 24.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.set_min_width(width);
+                                ui.add(egui::Label::new(&image.tag).truncate())
+                                    .on_hover_text(format!("{}\n{}", image.tag, image.id));
+                            });
+                            let color = if fresh && image.state == ImageState::Ready {
+                                design::palette(ui).green
+                            } else { design::palette(ui).muted };
+                            ui.label(RichText::new(image.state.label()).color(color));
+                        });
+                    }
+                });
+            if snapshot.images.iter().any(|image| image.state == ImageState::NotShared) {
+                ui.label("Images without a shared archive can be sent with Import image…");
+            }
+        });
 }
 
 #[cfg(test)]

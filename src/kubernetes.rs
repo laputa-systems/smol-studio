@@ -49,6 +49,57 @@ pub struct Details {
     pub workloads: Vec<Workload>,
     pub resources: Vec<Resource>,
     pub resources_error: Option<String>,
+    pub local_images: Option<LocalImages>,
+    pub images_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct LocalImages {
+    pub mode: ImageMode,
+    pub images: Vec<LocalImage>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageMode {
+    Automatic,
+    RestartRequired,
+    Stopped,
+    Paused,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct LocalImage {
+    pub id: String,
+    pub tag: String,
+    pub state: ImageState,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageState {
+    Ready,
+    Importing,
+    NotShared,
+    RestartRequired,
+    Stopped,
+    Paused,
+    Unavailable,
+}
+
+impl ImageState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ready => "Ready in cluster",
+            Self::Importing => "Waiting for import",
+            Self::NotShared => "Import needed",
+            Self::RestartRequired => "Restart needed",
+            Self::Stopped => "Cluster stopped",
+            Self::Paused => "Cluster paused",
+            Self::Unavailable => "Not checked",
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -106,7 +157,7 @@ impl Action {
 pub enum Output {
     Snapshot {
         clusters: Vec<Cluster>,
-        details: Option<Details>,
+        details: Option<Box<Details>>,
     },
     Changed,
     Logs(String),
@@ -224,7 +275,30 @@ fn detail(runtime: &Runtime, name: &str, cancel: &AtomicBool) -> Result<Details,
         workloads: Vec::new(),
         resources: Vec::new(),
         resources_error: None,
+        local_images: None,
+        images_error: None,
     };
+    match run(
+        runtime,
+        args(&["kubernetes", "images", name]),
+        Duration::from_secs(30),
+        cancel,
+    )
+    .and_then(|bytes| decode(&bytes))
+    {
+        Ok(images) => details.local_images = Some(images),
+        Err(error) => {
+            details.images_error = Some(
+                if error.contains("unrecognized subcommand 'images'")
+                    || error.contains("unexpected argument '--status'")
+                {
+                    "Update the selected Smol CLI to inspect automatic local images.".into()
+                } else {
+                    error
+                },
+            )
+        }
+    }
     if !details.cluster.ready() {
         return Ok(details);
     }
@@ -415,7 +489,10 @@ pub fn execute(runtime: &Runtime, action: &Action, cancel: &AtomicBool) -> Resul
             let details = selected
                 .map(|name| detail(runtime, name, cancel))
                 .transpose()?;
-            return Ok(Output::Snapshot { clusters, details });
+            return Ok(Output::Snapshot {
+                clusters,
+                details: details.map(Box::new),
+            });
         }
         Action::Create {
             name,
