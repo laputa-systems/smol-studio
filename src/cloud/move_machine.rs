@@ -1,4 +1,5 @@
 mod cleanup;
+mod ports;
 mod recovery;
 
 use super::*;
@@ -62,6 +63,7 @@ impl Backend {
         cancel: &smol_cloud::blocking::StreamCancel,
     ) -> Result<Event> {
         transfer::validate_name(&plan.cloud_name)?;
+        plan.source.cloud_ports()?;
         let identity: Identity =
             decode(&self.request(Method::GET, "/v1/me", Some(&plan.account), None)?)?;
         if identity.tenant_id.as_deref() != Some(&plan.account)
@@ -159,6 +161,12 @@ impl Backend {
             )
             .map_err(cloud_error)?;
         record.machine_id = Some(machine.id.clone());
+        // Save ownership before any port mutation, including its progress event.
+        journal.save(record)?;
+        if stop_requested(record, journal, cancel)? {
+            return Ok(());
+        }
+        self.configure_move_ports(record, journal, report)?;
         stage(record, journal, report, "Starting cloud machine")?;
         if stop_requested(record, journal, cancel)? {
             return Ok(());
@@ -174,6 +182,7 @@ impl Backend {
                 Duration::from_millis(500),
             )
             .map_err(cloud_error)?;
+        self.capture_move_app(record)?;
         transfer::ensure_paused(&record.plan, &path)?;
         record.complete = true;
         stage(record, journal, report, "Running in cloud")?;

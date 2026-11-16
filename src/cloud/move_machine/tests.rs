@@ -405,6 +405,23 @@ fn live_owned_move(interrupt: bool) {
         println!(
             "Verified saved files, original process PID, advancing heartbeat, and paused local source."
         );
+        if let Some(port) = fixture["app_port"].as_u64() {
+            if !record.ports_configured || record.app_url.is_none() {
+                return Err("The moved app has no confirmed ports or browser URL.".into());
+            }
+            let body = b.request(
+                Method::GET,
+                &format!("/v1/machines/{machine}/connect/{port}"),
+                Some(&record.plan.account),
+                None,
+            )?;
+            if String::from_utf8_lossy(&body).trim() != "studio-handoff-app" {
+                return Err("The moved app did not return its original HTTP payload.".into());
+            }
+            println!(
+                "Verified published app port, cloud browser URL, and authenticated HTTP payload after transfer recovery."
+            );
+        }
         Ok(())
     })();
     // Remove only IDs returned by this move; retain the journal for recovery if cleanup fails.
@@ -426,6 +443,7 @@ fn live_owned_move(interrupt: bool) {
     verified.unwrap();
 }
 
+mod ports;
 mod recovery;
 
 #[test]

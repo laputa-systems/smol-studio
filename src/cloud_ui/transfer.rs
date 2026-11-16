@@ -374,13 +374,19 @@ fn draw_plan(ui: &mut egui::Ui, plan: &mut Plan, recorded: bool, busy: bool) {
         design::property(ui, "To", &format!("{} · Smol Cloud", plan.account_label));
         let cpu = if plan.source.cpus == 1 { "CPU" } else { "CPUs" };
         design::property(ui, "Resources", &format!("{} {cpu} · {}", plan.source.cpus, design::memory(plan.source.memory_mib)));
+        if let Ok(ports) = plan.source.cloud_ports()
+            && !ports.is_empty()
+        {
+            let ports = ports.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
+            design::property(ui, "App ports", &format!("{ports} · TCP"));
+        }
         ui.add_space(8.0);
         let explanation = if recorded {
-            "Keep the local copy paused while work runs in the cloud. Check status before continuing an interrupted transfer."
+            "Keep the local copy paused during cloud work."
         } else {
             "The local machine pauses with its execution saved. Work continues in the cloud; the local copy stays paused."
         };
-        ui.label(explanation);
+        ui.add(egui::Label::new(explanation).wrap());
     });
     if !recorded {
         ui.add_space(12.0);
@@ -393,7 +399,7 @@ fn draw_plan(ui: &mut egui::Ui, plan: &mut Plan, recorded: bool, busy: bool) {
                 "Allow outbound network access in the cloud",
             );
         });
-        ui.label(RichText::new("Cloud resources are billed to this account. App access uses private cloud URLs; local URLs do not follow the move yet.").size(12.0).color(design::palette(ui).muted));
+        ui.label(RichText::new("Cloud resources are billed to this account. Published app ports move with the machine; localhost URLs stop working while the local copy is paused. Use the cloud app URL after the move.").size(12.0).color(design::palette(ui).muted));
         if let Err(error) = machine_transfer::validate_name(&plan.cloud_name) {
             ui.label(RichText::new(error).color(design::palette(ui).red));
         }
@@ -420,6 +426,29 @@ fn draw_record(ui: &mut egui::Ui, record: &Record) {
         ui.label("The local saved execution was kept. Use the machine's normal controls to resume it when ready.");
     } else if record.stopped {
         ui.label("Saved resources are retained. Check status before continuing or removing the cloud upload.");
+    }
+    if record.complete && !record.plan.source.port_mappings.is_empty() {
+        ui.add_space(12.0);
+        let endpoints: Vec<_> = record
+            .app_url
+            .as_deref()
+            .and_then(smol_studio::app_access::Endpoint::cloud)
+            .into_iter()
+            .collect();
+        crate::app_access_ui::show(
+            ui,
+            "Smol Cloud",
+            true,
+            &endpoints,
+            "Cloud has not provided a browser URL. Open the machine in Machines to check app access.",
+        );
+        ui.label(
+            RichText::new(
+                "Private apps may ask you to sign in with this cloud account in your browser.",
+            )
+            .size(12.0)
+            .color(design::palette(ui).muted),
+        );
     }
     if let Some(id) = &record.machine_id {
         design::property(ui, "Cloud machine", id);

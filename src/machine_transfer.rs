@@ -28,6 +28,25 @@ pub struct Source {
     pub branchable: bool,
     pub mounts: usize,
     pub image: Option<String>,
+    #[serde(default)]
+    pub port_mappings: Vec<crate::model::MachinePort>,
+}
+impl Source {
+    pub fn cloud_ports(&self) -> Result<Vec<u16>> {
+        let mut ports = Vec::new();
+        for port in &self.port_mappings {
+            if !port.protocol.eq_ignore_ascii_case("tcp") || port.guest == 0 {
+                return Err("Cloud moves support published TCP ports only. Review this machine's port settings before moving it.".into());
+            }
+            if !ports.contains(&port.guest) {
+                ports.push(port.guest);
+            }
+        }
+        if ports.len() > 32 {
+            return Err("Cloud moves support at most 32 published app ports.".into());
+        }
+        Ok(ports)
+    }
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Plan {
@@ -53,6 +72,10 @@ pub struct Record {
     pub stopped: bool,
     #[serde(default)]
     pub upload_removed: bool,
+    #[serde(default)]
+    pub ports_configured: bool,
+    #[serde(default)]
+    pub app_url: Option<String>,
     pub error: Option<String>,
 }
 impl Record {
@@ -67,6 +90,8 @@ impl Record {
             complete: false,
             stopped: false,
             upload_removed: false,
+            ports_configured: false,
+            app_url: None,
             error: None,
         }
     }
@@ -119,8 +144,16 @@ fn parse_source(bytes: &[u8], name: &str) -> Result<Source> {
     {
         return Err("This sandbox is managed by Exo. Its credentials and host workspace need an Exo-aware transfer.".into());
     }
+    let port_count = value.get("ports").map(|n| n.as_u64());
     let source: Source = serde_json::from_value(value)
         .map_err(|_| "Update the Smol CLI to read this machine's transfer profile.")?;
+    if port_count.is_some_and(|count| count != Some(source.port_mappings.len() as u64)) {
+        return Err(
+            "The CLI returned incomplete app port details. Update it before moving this machine."
+                .into(),
+        );
+    }
+    source.cloud_ports()?;
     if source.name != name {
         return Err("The CLI returned a different machine.".into());
     }
@@ -353,6 +386,30 @@ mod tests {
             parse_source(&serde_json::to_vec(&v).unwrap(), "dev")
                 .unwrap_err()
                 .contains("host folders")
+        );
+    }
+    #[test]
+    fn source_review_requires_complete_supported_port_details() {
+        let mut v = fixture();
+        v["ports"] = serde_json::json!(1);
+        assert!(
+            parse_source(&serde_json::to_vec(&v).unwrap(), "dev")
+                .unwrap_err()
+                .contains("incomplete")
+        );
+        v["port_mappings"] = serde_json::json!([{"host":18080,"guest":8080,"protocol":"udp"}]);
+        assert!(
+            parse_source(&serde_json::to_vec(&v).unwrap(), "dev")
+                .unwrap_err()
+                .contains("TCP")
+        );
+        v["port_mappings"][0]["protocol"] = serde_json::json!("tcp");
+        let original = parse_source(&serde_json::to_vec(&v).unwrap(), "dev").unwrap();
+        assert_eq!(original.cloud_ports().unwrap(), vec![8080]);
+        v["port_mappings"][0]["guest"] = serde_json::json!(8081);
+        assert_ne!(
+            original,
+            parse_source(&serde_json::to_vec(&v).unwrap(), "dev").unwrap()
         );
     }
     #[test]

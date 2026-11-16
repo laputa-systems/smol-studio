@@ -78,6 +78,16 @@ impl Backend {
             continuation = None;
             detail = "This account allows inspection but not continuing a transfer.".into();
         }
+        let ports = record.plan.source.cloud_ports()?;
+        if !record.complete
+            && !ports.is_empty()
+            && let Some(machine) = &machine
+            && (record.ports_configured || !machine.ports.is_empty())
+            && !super::ports::same_ports(machine, &ports)
+        {
+            continuation = None;
+            detail = "The cloud machine's app ports changed. Inspect its configuration before continuing the transfer.".into();
+        }
         Ok(Recovery {
             local: if local.is_ok() {
                 "Paused at the saved checkpoint"
@@ -191,6 +201,8 @@ impl Backend {
             .machine_id
             .clone()
             .ok_or("Missing cloud machine ID.")?;
+        journal.save(record)?;
+        self.configure_move_ports(record, journal, report)?;
         if continuation != Continuation::Observe {
             stage(record, journal, report, "Starting cloud machine")?;
             transfer::ensure_paused(&record.plan, &path)?;
@@ -202,6 +214,7 @@ impl Backend {
         self.transfer_client(&record.plan)?
             .wait_until_ready(&id, Duration::from_secs(600), Duration::from_millis(500))
             .map_err(cloud_error)?;
+        self.capture_move_app(record)?;
         transfer::ensure_paused(&record.plan, &path)?;
         record.complete = true;
         stage(record, journal, report, "Running in cloud")

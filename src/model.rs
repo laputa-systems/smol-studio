@@ -42,7 +42,7 @@ pub struct MachineFolder {
     pub mode: String,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
 pub struct MachinePort {
     pub host: u16,
     pub guest: u16,
