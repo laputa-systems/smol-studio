@@ -10,7 +10,7 @@ import tarfile
 import tempfile
 import unittest
 
-from runtime_bundle import archive_guest_rootfs, seal_runtime, validate_disk_templates
+from runtime_bundle import archive_guest_rootfs, seal_runtime, validate_disk_templates, validate_matching_runtimes
 
 
 @contextmanager
@@ -46,6 +46,73 @@ class DiskTemplateTests(unittest.TestCase):
                         (root / (name + '.zst')).touch()
                     with self.assertRaisesRegex(ValueError, name):
                         validate_disk_templates(root)
+
+
+class MatchingRuntimeTests(unittest.TestCase):
+    def pair(self, root):
+        cli, engine = root / 'cli', root / 'engine'
+        for directory in (cli, engine):
+            (directory / 'lib').mkdir(parents=True)
+            (directory / 'lib/runtime').write_bytes(b'same VMM')
+            (directory / 'agent-rootfs/sbin').mkdir(parents=True)
+            (directory / 'agent-rootfs/sbin/agent').write_bytes(b'same protocol')
+            for name in ('storage-template.ext4.zst', 'overlay-template.ext4.zst'):
+                (directory / name).write_bytes(b'same disk seed')
+        return cli, engine
+
+    def test_same_version_assets_must_match_before_packaging(self):
+        for asset in ('lib/runtime', 'agent-rootfs/sbin/agent',
+                      'storage-template.ext4.zst', 'overlay-template.ext4.zst'):
+            with self.subTest(asset=asset), tempfile.TemporaryDirectory() as temporary:
+                cli, engine = self.pair(Path(temporary))
+                validate_matching_runtimes(cli, engine)
+                (cli / asset).write_bytes(b'different build of the same version')
+                with self.assertRaisesRegex(ValueError, 'runtime assets differ'):
+                    validate_matching_runtimes(cli, engine)
+
+    def test_missing_and_extra_guest_assets_are_rejected(self):
+        for extra in (False, True):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as temporary:
+                cli, engine = self.pair(Path(temporary))
+                if extra:
+                    (cli / 'agent-rootfs/sbin/extra').write_bytes(b'new helper')
+                else:
+                    (cli / 'agent-rootfs/sbin/agent').unlink()
+                with self.assertRaisesRegex(ValueError, 'agent-rootfs'):
+                    validate_matching_runtimes(cli, engine)
+
+    def test_archived_guests_are_compared_without_extraction(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            cli, engine = self.pair(Path(temporary))
+            for directory in (cli, engine):
+                shutil.rmtree(directory / 'agent-rootfs')
+                (directory / 'agent-rootfs.tar.gz').write_bytes(b'identical archive')
+            validate_matching_runtimes(cli, engine)
+            (cli / 'agent-rootfs.tar.gz').write_bytes(b'older archive')
+            with self.assertRaisesRegex(ValueError, 'agent-rootfs'):
+                validate_matching_runtimes(cli, engine)
+
+    @unittest.skipUnless(os.name == 'posix', 'requires POSIX links and modes')
+    def test_guest_links_and_permissions_match_without_following_host_paths(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cli, engine = self.pair(root)
+            outside = root / 'host-file'
+            outside.write_bytes(b'host data')
+            for directory in (cli, engine):
+                (directory / 'agent-rootfs/host-link').symlink_to(outside)
+                (directory / 'lib/runtime-link').symlink_to('runtime')
+            validate_matching_runtimes(cli, engine)
+            outside.unlink()
+            validate_matching_runtimes(cli, engine)
+            (cli / 'agent-rootfs/sbin/agent').chmod(0o755)
+            with self.assertRaisesRegex(ValueError, 'agent-rootfs'):
+                validate_matching_runtimes(cli, engine)
+            (cli / 'agent-rootfs/sbin/agent').chmod((engine / 'agent-rootfs/sbin/agent').stat().st_mode)
+            (cli / 'agent-rootfs/host-link').unlink()
+            (cli / 'agent-rootfs/host-link').symlink_to('/different/guest/path')
+            with self.assertRaisesRegex(ValueError, 'agent-rootfs'):
+                validate_matching_runtimes(cli, engine)
 
 
 @unittest.skipUnless(os.name == 'posix', 'macOS bundle permissions require POSIX')

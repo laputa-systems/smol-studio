@@ -1,10 +1,62 @@
 """Keep signed macOS runtime resources immutable after first use."""
+import hashlib
 import os
 from pathlib import Path
 import shutil
 import stat
 import tarfile
 import tempfile
+
+
+def _asset_manifest(root: Path):
+    """Fingerprint assets without following guest or library symlinks."""
+    result = {}
+
+    def record(path):
+        mode = path.lstat().st_mode
+        name = str(path.relative_to(root))
+        if stat.S_ISLNK(mode):
+            result[name] = ('link', os.readlink(path))
+        elif stat.S_ISDIR(mode):
+            result[name] = ('directory', stat.S_IMODE(mode))
+        elif stat.S_ISREG(mode):
+            digest = hashlib.sha256()
+            with path.open('rb') as source:
+                for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                    digest.update(chunk)
+            result[name] = ('file', stat.S_IMODE(mode), digest.hexdigest())
+        else:
+            raise ValueError(f'Unsupported runtime asset: {path}')
+
+    if root.is_symlink():
+        raise ValueError(f'Runtime asset root must not be a symlink: {root}')
+    record(root)
+    if root.is_dir():
+        def fail(error):
+            raise error
+        for directory, directories, files in os.walk(root, followlinks=False, onerror=fail):
+            for name in directories + files:
+                record(Path(directory) / name)
+    return result
+
+
+def validate_matching_runtimes(cli: Path, engine: Path):
+    """Both host binaries must ship the same guest, VMM libraries and disk seeds.
+
+    Matching version labels alone do not establish compatibility between builds
+    from different branches. This checks the shared assets before signing.
+    """
+    groups = [('lib',), ('agent-rootfs', 'agent-rootfs.tar.zst', 'agent-rootfs.tar.gz', 'agent-rootfs.tar'),
+              ('storage-template.ext4', 'storage-template.ext4.zst'),
+              ('overlay-template.ext4', 'overlay-template.ext4.zst')]
+    for alternatives in groups:
+        left = {name: _asset_manifest(cli / name) for name in alternatives
+                if (cli / name).exists() or (cli / name).is_symlink()}
+        right = {name: _asset_manifest(engine / name) for name in alternatives
+                 if (engine / name).exists() or (engine / name).is_symlink()}
+        if not left or not right or left != right:
+            raise ValueError(f'CLI and engine runtime assets differ: {alternatives[0]}; '
+                             'rebuild both distributions with the same runtime assets.')
 
 
 def validate_disk_templates(root: Path):
