@@ -307,8 +307,9 @@ fn no_saved_apps_means_no_cli_reads() {
     assert_eq!(
         observations
             .step(&shared, &path, &AtomicBool::new(false))
-            .unwrap(),
-        PERIOD
+            .unwrap()
+            .timeout,
+        None
     );
     assert!(!root.path().join("calls").exists());
     assert!(observations.rows.is_empty());
@@ -391,4 +392,140 @@ fn an_occupied_bookmark_port_is_reported_and_retried_without_changing_the_url() 
         .unwrap();
     assert_eq!(observations.rows[0].1.url, url);
     assert_eq!(fetch(&url).unwrap(), "app");
+}
+
+#[test]
+fn idle_observer_discovers_new_app_and_stops_without_a_timer() {
+    let app = App::start();
+    let (root, runtime, resource, path) = fixture(app.port);
+    let shared = Shared::default();
+    let (tx, rx) = mpsc::channel();
+    let observer = Observer::new(
+        shared.clone(),
+        path.clone(),
+        runtime,
+        Arc::new(AtomicBool::new(false)),
+        move |rows, error| {
+            tx.send((rows, error)).unwrap();
+        },
+    );
+    until(|| shared.inner.lock().unwrap().registry.is_some());
+    // A real empty observer must not need a CLI process to remain ready.
+    assert!(!root.path().join("calls").exists());
+    let url = shared
+        .load(path)
+        .unwrap()
+        .local(&resource, 3000, app.port, 42)
+        .unwrap();
+    let (rows, error) = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(error.is_none());
+    assert_eq!(rows[0].url, url);
+    assert_eq!(fetch(&url).unwrap(), "app");
+    drop(observer);
+
+    let empty = Shared::default();
+    let (_root, runtime, _, path) = fixture(app.port);
+    let observer = Observer::new(
+        empty.clone(),
+        path,
+        runtime,
+        Arc::new(AtomicBool::new(false)),
+        |_, _| {},
+    );
+    until(|| empty.inner.lock().unwrap().registry.is_some());
+    let start = Instant::now();
+    drop(observer);
+    assert!(start.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn registration_between_empty_observation_and_wait_is_not_lost() {
+    let app = App::start();
+    let (_root, runtime, resource, path) = fixture(app.port);
+    let (_other_root, other_runtime, other_resource, _) = fixture(app.port);
+    let shared = shared(&runtime);
+    shared
+        .load(path.clone())
+        .unwrap()
+        .local(&resource, 3000, app.port, 42)
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let callback_shared = shared.clone();
+    let callback_path = path.clone();
+    let observer = Observer::new(
+        shared.clone(),
+        path,
+        runtime,
+        Arc::new(AtomicBool::new(false)),
+        move |rows, error| {
+            assert!(error.is_none());
+            if rows.is_empty() {
+                // Publishing happens after the observation releases its mutex
+                // but before the worker reacquires it to wait. Force the race.
+                callback_shared
+                    .load(callback_path.clone())
+                    .unwrap()
+                    .local(&other_resource, 3000, app.port, 43)
+                    .unwrap();
+            }
+            tx.send(rows).unwrap();
+        },
+    );
+    assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap().len(), 1);
+    shared.set_local_runtime(other_runtime.clone()).unwrap();
+    assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap().is_empty());
+    let rows = rx
+        .recv_timeout(Duration::from_secs(3))
+        .expect("registration notification was lost");
+    assert_eq!(rows.len(), 1);
+    assert!(matches!(&rows[0].request, Request::Local {runtime, ..} if runtime == &other_runtime));
+    assert_eq!(fetch(&rows[0].url).unwrap(), "app");
+    drop(observer);
+}
+
+#[test]
+fn returning_cloud_app_wakes_an_empty_local_observer() {
+    let app = App::start();
+    let (_root, runtime, resource, path) = fixture(app.port);
+    let cloud = Resource::Cloud {
+        endpoint: "https://example.invalid".into(),
+        account: "test".into(),
+        id: "dev".into(),
+    };
+    let shared = shared(&runtime);
+    let url = {
+        let mut registry = shared.load(path.clone()).unwrap();
+        let url = registry.local(&resource, 3000, app.port, 42).unwrap();
+        registry.hold(&resource, "outbound").unwrap();
+        registry.hand_off(&resource, &cloud, "outbound").unwrap();
+        url
+    };
+    let (tx, rx) = mpsc::channel();
+    let observer = Observer::new(
+        shared.clone(),
+        path.clone(),
+        runtime,
+        Arc::new(AtomicBool::new(false)),
+        move |rows, error| {
+            tx.send((rows, error)).unwrap();
+        },
+    );
+    // The app exists but has no local owner, so the observer's wait has no timer.
+    assert!(
+        Observations::default()
+            .step(&shared, &path, &AtomicBool::new(false))
+            .unwrap()
+            .timeout
+            .is_none()
+    );
+    {
+        let mut registry = shared.load(path).unwrap();
+        registry.hold(&cloud, "returning").unwrap();
+        registry.hand_off(&cloud, &resource, "returning").unwrap();
+    }
+    let (rows, error) = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(error.is_none());
+    assert_eq!(rows[0].url, url);
+    assert_eq!(fetch(&url).unwrap(), "app");
+    drop(observer);
 }

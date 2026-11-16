@@ -111,7 +111,7 @@ pub(crate) struct Shared {
     inner: Arc<Mutex<State>>,
     changed: Arc<Condvar>,
 }
-pub(crate) struct Guard<'a>(MutexGuard<'a, State>);
+pub(crate) struct Guard<'a>(MutexGuard<'a, State>, &'a Condvar);
 impl std::ops::Deref for Guard<'_> {
     type Target = Registry;
     fn deref(&self) -> &Registry {
@@ -141,18 +141,25 @@ impl Guard<'_> {
                 "This machine is changing. Its app address will resume after the operation.".into(),
             );
         }
-        self.0
-            .registry
-            .as_mut()
-            .unwrap()
-            .local(resource, guest, host, pid)
+        let registry = self.0.registry.as_mut().unwrap();
+        let before = registry.saved.len();
+        let result = registry.local(resource, guest, host, pid);
+        // A listener may be saved even when activating its route fails. Wake
+        // the observer so it can report the failure and retry that address.
+        if registry.saved.len() != before {
+            self.0.epoch = self.0.epoch.wrapping_add(1);
+            self.1.notify_all();
+        }
+        result
     }
     pub fn hold(&mut self, resource: &Resource, transfer: &str) -> Result<()> {
         self.0.epoch = self.0.epoch.wrapping_add(1);
+        self.1.notify_all();
         self.0.registry.as_mut().unwrap().hold(resource, transfer)
     }
     pub fn release(&mut self, resource: &Resource, transfer: &str) -> Result<()> {
         self.0.epoch = self.0.epoch.wrapping_add(1);
+        self.1.notify_all();
         self.0
             .registry
             .as_mut()
@@ -166,6 +173,7 @@ impl Guard<'_> {
         transfer: &str,
     ) -> Result<()> {
         self.0.epoch = self.0.epoch.wrapping_add(1);
+        self.1.notify_all();
         self.0
             .registry
             .as_mut()
@@ -242,7 +250,7 @@ impl Shared {
         if guard.registry.is_none() {
             guard.registry = Some(Registry::load(path)?);
         }
-        Ok(Guard(guard))
+        Ok(Guard(guard, &self.changed))
     }
     pub fn suspend_cloud(&self) -> Result<()> {
         if let Some(registry) = self
