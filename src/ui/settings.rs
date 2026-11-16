@@ -24,7 +24,11 @@ impl Studio {
             if changed {
                 let mut preferences = smol_studio::preferences::Preferences::load()?;
                 preferences.smol_cli = Some(candidate.executable.clone());
-                preferences.save()?;
+                self.cloud.set_local_runtime(candidate.clone())?;
+                if let Err(error) = preferences.save() {
+                    self.cloud.set_local_runtime(self.runtime.clone())?;
+                    return Err(error);
+                }
             }
             Ok((machines, changed))
         })();

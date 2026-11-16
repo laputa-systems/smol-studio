@@ -143,6 +143,10 @@ pub enum OutputKind {
 }
 
 pub enum Event {
+    LocalApps {
+        statuses: Vec<crate::app_routes::Status>,
+        error: Option<String>,
+    },
     CloudApps(Vec<crate::app_routes::Status>),
     AppOpened {
         request: crate::app_routes::Request,
@@ -822,20 +826,33 @@ impl Backend {
 
 pub struct CloudWorker {
     apps: crate::app_routes::Shared,
+    local_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     sender: mpsc::SyncSender<(Action, smol_cloud::blocking::StreamCancel)>,
     transfer_cancel: std::sync::Mutex<Option<smol_cloud::blocking::StreamCancel>>,
     pub events: mpsc::Receiver<Event>,
 }
 impl CloudWorker {
-    pub fn new(wake: impl Fn() + Send + 'static) -> Self {
-        Self::with_backend(wake, || Backend::new(Box::new(Keychain)))
+    pub fn new(runtime: crate::runtime::Runtime, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        Self::with_local_backend(wake, || Backend::new(Box::new(Keychain)), Some(runtime))
     }
+    #[cfg(test)]
     fn with_backend(
-        wake: impl Fn() + Send + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
         create: impl FnOnce() -> Result<Backend> + Send + 'static,
     ) -> Self {
+        Self::with_local_backend(wake, create, None)
+    }
+
+    fn with_local_backend(
+        wake: impl Fn() + Send + Sync + 'static,
+        create: impl FnOnce() -> Result<Backend> + Send + 'static,
+        runtime: Option<crate::runtime::Runtime>,
+    ) -> Self {
+        let wake = std::sync::Arc::new(wake);
         let apps = crate::app_routes::Shared::default();
         let worker_apps = apps.clone();
+        let local_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_local = local_stop.clone();
         let (sender, requests) = mpsc::sync_channel(2);
         let (responses, events) = mpsc::channel();
         thread::spawn(move || {
@@ -848,6 +865,20 @@ impl CloudWorker {
                 }
             };
             backend.apps = worker_apps;
+            let _local = runtime.map(|runtime| {
+                let outgoing = responses.clone();
+                let wake = wake.clone();
+                crate::app_routes::local::Observer::new(
+                    backend.apps.clone(),
+                    backend.transfer_root.with_file_name("app-routes.json"),
+                    runtime,
+                    stop_local,
+                    move |statuses, error| {
+                        let _ = outgoing.send(Event::LocalApps { statuses, error });
+                        wake();
+                    },
+                )
+            });
             loop {
                 let wait = backend
                     .login
@@ -944,13 +975,21 @@ impl CloudWorker {
         });
         Self {
             apps,
+            local_stop,
             sender,
             events,
             transfer_cancel: std::sync::Mutex::new(None),
         }
     }
-    pub fn suspend_local_apps(&self, runtime: &crate::runtime::Runtime, name: &str) -> Result<()> {
-        self.apps.suspend_local(runtime, name)
+    pub fn hold_local_apps(
+        &self,
+        runtime: &crate::runtime::Runtime,
+        name: &str,
+    ) -> Result<crate::app_routes::LocalHold> {
+        self.apps.hold_local(runtime, name)
+    }
+    pub fn set_local_runtime(&self, runtime: crate::runtime::Runtime) -> Result<()> {
+        self.apps.set_local_runtime(runtime)
     }
     pub fn reconcile_local_apps(
         &self,
@@ -980,6 +1019,9 @@ impl CloudWorker {
 }
 impl Drop for CloudWorker {
     fn drop(&mut self) {
+        self.local_stop
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.apps.wake_local();
         self.stop_transfer_upload();
     }
 }

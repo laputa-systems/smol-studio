@@ -23,6 +23,8 @@ enum Tab {
 }
 
 pub struct CloudView {
+    local_app_status: Vec<smol_studio::app_routes::Status>,
+    local_app_error: Option<String>,
     cloud_app_status: Vec<smol_studio::app_routes::Status>,
     app_links: Vec<(smol_studio::app_routes::Request, String)>,
     app_error: Option<(smol_studio::app_routes::Request, String)>,
@@ -55,16 +57,18 @@ pub struct CloudView {
     delete: Option<(String, String)>,
 }
 impl CloudView {
-    pub fn new(ctx: &egui::Context) -> Self {
+    pub fn new(ctx: &egui::Context, runtime: smol_studio::runtime::Runtime) -> Self {
         let ctx = ctx.clone();
         Self {
+            local_app_status: Vec::new(),
+            local_app_error: None,
             cloud_app_status: Vec::new(),
             app_links: Vec::new(),
             app_error: None,
             opening_app: None,
             transfer: transfer::View::restore(),
             returning: return_machine::View::default(),
-            worker: CloudWorker::new(move || ctx.request_repaint()),
+            worker: CloudWorker::new(runtime, move || ctx.request_repaint()),
             snapshot: Snapshot::default(),
             tenant: None,
             pending: false,
@@ -205,6 +209,11 @@ impl CloudView {
     }
     pub fn logic(&mut self, ctx: &egui::Context, active: bool) {
         while let Ok(event) = self.worker.events.try_recv() {
+            if let Event::LocalApps { statuses, error } = event {
+                self.local_app_status = statuses;
+                self.local_app_error = error;
+                continue;
+            }
             if let Event::CloudApps(status) = event {
                 self.cloud_app_status = status;
                 continue;
@@ -239,7 +248,10 @@ impl CloudView {
                         ctx.open_url(egui::OpenUrl::new_tab(url));
                     }
                 }
-                Event::ReturnProgress(_) | Event::MoveProgress(_) | Event::CloudApps(_) => {
+                Event::ReturnProgress(_)
+                | Event::MoveProgress(_)
+                | Event::CloudApps(_)
+                | Event::LocalApps { .. } => {
                     unreachable!()
                 }
                 Event::ReturnPrepared(plan) => {

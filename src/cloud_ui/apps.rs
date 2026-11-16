@@ -2,12 +2,15 @@ use super::*;
 use smol_studio::app_routes::Request;
 
 impl CloudView {
-    pub fn suspend_local_apps(
+    pub fn hold_local_apps(
         &self,
         runtime: &smol_studio::runtime::Runtime,
         name: &str,
-    ) -> Result<(), String> {
-        self.worker.suspend_local_apps(runtime, name)
+    ) -> Result<smol_studio::app_routes::LocalHold, String> {
+        self.worker.hold_local_apps(runtime, name)
+    }
+    pub fn set_local_runtime(&self, runtime: smol_studio::runtime::Runtime) -> Result<(), String> {
+        self.worker.set_local_runtime(runtime)
     }
     pub fn reconcile_local_apps(
         &self,
@@ -39,6 +42,9 @@ impl CloudView {
             })
             .collect();
         self.app_access(ui, enabled && machine.state == "running", requests);
+        if let Some(error) = &self.local_app_error {
+            ui.colored_label(design::palette(ui).red, error);
+        }
     }
 
     pub(super) fn app_access(&mut self, ui: &mut egui::Ui, running: bool, requests: Vec<Request>) {
@@ -64,7 +70,7 @@ impl CloudView {
                                 .clicked() { selected = Some((request.clone(), false)); }
                         });
                     });
-                    let background = self.cloud_app_status.iter().find(|status| &status.request == request);
+                    let background = self.cloud_app_status.iter().chain(&self.local_app_status).find(|status| same_app(&status.request, request));
                     if let Some(url) = background.map(|status| &status.url).or_else(|| self.app_links.iter().find(|(key, _)| key == request).map(|(_, url)| url)) {
                         ui.add(egui::Label::new(RichText::new(url).monospace().size(11.5)).truncate()).on_hover_text(url);
                     } else {
@@ -86,5 +92,25 @@ impl CloudView {
             self.app_error = None;
             self.send(Action::OpenApp { request, copy });
         }
+    }
+}
+
+fn same_app(a: &Request, b: &Request) -> bool {
+    match (a, b) {
+        (
+            Request::Local {
+                runtime: a,
+                name: x,
+                guest: p,
+                ..
+            },
+            Request::Local {
+                runtime: b,
+                name: y,
+                guest: q,
+                ..
+            },
+        ) => a == b && x == y && p == q,
+        _ => a == b,
     }
 }

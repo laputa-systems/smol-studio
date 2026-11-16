@@ -100,7 +100,7 @@ impl Studio {
             appearance: crate::appearance::Appearance::new(&cc.egui_ctx),
             desktop_menu: crate::desktop_menu::DesktopMenu::new(&cc.egui_ctx),
             switcher: crate::navigation_ui::Switcher::default(),
-            cloud: crate::cloud_ui::CloudView::new(&cc.egui_ctx),
+            cloud: crate::cloud_ui::CloudView::new(&cc.egui_ctx, runtime.clone()),
             workspace: Workspace::Machines,
             terminals: crate::terminal_ui::Terminals::default(),
             docker: crate::docker_ui::DockerView::new(&cc.egui_ctx),
@@ -162,17 +162,24 @@ impl Studio {
             Operation::UpdateSettings { original, .. } => Some(original.name.as_str()),
             _ => None,
         };
-        if let Some(name) = app_source
-            && let Err(error) = self.cloud.suspend_local_apps(&self.runtime, name)
+        let app_hold = match app_source
+            .map(|name| self.cloud.hold_local_apps(&self.runtime, name))
+            .transpose()
         {
-            self.error = Some(error);
-            return;
-        }
+            Ok(hold) => hold,
+            Err(error) => {
+                self.error = Some(error);
+                return;
+            }
+        };
         self.close_notice = false;
         // Capture the previous report before queuing: the worker can begin or
         // finish the next command immediately after submit succeeds.
         let previous_revision = self.worker.console.snapshot_after(0).map(|s| s.revision);
-        match self.worker.submit(self.runtime.clone(), op.clone()) {
+        match self
+            .worker
+            .submit_with_app_hold(self.runtime.clone(), op.clone(), app_hold)
+        {
             Ok(()) => {
                 if op.is_mutation() {
                     self.inventory.invalidate();

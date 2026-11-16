@@ -121,14 +121,14 @@ fn account_snapshot_restores_saved_urls_but_never_transfer_holds_or_other_accoun
     ]);
     let mut before = crate::cloud::tests::backend(&endpoint);
     before.transfer_root = root.path().join("transfers");
-    let (_, ready) = seed(&before, "owner", "ready");
-    let (held_resource, held) = seed(&before, "owner", "held");
+    let (ready_resource, ready) = seed(&before, "owner", "ready");
+    let (held_resource, _) = seed(&before, "owner", "held");
     before
         .apps()
         .unwrap()
         .hold(&held_resource, "move-owned")
         .unwrap();
-    let (_, other) = seed(&before, "another", "other-account");
+    seed(&before, "another", "other-account");
     drop(before);
     let mut backend = crate::cloud::tests::backend(&endpoint);
     backend.transfer_root = root.path().join("transfers");
@@ -144,8 +144,12 @@ fn account_snapshot_restores_saved_urls_but_never_transfer_holds_or_other_accoun
             .contains("transfer")
     );
     assert_eq!(fetch(&ready).unwrap().status(), 502);
-    assert!(fetch(&held).is_err());
-    assert!(fetch(&other).is_err());
+    // Unbound saved ports may already belong to unrelated parallel fixtures;
+    // do not send requests to them and accidentally consume those fixtures' replies.
+    assert_eq!(
+        backend.apps().unwrap().bound_apps(),
+        vec![(ready_resource, 3000)]
+    );
     worker.join().unwrap();
     assert_eq!(requests.try_iter().count(), 4);
     backend.act(Action::Logout).unwrap();
@@ -157,7 +161,9 @@ fn account_snapshot_restores_saved_urls_but_never_transfer_holds_or_other_accoun
 #[test]
 fn stopped_apps_retry_without_changing_their_address_and_empty_accounts_do_not_poll() {
     let root = tempfile::tempdir().unwrap();
-    let mut backend = crate::cloud::tests::backend("http://127.0.0.1:1");
+    let (endpoint, requests, server) =
+        crate::cloud::tests::server(vec![(502, "test rejects WebSocket upgrade".into())]);
+    let mut backend = crate::cloud::tests::backend(&endpoint);
     backend.transfer_root = root.path().join("transfers");
     let owner: Identity = serde_json::from_value(identity("owner")).unwrap();
     backend.observe_cloud_apps(&owner, &[]).unwrap();
@@ -178,8 +184,12 @@ fn stopped_apps_retry_without_changing_their_address_and_empty_accounts_do_not_p
         .unwrap();
     assert_eq!(backend.app_status[0].url, url);
     assert!(backend.app_status[0].error.is_none());
-    // A failed upstream connection produces 502 only when forwarding is active.
+    // An owned upstream refusal avoids platform-specific closed-port retry timing.
     assert_eq!(fetch(&url).unwrap().status(), 502);
+    server.join().unwrap();
+    let rows: Vec<_> = requests.try_iter().collect();
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].starts_with("GET /v1/machines/ready/tunnel/3000 "));
     backend.select_app_account(Some("another")).unwrap();
     assert!(backend.app_check.is_none());
     assert!(fetch(&url).is_err());
@@ -302,20 +312,18 @@ fn worker_restores_without_ui_actions_and_shutdown_closes_its_listener() {
     assert_eq!(fetch(&url).unwrap().status(), 502);
     server.join().unwrap();
     assert_eq!(requests.try_iter().count(), 3);
-    drop(worker);
     let address = std::net::SocketAddr::from((
         [127, 0, 0, 1],
         reqwest::Url::parse(&url).unwrap().port().unwrap(),
     ));
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        if std::net::TcpStream::connect_timeout(&address, Duration::from_millis(100)).is_err() {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "worker left its app listener alive"
-        );
-        thread::sleep(Duration::from_millis(5));
+    let mut established = std::net::TcpStream::connect(address).unwrap();
+    established
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    drop(worker);
+    match std::io::Read::read(&mut established, &mut [0u8; 1]) {
+        Ok(0) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => {}
+        result => panic!("worker did not close its established connection: {result:?}"),
     }
 }

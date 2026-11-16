@@ -8,8 +8,10 @@ use std::{
     fs,
     io::{Read, Write},
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Condvar, Mutex, MutexGuard},
 };
+
+pub(crate) mod local;
 
 type Result<T> = std::result::Result<T, String>;
 const MAX_APPS: usize = 128;
@@ -37,6 +39,7 @@ pub struct Status {
     pub error: Option<String>,
 }
 
+#[derive(Clone)]
 pub(crate) struct SavedApp {
     pub resource: Resource,
     pub guest: u16,
@@ -96,33 +99,149 @@ pub struct Registry {
     active: HashMap<String, Active>,
 }
 
+#[derive(Default)]
+struct State {
+    registry: Option<Registry>,
+    runtime: Option<crate::runtime::Runtime>,
+    epoch: u64,
+    local_holds: Vec<Resource>,
+}
 #[derive(Clone, Default)]
-pub(crate) struct Shared(Arc<Mutex<Option<Registry>>>);
-pub(crate) struct Guard<'a>(MutexGuard<'a, Option<Registry>>);
+pub(crate) struct Shared {
+    inner: Arc<Mutex<State>>,
+    changed: Arc<Condvar>,
+}
+pub(crate) struct Guard<'a>(MutexGuard<'a, State>);
 impl std::ops::Deref for Guard<'_> {
     type Target = Registry;
     fn deref(&self) -> &Registry {
-        self.0.as_ref().unwrap()
+        self.0.registry.as_ref().unwrap()
     }
 }
 impl std::ops::DerefMut for Guard<'_> {
     fn deref_mut(&mut self) -> &mut Registry {
-        self.0.as_mut().unwrap()
+        self.0.registry.as_mut().unwrap()
+    }
+}
+impl Guard<'_> {
+    pub fn local(
+        &mut self,
+        resource: &Resource,
+        guest: u16,
+        host: u16,
+        pid: u32,
+    ) -> Result<String> {
+        if self
+            .0
+            .local_holds
+            .iter()
+            .any(|scope| same_local_machine(scope, resource))
+        {
+            return Err(
+                "This machine is changing. Its app address will resume after the operation.".into(),
+            );
+        }
+        self.0
+            .registry
+            .as_mut()
+            .unwrap()
+            .local(resource, guest, host, pid)
+    }
+    pub fn hold(&mut self, resource: &Resource, transfer: &str) -> Result<()> {
+        self.0.epoch = self.0.epoch.wrapping_add(1);
+        self.0.registry.as_mut().unwrap().hold(resource, transfer)
+    }
+    pub fn hand_off(
+        &mut self,
+        source: &Resource,
+        destination: &Resource,
+        transfer: &str,
+    ) -> Result<()> {
+        self.0.epoch = self.0.epoch.wrapping_add(1);
+        self.0
+            .registry
+            .as_mut()
+            .unwrap()
+            .hand_off(source, destination, transfer)
+    }
+}
+
+fn same_local_machine(a: &Resource, b: &Resource) -> bool {
+    matches!((a, b), (Resource::Local {state_dir: a, name: x, ..}, Resource::Local {state_dir: b, name: y, ..}) if a == b && x == y)
+}
+
+/// Kept by the command worker, so hiding the UI cannot release a running
+/// operation's routing hold. Dropping a queued/failed command releases it too.
+pub struct LocalHold {
+    shared: Shared,
+    scope: Resource,
+}
+impl Drop for LocalHold {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.shared.inner.lock() {
+            if let Some(index) = state
+                .local_holds
+                .iter()
+                .position(|scope| scope == &self.scope)
+            {
+                state.local_holds.remove(index);
+            }
+            state.epoch = state.epoch.wrapping_add(1);
+            self.shared.changed.notify_all();
+        }
     }
 }
 impl Shared {
+    pub fn set_local_runtime(&self, runtime: crate::runtime::Runtime) -> Result<()> {
+        let mut state = self
+            .inner
+            .lock()
+            .map_err(|_| "App routing is unavailable.")?;
+        if state.runtime.as_ref() != Some(&runtime) {
+            state.epoch = state.epoch.wrapping_add(1);
+            if let Some(registry) = state.registry.as_mut() {
+                registry
+                    .suspend_matching(|row, _| matches!(row.resource, Resource::Local { .. }))?;
+            }
+            state.runtime = Some(runtime);
+            self.changed.notify_all();
+        }
+        Ok(())
+    }
+
+    pub fn hold_local(&self, runtime: &crate::runtime::Runtime, name: &str) -> Result<LocalHold> {
+        let scope = Resource::local(runtime, name, 0)?;
+        let mut state = self
+            .inner
+            .try_lock()
+            .map_err(|_| "App access is updating. Retry this machine action.")?;
+        state.epoch = state.epoch.wrapping_add(1);
+        if let Some(registry) = state.registry.as_mut() {
+            registry.suspend_matching(|row, _| same_local_machine(&row.resource, &scope))?;
+        }
+        state.local_holds.push(scope.clone());
+        self.changed.notify_all();
+        Ok(LocalHold {
+            shared: self.clone(),
+            scope,
+        })
+    }
     pub fn load(&self, path: PathBuf) -> Result<Guard<'_>> {
-        let mut guard = self.0.lock().map_err(|_| "App routing is unavailable.")?;
-        if guard.is_none() {
-            *guard = Some(Registry::load(path)?);
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "App routing is unavailable.")?;
+        if guard.registry.is_none() {
+            guard.registry = Some(Registry::load(path)?);
         }
         Ok(Guard(guard))
     }
     pub fn suspend_cloud(&self) -> Result<()> {
         if let Some(registry) = self
-            .0
+            .inner
             .lock()
             .map_err(|_| "App routing is unavailable.")?
+            .registry
             .as_mut()
         {
             registry.suspend_cloud()?;
@@ -131,9 +250,10 @@ impl Shared {
     }
     pub fn suspend_cloud_machine(&self, endpoint: &str, id: &str) -> Result<()> {
         if let Some(registry) = self
-            .0
+            .inner
             .lock()
             .map_err(|_| "App routing is unavailable.")?
+            .registry
             .as_mut()
         {
             registry.suspend_matching(|row, _| matches!(&row.resource, Resource::Cloud { endpoint: e, id: i, .. } if e == endpoint && i == id))?;
@@ -143,10 +263,11 @@ impl Shared {
     /// UI lifecycle changes never wait behind cloud I/O or a settings write.
     pub fn suspend_local(&self, runtime: &crate::runtime::Runtime, name: &str) -> Result<()> {
         let mut guard = self
-            .0
+            .inner
             .try_lock()
             .map_err(|_| "App access is updating. Retry this machine action.")?;
-        if let Some(registry) = guard.as_mut() {
+        guard.epoch = guard.epoch.wrapping_add(1);
+        if let Some(registry) = guard.registry.as_mut() {
             let scope = Resource::local(runtime, name, 0)?;
             registry.suspend_matching(|row, _| matches!((&row.resource, &scope),
                 (Resource::Local { state_dir: a, name: x, .. }, Resource::Local { state_dir: b, name: y, .. }) if a == b && x == y))?;
@@ -158,8 +279,12 @@ impl Shared {
         runtime: &crate::runtime::Runtime,
         machines: &[crate::model::Machine],
     ) -> Result<()> {
-        let mut guard = self.0.try_lock().map_err(|_| "App access is updating.")?;
-        if let Some(registry) = guard.as_mut() {
+        let mut guard = self
+            .inner
+            .try_lock()
+            .map_err(|_| "App access is updating.")?;
+        if let Some(registry) = guard.registry.as_mut() {
+            let previous_active = registry.active.len();
             let Resource::Local {
                 state_dir: scope, ..
             } = Resource::local(runtime, "", 0)?
@@ -192,6 +317,9 @@ impl Shared {
                                 })
                     })
             })?;
+            if registry.active.len() != previous_active {
+                guard.epoch = guard.epoch.wrapping_add(1);
+            }
         }
         Ok(())
     }
@@ -458,6 +586,15 @@ impl Registry {
         self.suspend_matching(|row, _| &row.resource == resource && row.guest == guest)
     }
 
+    #[cfg(test)]
+    pub(crate) fn bound_apps(&self) -> Vec<(Resource, u16)> {
+        self.saved
+            .iter()
+            .filter(|row| self.listeners.contains_key(&row.id))
+            .map(|row| (row.resource.clone(), row.guest))
+            .collect()
+    }
+
     fn suspend_matching(&mut self, matches: impl Fn(&Saved, &Active) -> bool) -> Result<()> {
         for row in &self.saved {
             if self
@@ -484,13 +621,13 @@ mod tests {
         time::Duration,
     };
 
-    struct App {
-        port: u16,
+    pub(super) struct App {
+        pub(super) port: u16,
         stop: Arc<AtomicBool>,
         worker: Option<std::thread::JoinHandle<()>>,
     }
     impl App {
-        fn start() -> Self {
+        pub(super) fn start() -> Self {
             let server = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = server.local_addr().unwrap().port();
             server.set_nonblocking(true).unwrap();
@@ -533,7 +670,7 @@ mod tests {
             self.worker.take().unwrap().join().unwrap();
         }
     }
-    fn fetch(url: &str) -> std::result::Result<String, reqwest::Error> {
+    pub(super) fn fetch(url: &str) -> std::result::Result<String, reqwest::Error> {
         let parsed = reqwest::Url::parse(url).unwrap();
         reqwest::blocking::Client::builder()
             .no_proxy()

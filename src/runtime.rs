@@ -594,6 +594,7 @@ struct Work {
     runtime: Runtime,
     operation: Operation,
     interrupted: Arc<AtomicBool>,
+    app_hold: Option<crate::app_routes::LocalHold>,
 }
 struct Cancellation {
     interrupted: Arc<AtomicBool>,
@@ -617,6 +618,7 @@ impl Worker {
                 runtime,
                 operation,
                 interrupted,
+                app_hold,
             }) = incoming.recv()
             {
                 if stop.load(Ordering::Relaxed) {
@@ -629,6 +631,7 @@ impl Worker {
                     runtime.execute_reporting(&operation, &interrupted, Some(&report))
                 };
                 let cancelled = result.is_err() && interrupted.load(Ordering::Acquire);
+                drop(app_hold);
                 *current.lock().unwrap() = None;
                 if outgoing
                     .send(Completion {
@@ -655,6 +658,15 @@ impl Worker {
     }
 
     pub fn submit(&self, runtime: Runtime, operation: Operation) -> Result<(), String> {
+        self.submit_with_app_hold(runtime, operation, None)
+    }
+
+    pub fn submit_with_app_hold(
+        &self,
+        runtime: Runtime,
+        operation: Operation,
+        app_hold: Option<crate::app_routes::LocalHold>,
+    ) -> Result<(), String> {
         let mut active = self.active.lock().unwrap();
         if active.is_some() {
             return Err("The runtime is busy. Wait for the current operation.".into());
@@ -668,6 +680,7 @@ impl Worker {
                 runtime,
                 operation,
                 interrupted: interrupted.clone(),
+                app_hold,
             })
             .map_err(|_| "The runtime is busy. Wait for the current operation.".to_string())?;
         *active = Some(Cancellation {
