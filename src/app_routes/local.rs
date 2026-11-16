@@ -74,7 +74,7 @@ impl Observer {
                         let _ = worker_shared.changed.wait_timeout(state, timeout);
                     }
                     None => {
-                        // No saved apps in this runtime: sleep until registration,
+                        // No saved local apps: sleep until registration,
                         // a runtime/ownership change, or shutdown wakes us.
                         drop(worker_shared.changed.wait(state));
                     }
@@ -178,6 +178,10 @@ impl Observations {
         else {
             unreachable!()
         };
+        let has_saved_local_apps = state
+            .saved_apps()
+            .iter()
+            .any(|app| matches!(app.resource, Resource::Local { .. }));
         let saved: Vec<_> = state.saved_apps().into_iter().filter(|app| {
             matches!(&app.resource, Resource::Local {state_dir, ..} if state_dir == &scope)
         }).collect();
@@ -197,7 +201,10 @@ impl Observations {
         if resources.is_empty() {
             return Ok(Wait {
                 epoch,
-                timeout: None,
+                // A custom path (or one of its ancestors) can be redirected
+                // to another saved scope without an in-app settings change.
+                // Keep reconciliation while any local bookmark may reappear.
+                timeout: has_saved_local_apps.then_some(PERIOD),
             });
         }
         self.cursor %= resources.len();

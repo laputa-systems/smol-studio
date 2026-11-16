@@ -529,3 +529,53 @@ fn returning_cloud_app_wakes_an_empty_local_observer() {
     assert_eq!(fetch(&url).unwrap(), "app");
     drop(observer);
 }
+
+#[test]
+fn redirected_state_directory_rediscovers_saved_apps_without_a_ui_change() {
+    use std::os::unix::fs::symlink;
+    let app = App::start();
+    let (root, runtime, resource, path) = fixture(app.port);
+    let (other, _, _, _) = fixture(app.port);
+    let link_root = tempfile::tempdir().unwrap();
+    let link = link_root.path().join("selected-state");
+    symlink(other.path(), &link).unwrap();
+    let shared = shared(&runtime);
+    let url = shared
+        .load(path.clone())
+        .unwrap()
+        .local(&resource, 3000, app.port, 42)
+        .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let redirect = link.clone();
+    let destination = root.path().to_owned();
+    let observer = Observer::new(
+        shared.clone(),
+        path,
+        runtime.clone(),
+        Arc::new(AtomicBool::new(false)),
+        move |rows, error| {
+            assert!(error.is_none());
+            if rows.is_empty() {
+                // An external path change after the empty observation sends
+                // no condition-variable notification. It still needs recovery.
+                fs::remove_file(&redirect).unwrap();
+                symlink(&destination, &redirect).unwrap();
+            }
+            tx.send(rows).unwrap();
+        },
+    );
+    assert_eq!(rx.recv_timeout(Duration::from_secs(3)).unwrap().len(), 1);
+    shared
+        .set_local_runtime(Runtime {
+            state_dir: Some(link),
+            ..runtime
+        })
+        .unwrap();
+    assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap().is_empty());
+    let rows = rx
+        .recv_timeout(PERIOD + Duration::from_secs(2))
+        .expect("redirected state directory was never reconciled");
+    assert_eq!(rows[0].url, url);
+    assert_eq!(fetch(&url).unwrap(), "app");
+    drop(observer);
+}
