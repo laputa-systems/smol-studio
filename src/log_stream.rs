@@ -1,11 +1,10 @@
 //! Bounded local-machine and Docker output readers owned by visible desktop views.
 use std::{
     collections::VecDeque,
-    io::Read,
+    io::{self, Read},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex},
     thread,
-    time::Duration,
 };
 
 const MAX_BYTES: usize = 256 * 1024;
@@ -78,8 +77,12 @@ impl State {
 
 pub struct LogStream {
     state: Arc<Mutex<State>>,
-    child: Arc<Mutex<Child>>,
-    stop: Option<mpsc::Sender<()>>,
+    child: Arc<Mutex<OwnedChild>>,
+}
+
+struct OwnedChild {
+    child: Child,
+    finished: bool,
 }
 
 impl LogStream {
@@ -168,33 +171,33 @@ impl LogStream {
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let out = stdout.map(|stdout| read_pipe(stdout, state.clone(), wake.clone()));
         let err = read_pipe(stderr, state.clone(), wake.clone());
-        let child = Arc::new(Mutex::new(child));
+        let child = Arc::new(Mutex::new(OwnedChild {
+            child,
+            finished: false,
+        }));
         let monitor = child.clone();
         let view = state.clone();
-        let (stop, stopped) = mpsc::channel();
         thread::spawn(move || {
-            let status = loop {
-                match stopped.recv_timeout(Duration::from_millis(100)) {
-                    Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => {
-                        let mut child = monitor.lock().unwrap();
-                        cancel(&mut child);
-                        break child.wait();
-                    }
-                    Err(mpsc::RecvTimeoutError::Timeout) => {
-                        match monitor.lock().unwrap().try_wait() {
-                            Ok(Some(status)) => break Ok(status),
-                            Ok(None) => {}
-                            Err(error) => break Err(error),
-                        }
-                    }
-                }
-            };
+            let observed = wait_for_exit(&monitor);
+            if observed.is_err() {
+                cancel(&mut monitor.lock().unwrap());
+            }
             // Drain both streams before marking completion, including the last
-            // bytes written just before a normal process exit.
+            // bytes written just before a normal process exit. Keep the child
+            // unreaped while draining: dropping the view can still kill its
+            // group if a descendant inherited an output pipe.
             if let Some(out) = out {
                 let _ = out.join();
             }
             let _ = err.join();
+            let status = {
+                let mut child = monitor.lock().unwrap();
+                let status = child.child.wait();
+                // Reaping and disabling cancellation share the same lock. No
+                // later view drop can signal a reused process/group ID.
+                child.finished = true;
+                observed.and(status)
+            };
             let mut state = view.lock().unwrap();
             if !matches!(state.status, Status::Failed(_)) {
                 state.status = match status {
@@ -206,11 +209,7 @@ impl LogStream {
             drop(state);
             wake();
         });
-        Ok(Self {
-            state,
-            child,
-            stop: Some(stop),
-        })
+        Ok(Self { state, child })
     }
 
     /// Event observers need a change signal, without copying the retained text.
@@ -344,18 +343,64 @@ fn append_utf8(state: &mut State, pending: &mut Vec<u8>, chunk: &[u8]) {
     pending.drain(..consumed);
 }
 
-fn cancel(child: &mut Child) {
-    // Check the owned handle before signaling so a reaped/reused PID is never
-    // targeted. A separate group also cleans up a CLI launcher on Unix.
-    if matches!(child.try_wait(), Ok(None)) {
+fn wait_for_exit(child: &Mutex<OwnedChild>) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let pid = child.lock().unwrap().child.id();
+        loop {
+            let mut status = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+            // SAFETY: this PID belongs to our unreaped child. Cancellation
+            // never reaps it; WNOWAIT reserves the PID until the monitor takes
+            // the child lock and disables cancellation while reaping.
+            if unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid,
+                    status.as_mut_ptr(),
+                    libc::WEXITED | libc::WNOWAIT,
+                )
+            } == 0
+            {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn WaitForSingleObject(handle: *mut std::ffi::c_void, milliseconds: u32) -> u32;
+        }
+        let handle = child.lock().unwrap().child.as_raw_handle();
+        // SAFETY: the monitor retains the owned Child and its handle for this
+        // entire wait. Drop can terminate it but cannot close or replace it.
+        match unsafe { WaitForSingleObject(handle, u32::MAX) } {
+            0 => Ok(()),
+            u32::MAX => Err(io::Error::last_os_error()),
+            status => Err(io::Error::other(format!(
+                "Unexpected process wait result: {status}"
+            ))),
+        }
+    }
+}
+
+fn cancel(child: &mut OwnedChild) {
+    // Only the monitor reaps the child, under this same lock. Keeping a zombie
+    // unreaped until then also lets cancellation kill its remaining group.
+    if !child.finished {
         #[cfg(unix)]
-        if let Ok(pid) = i32::try_from(child.id()) {
+        if let Ok(pid) = i32::try_from(child.child.id()) {
             // SAFETY: process_group(0) assigned this child its own group.
             unsafe {
                 libc::kill(-pid, libc::SIGKILL);
             }
         }
-        let _ = child.kill();
+        let _ = child.child.kill();
     }
 }
 
@@ -364,9 +409,6 @@ impl Drop for LogStream {
         // Kill synchronously, reap on the monitor: leaving the view does not
         // block on pipe readers or leave a log CLI alive on application exit.
         cancel(&mut self.child.lock().unwrap());
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
     }
 }
 
@@ -374,7 +416,7 @@ impl Drop for LogStream {
 mod tests {
     use super::*;
     #[cfg(unix)]
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn project_reader_pins_identity_without_loading_files_or_inheriting_overrides() {
@@ -573,6 +615,70 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(10));
         }
-        assert!(child.lock().unwrap().try_wait().unwrap().is_some());
+        assert!(child.lock().unwrap().child.try_wait().unwrap().is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_after_launcher_exit_closes_inherited_output_pipes() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 10 & printf ready; exit 0"]);
+        let stream = LogStream::spawn(command, || {}).unwrap();
+        let child = stream.child.clone();
+        let pid = child.lock().unwrap().child.id();
+        let state = stream.state.clone();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let mut status = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+            // Observe the fixture leader without reaping; its descendant still
+            // owns both output pipes, so cancellation must remain available.
+            let result = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    pid,
+                    status.as_mut_ptr(),
+                    libc::WEXITED | libc::WNOWAIT | libc::WNOHANG,
+                )
+            };
+            assert_eq!(result, 0, "launcher was reaped before output drained");
+            if unsafe { status.assume_init().si_pid() } == pid as i32 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "launcher did not exit");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let start = Instant::now();
+        drop(stream);
+        assert!(start.elapsed() < Duration::from_secs(1));
+        loop {
+            if state.lock().unwrap().status == Status::Finished(0) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "inherited pipes did not close");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(child.lock().unwrap().finished);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_immediately_races_safely_with_exit_and_wait_registration() {
+        for _ in 0..40 {
+            let mut command = Command::new("sh");
+            command.args(["-c", "exit 0"]);
+            let stream = LogStream::spawn(command, || {}).unwrap();
+            let state = stream.state.clone();
+            drop(stream);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match &state.lock().unwrap().status {
+                    Status::Finished(_) => break,
+                    Status::Failed(error) => panic!("concurrent cancellation failed: {error}"),
+                    Status::Following => {}
+                }
+                assert!(Instant::now() < deadline, "child was not reaped");
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
     }
 }
