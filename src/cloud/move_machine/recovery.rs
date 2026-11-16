@@ -45,7 +45,12 @@ impl Backend {
         } else {
             None
         };
-        let (mut continuation, mut detail) = if record.complete {
+        let (mut continuation, mut detail) = if record.upload_removed {
+            (
+                None,
+                "The cloud upload was removed; the local saved execution was kept.".into(),
+            )
+        } else if record.complete {
             (None, "This transfer already completed; use the machine's normal controls for later lifecycle changes.".to_string())
         } else if let Some(machine) = &machine {
             match machine.state.as_str() {
@@ -122,6 +127,7 @@ impl Backend {
         };
         let mut record = recovery.record;
         record.error = None;
+        record.stopped = false;
         let result = self.continue_move_stages(&mut record, &journal, continuation, report);
         if let Err(error) = result {
             record.error = Some(error);

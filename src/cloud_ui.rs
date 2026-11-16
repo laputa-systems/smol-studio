@@ -27,6 +27,7 @@ pub struct CloudView {
     tenant: Option<String>,
     pending: bool,
     mutation: bool,
+    local_changed: bool,
     valid: bool,
     last: Instant,
     error: Option<String>,
@@ -56,6 +57,7 @@ impl CloudView {
             tenant: None,
             pending: false,
             mutation: false,
+            local_changed: false,
             valid: false,
             last: Instant::now(),
             error: None,
@@ -97,6 +99,9 @@ impl CloudView {
     pub fn mutating(&self) -> bool {
         self.mutation
     }
+    pub fn take_local_change(&mut self) -> bool {
+        std::mem::take(&mut self.local_changed)
+    }
     fn send(&mut self, action: Action) {
         if self.pending {
             return;
@@ -117,6 +122,7 @@ impl CloudView {
                 | Action::ContinueMove(_)
                 | Action::ListMoves(_)
                 | Action::LoadMove(_)
+                | Action::RemoveMoveUpload(_)
         );
         let recovering = matches!(action, Action::InspectMove(_) | Action::ContinueMove(_));
         let creating = matches!(action, Action::Create { .. });
@@ -201,6 +207,9 @@ impl CloudView {
                     self.transfer.stage.clear();
                 }
                 Event::MoveFinished(record) => {
+                    self.local_changed = true;
+                    self.transfer.stop_requested = false;
+                    self.transfer.confirm_remove = false;
                     self.transfer.recovery = None;
                     if record.complete
                         && self

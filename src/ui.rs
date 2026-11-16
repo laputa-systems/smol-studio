@@ -1076,6 +1076,10 @@ impl eframe::App for Studio {
             ctx,
             active && (self.workspace == Workspace::Machines || self.settings),
         );
+        if self.cloud.take_local_change() {
+            self.inventory.invalidate();
+            self.start_inventory();
+        }
         if self.schedule.due(
             Instant::now(),
             active && (self.workspace == Workspace::Machines),

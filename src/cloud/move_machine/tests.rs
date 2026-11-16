@@ -427,3 +427,45 @@ fn live_owned_move(interrupt: bool) {
 }
 
 mod recovery;
+
+#[test]
+fn stopping_upload_retains_owned_checkpoint_without_completing_or_resuming() {
+    let root = tempfile::tempdir().unwrap();
+    let (url, requests, join) = server(vec![
+        (200, identity("t-team")),
+        (200, "[]".into()),
+        (201, upload("http://127.0.0.1:9")),
+    ]);
+    let plan = fixture(root.path(), &url);
+    let mut b = backend(&url);
+    b.transfer_root = root.path().join("journal");
+    let token = smol_cloud::blocking::StreamCancel::new();
+    let record = finished(
+        b.move_machine_cancellable(
+            plan,
+            &mut |stage| {
+                if stage == "Uploading saved execution" {
+                    token.cancel();
+                }
+            },
+            &token,
+        )
+        .unwrap(),
+    );
+    assert!(record.stopped);
+    assert!(!record.complete);
+    assert!(record.error.is_none());
+    assert_eq!(record.checkpoint_id.as_deref(), Some("ckpt-owned"));
+    assert!(record.machine_id.is_none());
+    assert!(journal(&b.transfer_root).stopped);
+    transfer::ensure_paused(&record.plan, record.checkpoint_file.as_ref().unwrap()).unwrap();
+    join.join().unwrap();
+    let rows: Vec<_> = requests.try_iter().collect();
+    assert_eq!(rows.len(), 3);
+    requests_scoped(&rows);
+    assert!(
+        !fs::read_to_string(root.path().join("commands"))
+            .unwrap()
+            .contains("resume")
+    );
+}

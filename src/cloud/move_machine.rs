@@ -1,3 +1,4 @@
+mod cleanup;
 mod recovery;
 
 use super::*;
@@ -46,10 +47,19 @@ impl Backend {
             outbound: false,
         })))
     }
+    #[cfg(all(test, unix))]
     pub(super) fn move_machine(
         &mut self,
         plan: Plan,
         report: &mut dyn FnMut(String),
+    ) -> Result<Event> {
+        self.move_machine_cancellable(plan, report, &smol_cloud::blocking::StreamCancel::new())
+    }
+    pub(super) fn move_machine_cancellable(
+        &mut self,
+        plan: Plan,
+        report: &mut dyn FnMut(String),
+        cancel: &smol_cloud::blocking::StreamCancel,
     ) -> Result<Event> {
         transfer::validate_name(&plan.cloud_name)?;
         let identity: Identity =
@@ -73,7 +83,7 @@ impl Backend {
         }
         let mut record = Record::new(plan);
         let journal = Journal::create_in(self.transfer_root.clone(), &mut record)?;
-        let result = self.move_stages(&mut record, &journal, report);
+        let result = self.move_stages(&mut record, &journal, report, cancel);
         if let Err(error) = result {
             record.error = Some(error);
             if let Err(save) = journal.save(&record) {
@@ -90,11 +100,18 @@ impl Backend {
         record: &mut Record,
         journal: &Journal,
         report: &mut dyn FnMut(String),
+        cancel: &smol_cloud::blocking::StreamCancel,
     ) -> Result<()> {
+        if stop_requested(record, journal, cancel)? {
+            return Ok(());
+        }
         stage(record, journal, report, "Pausing local execution")?;
         let path = transfer::pause(&record.plan)?;
         record.checkpoint_file = Some(path.clone());
         journal.save(record)?;
+        if stop_requested(record, journal, cancel)? {
+            return Ok(());
+        }
         stage(record, journal, report, "Allocating cloud checkpoint")?;
         let upload = self
             .transfer_client(&record.plan)?
@@ -106,13 +123,20 @@ impl Backend {
         record.checkpoint_id = Some(upload.checkpoint.id.clone());
         // Never send file data until the allocation ID has reached disk.
         stage(record, journal, report, "Uploading saved execution")?;
-        self.transfer_client(&record.plan)?
-            .send_checkpoint_upload(&path, &upload, &mut |_, _| {})
-            .map_err(cloud_error)?;
+        let upload_result = self
+            .transfer_client(&record.plan)?
+            .send_checkpoint_upload_cancellable(&path, &upload, &mut |_, _| {}, cancel);
+        if stop_requested(record, journal, cancel)? {
+            return Ok(());
+        }
+        upload_result.map_err(cloud_error)?;
         stage(record, journal, report, "Validating cloud checkpoint")?;
         self.transfer_client(&record.plan)?
             .complete_checkpoint_upload(&upload.checkpoint.id)
             .map_err(cloud_error)?;
+        if stop_requested(record, journal, cancel)? {
+            return Ok(());
+        }
         stage(record, journal, report, "Restoring in cloud")?;
         let network = smol_cloud::types::Network {
             mode: Some(
@@ -136,6 +160,9 @@ impl Backend {
             .map_err(cloud_error)?;
         record.machine_id = Some(machine.id.clone());
         stage(record, journal, report, "Starting cloud machine")?;
+        if stop_requested(record, journal, cancel)? {
+            return Ok(());
+        }
         transfer::ensure_paused(&record.plan, &path)?;
         self.transfer_client(&record.plan)?
             .start_ready(&machine.id)
@@ -152,6 +179,18 @@ impl Backend {
         stage(record, journal, report, "Running in cloud")?;
         Ok(())
     }
+}
+fn stop_requested(
+    record: &mut Record,
+    journal: &Journal,
+    cancel: &smol_cloud::blocking::StreamCancel,
+) -> Result<bool> {
+    if !cancel.is_cancelled() {
+        return Ok(false);
+    }
+    record.stopped = true;
+    journal.save(record)?;
+    Ok(true)
 }
 fn stage(
     record: &mut Record,

@@ -15,12 +15,16 @@ pub(super) struct View {
     pub error: Option<String>,
     pub history_open: bool,
     pub history: Option<History>,
+    pub stop_requested: bool,
+    pub confirm_remove: bool,
 }
 impl View {
     pub fn restore() -> Self {
         match machine_transfer::latest() {
             Ok(record) => Self {
-                open: record.as_ref().is_some_and(|r| !r.complete),
+                open: record
+                    .as_ref()
+                    .is_some_and(|r| !r.complete && !r.upload_removed),
                 record,
                 ..Self::default()
             },
@@ -73,6 +77,7 @@ impl CloudView {
         let mut close = false;
         let mut recovery_action = None;
         let mut history_page = None;
+        let mut stop = false;
         let mut window = egui::Window::new(if view.history_open {
             "Transfers"
         } else {
@@ -114,6 +119,23 @@ impl CloudView {
                         }
                         if let Some(record) = &view.record {
                             draw_record(ui, record);
+                            if record.can_remove_upload() && !view.busy {
+                                ui.add_space(8.0);
+                                if view.confirm_remove {
+                                    design::card(ui.ctx()).show(ui, |ui| {
+                                        ui.label("Remove this saved cloud upload?");
+                                        ui.label("Its cloud checkpoint will be deleted. The local saved execution is kept and will not resume automatically.");
+                                        ui.horizontal(|ui| {
+                                            if ui.add_enabled(!self.pending && self.signed_in(), egui::Button::new("Remove upload")).clicked() {
+                                                recovery_action = Some(Action::RemoveMoveUpload(record.id.clone()));
+                                            }
+                                            if ui.button("Keep upload").clicked() { view.confirm_remove = false; }
+                                        });
+                                    });
+                                } else if ui.add_enabled(!self.pending && self.signed_in(), egui::Button::new("Remove upload…")).clicked() {
+                                    view.confirm_remove = true;
+                                }
+                            }
                         }
                         if let Some(recovery) = &view.recovery {
                             draw_recovery(ui, recovery);
@@ -123,7 +145,11 @@ impl CloudView {
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label(&view.stage);
+                            ui.label(if view.stop_requested {
+                                "Stopping upload…"
+                            } else {
+                                &view.stage
+                            });
                         });
                     }
                     if let Some(error) = &view.error {
@@ -153,6 +179,12 @@ impl CloudView {
                     history_page = Some(0);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if view.busy && view.stage == "Uploading saved execution" {
+                        stop = ui
+                            .add_enabled(!view.stop_requested, egui::Button::new("Stop upload"))
+                            .clicked();
+                        return;
+                    }
                     if view.history_open {
                         close = ui
                             .add_enabled(!view.busy, egui::Button::new("Done"))
@@ -232,6 +264,10 @@ impl CloudView {
             });
         });
         view.open = open && !close;
+        if stop {
+            view.stop_requested = true;
+            self.worker.stop_transfer_upload();
+        }
         self.transfer = view;
         if let Some(offset) = history_page {
             self.show_transfer_history(offset);
@@ -301,8 +337,12 @@ fn draw_history(ui: &mut egui::Ui, history: &History, enabled: bool) -> Option<S
                             "{} · {}",
                             record.plan.account_label, record.plan.cloud_name
                         ));
-                        ui.label(if record.complete {
+                        ui.label(if record.upload_removed {
+                            "Cloud upload removed"
+                        } else if record.complete {
                             "Move completed"
+                        } else if record.stopped {
+                            "Transfer stopped"
                         } else {
                             "Needs attention"
                         });
@@ -362,8 +402,12 @@ fn draw_plan(ui: &mut egui::Ui, plan: &mut Plan, recorded: bool, busy: bool) {
 fn draw_record(ui: &mut egui::Ui, record: &Record) {
     ui.add_space(12.0);
     ui.label(design::heading(
-        if record.complete {
+        if record.upload_removed {
+            "Cloud upload removed"
+        } else if record.complete {
             "Move completed"
+        } else if record.stopped {
+            "Transfer stopped"
         } else {
             "Transfer needs attention"
         },
@@ -371,6 +415,11 @@ fn draw_record(ui: &mut egui::Ui, record: &Record) {
     ));
     if !record.complete {
         ui.label(format!("Last saved step: {}", record.stage));
+    }
+    if record.upload_removed {
+        ui.label("The local saved execution was kept. Use the machine's normal controls to resume it when ready.");
+    } else if record.stopped {
+        ui.label("Saved resources are retained. Check status before continuing or removing the cloud upload.");
     }
     if let Some(id) = &record.machine_id {
         design::property(ui, "Cloud machine", id);

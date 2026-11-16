@@ -49,6 +49,10 @@ pub struct Record {
     pub checkpoint_id: Option<String>,
     pub machine_id: Option<String>,
     pub complete: bool,
+    #[serde(default)]
+    pub stopped: bool,
+    #[serde(default)]
+    pub upload_removed: bool,
     pub error: Option<String>,
 }
 impl Record {
@@ -61,8 +65,22 @@ impl Record {
             checkpoint_id: None,
             machine_id: None,
             complete: false,
+            stopped: false,
+            upload_removed: false,
             error: None,
         }
+    }
+}
+impl Record {
+    pub fn can_remove_upload(&self) -> bool {
+        !self.complete
+            && !self.upload_removed
+            && self.machine_id.is_none()
+            && self.checkpoint_id.is_some()
+            && matches!(
+                self.stage.as_str(),
+                "Uploading saved execution" | "Validating cloud checkpoint"
+            )
     }
 }
 

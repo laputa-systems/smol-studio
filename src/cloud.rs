@@ -74,6 +74,7 @@ pub enum Action {
     ContinueMove(String),
     ListMoves(usize),
     LoadMove(String),
+    RemoveMoveUpload(String),
     Restore,
     UseCli,
     Login,
@@ -108,6 +109,7 @@ impl Action {
             Self::Create { .. }
                 | Self::Move(_)
                 | Self::ContinueMove(_)
+                | Self::RemoveMoveUpload(_)
                 | Self::Machine {
                     action: MachineAction::Start
                         | MachineAction::Stop
@@ -524,6 +526,7 @@ impl Backend {
                 tenant,
             } => self.prepare_move(runtime, name, tenant),
             Action::InspectMove(id) => self.inspect_move(&id),
+            Action::RemoveMoveUpload(id) => self.remove_move_upload(&id),
             Action::ListMoves(offset) => {
                 crate::machine_transfer::history_in(&self.transfer_root, offset)
                     .map(Event::MovesListed)
@@ -743,7 +746,8 @@ impl Backend {
 }
 
 pub struct CloudWorker {
-    sender: mpsc::SyncSender<Action>,
+    sender: mpsc::SyncSender<(Action, smol_cloud::blocking::StreamCancel)>,
+    transfer_cancel: std::sync::Mutex<Option<smol_cloud::blocking::StreamCancel>>,
     pub events: mpsc::Receiver<Event>,
 }
 impl CloudWorker {
@@ -766,19 +770,23 @@ impl CloudWorker {
                     .map(|p| p.next.saturating_duration_since(Instant::now()))
                     .unwrap_or(Duration::from_secs(86_400));
                 let result = match requests.recv_timeout(wait) {
-                    Ok(Action::ContinueMove(id)) => backend
+                    Ok((Action::ContinueMove(id), _)) => backend
                         .continue_move(&id, &mut |stage| {
                             let _ = responses.send(Event::MoveProgress(stage));
                             wake();
                         })
                         .map(Some),
-                    Ok(Action::Move(plan)) => backend
-                        .move_machine(*plan, &mut |stage| {
-                            let _ = responses.send(Event::MoveProgress(stage));
-                            wake();
-                        })
+                    Ok((Action::Move(plan), cancel)) => backend
+                        .move_machine_cancellable(
+                            *plan,
+                            &mut |stage| {
+                                let _ = responses.send(Event::MoveProgress(stage));
+                                wake();
+                            },
+                            &cancel,
+                        )
                         .map(Some),
-                    Ok(action) => backend.act(action).map(Some),
+                    Ok((action, _)) => backend.act(action).map(Some),
                     Err(mpsc::RecvTimeoutError::Timeout) => backend.poll_login(),
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 };
@@ -800,12 +808,31 @@ impl CloudWorker {
                 }
             }
         });
-        Self { sender, events }
+        Self {
+            sender,
+            events,
+            transfer_cancel: std::sync::Mutex::new(None),
+        }
     }
     pub fn submit(&self, action: Action) -> Result<()> {
+        let token = smol_cloud::blocking::StreamCancel::new();
+        let cancellable = matches!(action, Action::Move(_));
         self.sender
-            .try_send(action)
-            .map_err(|_| "Cloud worker is busy or unavailable.".into())
+            .try_send((action, token.clone()))
+            .map_err(|_| "Cloud worker is busy or unavailable.".to_string())?;
+        *self.transfer_cancel.lock().unwrap() = cancellable.then_some(token);
+        Ok(())
+    }
+    /// Stop this upload only; future operations receive a fresh token.
+    pub fn stop_transfer_upload(&self) {
+        if let Some(token) = self.transfer_cancel.lock().unwrap().as_ref() {
+            token.cancel();
+        }
+    }
+}
+impl Drop for CloudWorker {
+    fn drop(&mut self) {
+        self.stop_transfer_upload();
     }
 }
 

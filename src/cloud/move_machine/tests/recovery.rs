@@ -262,3 +262,93 @@ fn history_and_open_work_signed_out_and_reload_the_selected_record() {
     );
     assert_eq!(super::journal(&b.transfer_root).id, newer.id);
 }
+
+fn cleanup_identity() -> String {
+    json!({"subject":"test","tenantId":"t-team","tenantStatus":"active","scopes":["machine:read","machine:delete"]})
+        .to_string()
+}
+
+#[test]
+fn upload_cleanup_uses_saved_account_and_confirms_absence_without_touching_local() {
+    let root = tempfile::tempdir().unwrap();
+    let (url, requests, join) = server(vec![
+        (200, cleanup_identity()),
+        (200, checkpoint().to_string()),
+        (204, String::new()),
+        (404, "{}".into()),
+    ]);
+    let (mut b, record) = owned(root.path(), &url, "Uploading saved execution", false);
+    fs::remove_file(root.path().join("status.json")).unwrap();
+    let before = fs::read(root.path().join("commands")).unwrap();
+    let result = finished(b.remove_move_upload(&record.id).unwrap());
+    assert!(result.upload_removed);
+    assert_eq!(result.checkpoint_id, record.checkpoint_id);
+    assert!(journal(&b.transfer_root).upload_removed);
+    assert_eq!(fs::read(root.path().join("commands")).unwrap(), before);
+    join.join().unwrap();
+    let rows: Vec<_> = requests.try_iter().collect();
+    requests_scoped(&rows);
+    assert_eq!(rows.len(), 4);
+    assert!(rows[2].starts_with("DELETE /v1/checkpoints/ckpt-owned "));
+    assert!(rows[3].starts_with("GET /v1/checkpoints/ckpt-owned "));
+}
+
+#[test]
+fn upload_cleanup_retains_identity_when_server_refuses_and_can_reconcile_lost_reply() {
+    let root = tempfile::tempdir().unwrap();
+    let (url, requests, join) = server(vec![
+        (200, cleanup_identity()),
+        (200, checkpoint().to_string()),
+        (409, "{}".into()),
+        (200, cleanup_identity()),
+        (404, "{}".into()),
+    ]);
+    let (mut b, record) = owned(root.path(), &url, "Uploading saved execution", false);
+    let failed = finished(b.remove_move_upload(&record.id).unwrap());
+    assert!(!failed.upload_removed);
+    assert!(failed.error.is_some());
+    assert_eq!(
+        journal(&b.transfer_root).checkpoint_id,
+        record.checkpoint_id
+    );
+    let retried = finished(b.remove_move_upload(&record.id).unwrap());
+    assert!(retried.upload_removed);
+    assert!(retried.error.is_none());
+    join.join().unwrap();
+    assert_eq!(
+        requests
+            .try_iter()
+            .filter(|r| r.starts_with("DELETE "))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn upload_cleanup_refuses_known_or_ambiguous_restores_without_requests() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut b, record) = owned(
+        root.path(),
+        "http://127.0.0.1:9",
+        "Restoring in cloud",
+        false,
+    );
+    assert!(b.remove_move_upload(&record.id).is_err());
+    let (j, mut r) = Journal::load(b.transfer_root.clone(), &record.id).unwrap();
+    r.stage = "Uploading saved execution".into();
+    r.machine_id = Some("mach-owned".into());
+    j.save(&r).unwrap();
+    assert!(b.remove_move_upload(&record.id).is_err());
+    assert!(!journal(&b.transfer_root).upload_removed);
+}
+
+#[test]
+fn upload_cleanup_rejects_different_account_before_deleting() {
+    let root = tempfile::tempdir().unwrap();
+    let (url, requests, join) = server(vec![(200, identity("other-account"))]);
+    let (mut b, record) = owned(root.path(), &url, "Uploading saved execution", false);
+    assert!(b.remove_move_upload(&record.id).is_err());
+    join.join().unwrap();
+    assert_eq!(requests.try_iter().count(), 1);
+    assert!(!journal(&b.transfer_root).upload_removed);
+}
