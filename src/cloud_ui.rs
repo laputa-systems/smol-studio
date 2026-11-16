@@ -144,6 +144,7 @@ impl CloudView {
                 | Action::Move(_)
                 | Action::InspectMove(_)
                 | Action::ContinueMove(_)
+                | Action::KeepMoveLocal(_)
                 | Action::ListMoves(_)
                 | Action::LoadMove(_)
                 | Action::RemoveMoveUpload(_)
@@ -155,7 +156,10 @@ impl CloudView {
                 | Action::ContinueReturn(_)
                 | Action::LoadReturn(_)
         );
-        let recovering = matches!(action, Action::InspectMove(_) | Action::ContinueMove(_));
+        let recovering = matches!(
+            action,
+            Action::InspectMove(_) | Action::ContinueMove(_) | Action::KeepMoveLocal(_)
+        );
         let creating = matches!(action, Action::Create { .. });
         let loading_logs = matches!(
             action,

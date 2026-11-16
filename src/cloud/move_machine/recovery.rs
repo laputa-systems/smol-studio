@@ -9,6 +9,16 @@ impl Backend {
     }
 
     fn inspect_move_record(&mut self, record: Record) -> Result<Recovery> {
+        if record.kept_local {
+            return Ok(Recovery {
+                local: "Kept locally; check the machine in Machines".into(),
+                cloud: "Restore was not attempted".into(),
+                checkpoint: if record.upload_removed { "Removed" } else { "Retained if allocated" }.into(),
+                record,
+                continuation: None,
+                detail: "This cloud move was abandoned. It cannot continue in cloud. Use Keep running locally to retry local recovery.".into(),
+            });
+        }
         if self.endpoint != record.plan.endpoint {
             return Err(
                 "Sign in at the original cloud endpoint before recovering this transfer.".into(),

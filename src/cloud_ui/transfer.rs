@@ -17,14 +17,15 @@ pub(super) struct View {
     pub history: Option<History>,
     pub stop_requested: bool,
     pub confirm_remove: bool,
+    revealed_error: Option<String>,
 }
 impl View {
     pub fn restore() -> Self {
         match machine_transfer::latest() {
             Ok(record) => Self {
-                open: record
-                    .as_ref()
-                    .is_some_and(|r| !r.complete && !r.upload_removed),
+                open: record.as_ref().is_some_and(|r| {
+                    !r.complete && !(r.kept_local && r.stage == "Running locally")
+                }),
                 record,
                 ..Self::default()
             },
@@ -78,8 +79,20 @@ impl CloudView {
         let mut recovery_action = None;
         let mut history_page = None;
         let mut stop = false;
+        let error = (!view.busy)
+            .then(|| {
+                view.error
+                    .as_ref()
+                    .or_else(|| view.record.as_ref().and_then(|r| r.error.as_ref()))
+            })
+            .flatten()
+            .cloned();
+        let reveal_error = error.is_some() && view.revealed_error != error;
+        view.revealed_error = error;
         let mut window = egui::Window::new(if view.history_open {
             "Transfers"
+        } else if view.record.as_ref().is_some_and(|r| r.kept_local) {
+            "Local recovery"
         } else {
             "Move to cloud"
         })
@@ -110,21 +123,25 @@ impl CloudView {
                         }
                     } else {
                         let has_record = view.record.is_some();
+                        let kept_local = view.record.as_ref().is_some_and(|r| r.kept_local);
                         if let Some(plan) = view
                             .plan
                             .as_mut()
                             .or_else(|| view.record.as_mut().map(|r| &mut r.plan))
                         {
-                            draw_plan(ui, plan, has_record, view.busy);
+                            draw_plan(ui, plan, has_record, view.busy, kept_local);
                         }
                         if let Some(record) = &view.record {
                             draw_record(ui, record);
+                            if reveal_error && record.error.is_some() {
+                                ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                            }
                             if record.can_remove_upload() && !view.busy {
                                 ui.add_space(8.0);
                                 if view.confirm_remove {
                                     design::card(ui.ctx()).show(ui, |ui| {
                                         ui.label("Remove this saved cloud upload?");
-                                        ui.label("Its cloud checkpoint will be deleted. The local saved execution is kept and will not resume automatically.");
+                                        ui.label("Its cloud checkpoint will be deleted. The local machine will not be changed.");
                                         ui.horizontal(|ui| {
                                             if ui.add_enabled(!self.pending && self.signed_in(), egui::Button::new("Remove upload")).clicked() {
                                                 recovery_action = Some(Action::RemoveMoveUpload(record.id.clone()));
@@ -164,11 +181,31 @@ impl CloudView {
                                 error,
                             )
                         });
+                        if reveal_error {
+                            ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
+                        }
                     }
                 });
             ui.add_space(12.0);
             ui.separator();
             ui.add_space(8.0);
+            if !view.history_open && !view.busy && let Some(record) = &view.record {
+                let keep_local = record.can_keep_local() && !(record.kept_local && record.stage == "Running locally" && record.error.is_none());
+                let continue_cloud = view.recovery.as_ref().is_some_and(|r| r.continuation.is_some());
+                if keep_local || continue_cloud {
+                    ui.horizontal(|ui| {
+                        if keep_local && ui.add_enabled(!self.pending, egui::Button::new("Keep running locally"))
+                            .on_hover_text("Abandon this cloud move, resume the original machine and restore its app addresses. Any cloud upload is kept for separate cleanup.")
+                            .clicked() {
+                            recovery_action = Some(Action::KeepMoveLocal(record.id.clone()));
+                        }
+                        if continue_cloud && ui.add_enabled(!self.pending && self.signed_in(), design::primary(ui, "Continue in cloud")).clicked() {
+                            recovery_action = Some(Action::ContinueMove(record.id.clone()));
+                        }
+                    });
+                    ui.add_space(8.0);
+                }
+            }
             ui.horizontal(|ui| {
                 if !view.history_open
                     && view.plan.is_none()
@@ -230,16 +267,6 @@ impl CloudView {
                     }
                     if let Some(record) = &view.record {
                         let enabled = !self.pending && self.signed_in() && !record.id.is_empty();
-                        if view
-                            .recovery
-                            .as_ref()
-                            .is_some_and(|r| r.continuation.is_some())
-                            && ui
-                                .add_enabled(enabled, design::primary(ui, "Continue in cloud"))
-                                .clicked()
-                        {
-                            recovery_action = Some(Action::ContinueMove(record.id.clone()));
-                        }
                         if ui
                             .add_enabled(enabled, egui::Button::new("Check status"))
                             .on_disabled_hover_text(
@@ -349,6 +376,7 @@ fn draw_history(ui: &mut egui::Ui, history: &History, enabled: bool) -> Option<S
                         });
                         ui.label(format!("{direction} · {destination}"));
                         ui.label(match record {
+                            TransferRecord::ToCloud(r) if r.kept_local => "Kept locally",
                             TransferRecord::ToCloud(r) if r.upload_removed => {
                                 "Cloud upload removed"
                             }
@@ -378,7 +406,7 @@ fn draw_history(ui: &mut egui::Ui, history: &History, enabled: bool) -> Option<S
     selected
 }
 
-fn draw_plan(ui: &mut egui::Ui, plan: &mut Plan, recorded: bool, busy: bool) {
+fn draw_plan(ui: &mut egui::Ui, plan: &mut Plan, recorded: bool, busy: bool, kept_local: bool) {
     design::card(ui.ctx()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         design::property(ui, "From", &format!("{} · This computer", plan.source.name));
@@ -392,7 +420,9 @@ fn draw_plan(ui: &mut egui::Ui, plan: &mut Plan, recorded: bool, busy: bool) {
             design::property(ui, "App ports", &format!("{ports} · TCP"));
         }
         ui.add_space(8.0);
-        let explanation = if recorded {
+        let explanation = if kept_local {
+            "This move will not create or start a cloud machine."
+        } else if recorded {
             "Keep the local copy paused during cloud work."
         } else {
             "The local machine pauses with its execution saved. Work continues in the cloud; the local copy stays paused."
@@ -410,7 +440,7 @@ fn draw_plan(ui: &mut egui::Ui, plan: &mut Plan, recorded: bool, busy: bool) {
                 "Allow outbound network access in the cloud",
             );
         });
-        ui.label(RichText::new("Cloud resources are billed to this account. Published app ports move with the machine; localhost URLs stop working while the local copy is paused. Use the cloud app URL after the move.").size(12.0).color(design::palette(ui).muted));
+        ui.label(RichText::new("Cloud resources are billed to this account. Saved Studio app URLs reconnect after the cloud machine is ready. Direct localhost port mappings stop while the local copy is paused.").size(12.0).color(design::palette(ui).muted));
         if let Err(error) = machine_transfer::validate_name(&plan.cloud_name) {
             ui.label(RichText::new(error).color(design::palette(ui).red));
         }
@@ -419,7 +449,9 @@ fn draw_plan(ui: &mut egui::Ui, plan: &mut Plan, recorded: bool, busy: bool) {
 fn draw_record(ui: &mut egui::Ui, record: &Record) {
     ui.add_space(12.0);
     ui.label(design::heading(
-        if record.upload_removed {
+        if record.kept_local {
+            "Kept locally"
+        } else if record.upload_removed {
             "Cloud upload removed"
         } else if record.complete {
             "Move completed"
@@ -433,8 +465,15 @@ fn draw_record(ui: &mut egui::Ui, record: &Record) {
     if !record.complete {
         ui.label(format!("Last saved step: {}", record.stage));
     }
-    if record.upload_removed {
-        ui.label("The local saved execution was kept. Use the machine's normal controls to resume it when ready.");
+    if record.kept_local {
+        ui.label(
+            "This cloud move was abandoned. The original machine and its app addresses stay local.",
+        );
+        if record.checkpoint_id.is_some() && !record.upload_removed {
+            ui.label("The saved cloud upload remains available for removal.");
+        }
+    } else if record.upload_removed {
+        ui.label("The local saved execution was kept. Choose Keep running locally to resume it and restore its app addresses.");
     } else if record.stopped {
         ui.label("Saved resources are retained. Check status before continuing or removing the cloud upload.");
     }
@@ -468,7 +507,9 @@ fn draw_record(ui: &mut egui::Ui, record: &Record) {
         design::property(ui, "Saved checkpoint", id);
     }
     if let Some(error) = &record.error {
-        let title = if record.complete {
+        let title = if record.kept_local {
+            "Local recovery needs attention."
+        } else if record.complete {
             "The machine reached cloud readiness, but its transfer record could not be saved."
         } else {
             "Transfer did not finish."

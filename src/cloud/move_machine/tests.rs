@@ -8,6 +8,7 @@ fn fixture(root: &Path, endpoint: &str) -> Plan {
     fs::write(&checkpoint, b"data").unwrap();
     let mut status = json!({"name":"dev","created_at":42,"pid":17,"state":"running","running":true,"cpus":1,"memory_mib":512,"branchable":true,"mounts":0,"image":null});
     fs::write(root.join("status.json"), status.to_string()).unwrap();
+    fs::write(root.join("running.json"), status.to_string()).unwrap();
     status["state"] = "paused".into();
     status["pid"] = Value::Null;
     status["running"] = false.into();
@@ -28,6 +29,13 @@ printf '%s\n' "$2" >> "$base/commands"
 case "$2" in
 status) cat "$base/status.json";;
 pause) cp "$base/paused.json" "$base/status.json"; cat "$base/pause-result.json";;
+resume)
+    [ "$*" = "machine resume --local --name dev" ] || exit 82
+    grep -q '"kept_local":true' "$base"/journal/move-*/record.json || exit 81
+    [ ! -f "$base/fail-resume" ] || exit 8
+    cp "$base/running.json" "$base/status.json"
+    [ ! -f "$base/lose-resume-reply" ] || exit 7
+    ;;
 *) exit 9;;
 esac
 "#,

@@ -356,15 +356,21 @@ fn upgrading_the_cli_preserves_urls_and_discards_the_previous_clis_observation()
 fn an_occupied_bookmark_port_is_reported_and_retried_without_changing_the_url() {
     let app = App::start();
     let (_root, runtime, resource, path) = fixture(app.port);
-    let mut before = Registry::load(path.clone()).unwrap();
-    let url = before.local(&resource, 3000, app.port, 42).unwrap();
-    let saved = fs::read(&path).unwrap();
-    drop(before);
-    let occupied = std::net::TcpListener::bind((
-        "127.0.0.1",
-        reqwest::Url::parse(&url).unwrap().port().unwrap(),
-    ))
+    // Reserve the conflicting port first. Closing a tunnel and rebinding its
+    // port allowed another parallel fixture to acquire it in between.
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = occupied.local_addr().unwrap().port();
+    let id = "e".repeat(32);
+    let url = format!("http://smol-{id}.localhost:{port}/");
+    let saved = serde_json::to_vec(&vec![Saved {
+        id,
+        port,
+        guest: 3000,
+        resource,
+        hold: None,
+    }])
     .unwrap();
+    fs::write(&path, &saved).unwrap();
     let shared = shared(&runtime);
     let mut observations = Observations::default();
     observations

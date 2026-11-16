@@ -352,3 +352,226 @@ fn upload_cleanup_rejects_different_account_before_deleting() {
     assert_eq!(requests.try_iter().count(), 1);
     assert!(!journal(&b.transfer_root).upload_removed);
 }
+
+#[test]
+fn keep_local_is_offline_durable_and_restores_the_same_http_bookmark_after_restart() {
+    use crate::app_routes::{Resource, Shared, local::Observer};
+    use std::sync::{Arc, atomic::AtomicBool, mpsc};
+    let root = tempfile::tempdir().unwrap();
+    let (upstream, requests, server) = server(vec![(200, "recovered-app".into())]);
+    let host = reqwest::Url::parse(&upstream).unwrap().port().unwrap();
+    let (mut b, record) = owned(
+        root.path(),
+        "http://127.0.0.1:9",
+        "Validating cloud checkpoint",
+        false,
+    );
+    b.cli = None;
+    b.session = None;
+    let source = Resource::local(&record.plan.runtime, "dev", 42).unwrap();
+    let url = b.apps().unwrap().local(&source, 8080, host, 17).unwrap();
+    b.hold_move_apps(&record).unwrap();
+    let mut profile: Value =
+        serde_json::from_slice(&fs::read(root.path().join("running.json")).unwrap()).unwrap();
+    profile["pid"] = json!(99);
+    profile["network"] = json!(false);
+    profile["shared_folders"] = json!([]);
+    profile["ports"] = json!(1);
+    profile["port_mappings"] = json!([{"host":host,"guest":8080,"protocol":"tcp"}]);
+    fs::write(root.path().join("running.json"), profile.to_string()).unwrap();
+    let result = finished(b.act(Action::KeepMoveLocal(record.id.clone())).unwrap());
+    assert!(result.kept_local);
+    assert_eq!(result.stage, "Running locally");
+    assert!(result.error.is_none(), "{:?}", result.error);
+    assert!(!result.complete);
+    assert!(result.can_remove_upload());
+    assert!(journal(&b.transfer_root).kept_local);
+    assert_eq!(b.apps().unwrap().saved_apps()[0].url, url);
+    assert!(!b.apps().unwrap().saved_apps()[0].held);
+    // Reopening a stale cloud continuation must not issue even a GET, signed out.
+    assert!(
+        inspected(b.continue_move(&record.id, &mut |_| {}).unwrap())
+            .continuation
+            .is_none()
+    );
+    let addresses = b.transfer_root.with_file_name("app-routes.json");
+    drop(b);
+    let (tx, rx) = mpsc::channel();
+    let shared = Shared::default();
+    let observer = Observer::new(
+        shared,
+        addresses,
+        record.plan.runtime,
+        Arc::new(AtomicBool::new(false)),
+        move |rows, error| {
+            tx.send((rows, error)).unwrap();
+        },
+    );
+    let (rows, error) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(error.is_none(), "{error:?}");
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].error.is_none(), "{:?}", rows[0].error);
+    assert_eq!(rows[0].url, url);
+    let parsed = reqwest::Url::parse(&url).unwrap();
+    let body = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .resolve(parsed.host_str().unwrap(), "127.0.0.1:0".parse().unwrap())
+        .timeout(Duration::from_secs(2))
+        .build()
+        .unwrap()
+        .get(&url)
+        .send()
+        .unwrap()
+        .text()
+        .unwrap();
+    assert_eq!(body, "recovered-app");
+    drop(observer);
+    server.join().unwrap();
+    assert_eq!(requests.try_iter().count(), 1);
+}
+
+#[test]
+fn lost_local_resume_reply_is_observed_without_repeating_resume_or_cloud_restore() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut b, record) = owned(
+        root.path(),
+        "http://127.0.0.1:9",
+        "Uploading saved execution",
+        false,
+    );
+    fs::write(root.path().join("lose-resume-reply"), b"").unwrap();
+    let first = finished(b.keep_move_local(&record.id).unwrap());
+    assert!(first.kept_local);
+    assert!(first.error.is_some());
+    assert!(
+        inspected(b.continue_move(&record.id, &mut |_| {}).unwrap())
+            .continuation
+            .is_none()
+    );
+    let second = finished(b.keep_move_local(&record.id).unwrap());
+    assert!(second.error.is_none());
+    assert_eq!(second.stage, "Running locally");
+    assert_eq!(
+        fs::read_to_string(root.path().join("commands"))
+            .unwrap()
+            .lines()
+            .filter(|l| *l == "resume")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn failed_resume_remains_retryable_but_cloud_continuation_stays_abandoned() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut b, record) = owned(
+        root.path(),
+        "http://127.0.0.1:9",
+        "Validating cloud checkpoint",
+        false,
+    );
+    let source = crate::app_routes::Resource::local(&record.plan.runtime, "dev", 42).unwrap();
+    b.apps().unwrap().local(&source, 8080, 18080, 17).unwrap();
+    fs::write(root.path().join("fail-resume"), b"").unwrap();
+    let first = finished(b.keep_move_local(&record.id).unwrap());
+    assert!(first.kept_local && first.error.is_some());
+    assert!(b.apps().unwrap().saved_apps()[0].held);
+    assert!(
+        inspected(b.continue_move(&record.id, &mut |_| {}).unwrap())
+            .continuation
+            .is_none()
+    );
+    fs::remove_file(root.path().join("fail-resume")).unwrap();
+    assert!(
+        finished(b.keep_move_local(&record.id).unwrap())
+            .error
+            .is_none()
+    );
+    assert!(!b.apps().unwrap().saved_apps()[0].held);
+}
+
+#[test]
+fn local_recovery_refuses_ambiguous_restores_and_replacement_or_cold_stopped_sources() {
+    for stage in [
+        "Restoring in cloud",
+        "Starting cloud machine",
+        "Checking cloud readiness",
+        "Running in cloud",
+        "unknown future phase",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (mut b, record) = owned(root.path(), "http://127.0.0.1:9", stage, false);
+        let before = fs::read(root.path().join("commands")).unwrap();
+        assert!(b.keep_move_local(&record.id).is_err(), "{stage}");
+        assert_eq!(fs::read(root.path().join("commands")).unwrap(), before);
+        assert!(!journal(&b.transfer_root).kept_local);
+    }
+    for change in [
+        json!({"created_at":43}),
+        json!({"state":"stopped"}),
+        json!({"paused_checkpoint":"/different/path"}),
+        json!({"running":true}),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (mut b, record) = owned(
+            root.path(),
+            "http://127.0.0.1:9",
+            "Uploading saved execution",
+            false,
+        );
+        let path = root.path().join("status.json");
+        let mut status: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        status
+            .as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        fs::write(path, status.to_string()).unwrap();
+        let result = finished(b.keep_move_local(&record.id).unwrap());
+        assert!(result.error.is_some(), "{change}");
+        assert!(!result.kept_local);
+        assert!(
+            !fs::read_to_string(root.path().join("commands"))
+                .unwrap()
+                .contains("resume")
+        );
+    }
+}
+
+#[test]
+fn recovery_handles_a_lost_pause_reply_and_rejects_another_transfers_app_hold() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut b, record) = owned(
+        root.path(),
+        "http://127.0.0.1:9",
+        "Pausing local execution",
+        false,
+    );
+    let (journal, mut record) = Journal::load(b.transfer_root.clone(), &record.id).unwrap();
+    record.checkpoint_file = None;
+    record.checkpoint_id = None;
+    journal.save(&record).unwrap();
+    let source = crate::app_routes::Resource::local(&record.plan.runtime, "dev", 42).unwrap();
+    b.apps().unwrap().local(&source, 8080, 18080, 17).unwrap();
+    b.apps().unwrap().hold(&source, "other-transfer").unwrap();
+    let result = finished(b.keep_move_local(&record.id).unwrap());
+    assert!(
+        result
+            .error
+            .unwrap()
+            .contains("another unfinished transfer")
+    );
+    assert!(!result.kept_local);
+    // Direct release is scoped too, including after an app-registry reload.
+    assert!(b.apps().unwrap().release(&source, &record.id).is_err());
+    b.apps()
+        .unwrap()
+        .release(&source, "other-transfer")
+        .unwrap();
+    let result = finished(b.keep_move_local(&record.id).unwrap());
+    assert!(result.error.is_none(), "{:?}", result.error);
+    assert_eq!(
+        result.checkpoint_file,
+        Some(root.path().join("saved.checkpoint"))
+    );
+    assert!(result.kept_local);
+}

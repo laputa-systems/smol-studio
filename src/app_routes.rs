@@ -151,6 +151,14 @@ impl Guard<'_> {
         self.0.epoch = self.0.epoch.wrapping_add(1);
         self.0.registry.as_mut().unwrap().hold(resource, transfer)
     }
+    pub fn release(&mut self, resource: &Resource, transfer: &str) -> Result<()> {
+        self.0.epoch = self.0.epoch.wrapping_add(1);
+        self.0
+            .registry
+            .as_mut()
+            .unwrap()
+            .release(resource, transfer)
+    }
     pub fn hand_off(
         &mut self,
         source: &Resource,
@@ -512,6 +520,30 @@ impl Registry {
                     return Err("This app belongs to another unfinished transfer.".into());
                 }
                 row.hold = Some(transfer.into());
+                changed = true;
+            }
+        }
+        if changed && let Err(error) = self.save() {
+            self.saved = old;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Release an abandoned transfer only after its source ownership has been
+    /// verified. Idempotent after a lost reply; never release another transfer.
+    /// Activation still requires a fresh running-machine/port check.
+    pub fn release(&mut self, source: &Resource, transfer: &str) -> Result<()> {
+        if self.saved.iter().any(|row| {
+            &row.resource == source && row.hold.as_deref().is_some_and(|id| id != transfer)
+        }) {
+            return Err("This app belongs to another unfinished transfer.".into());
+        }
+        let old = self.saved.clone();
+        let mut changed = false;
+        for row in &mut self.saved {
+            if &row.resource == source && row.hold.is_some() {
+                row.hold = None;
                 changed = true;
             }
         }

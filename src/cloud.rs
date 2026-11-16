@@ -86,6 +86,7 @@ pub enum Action {
     Move(Box<crate::machine_transfer::Plan>),
     InspectMove(String),
     ContinueMove(String),
+    KeepMoveLocal(String),
     ListMoves(usize),
     LoadMove(String),
     RemoveMoveUpload(String),
@@ -125,6 +126,7 @@ impl Action {
                 | Self::Create { .. }
                 | Self::Move(_)
                 | Self::ContinueMove(_)
+                | Self::KeepMoveLocal(_)
                 | Self::RemoveMoveUpload(_)
                 | Self::Machine {
                     action: MachineAction::Start
@@ -596,6 +598,7 @@ impl Backend {
                 tenant,
             } => self.prepare_move(runtime, name, tenant),
             Action::InspectMove(id) => self.inspect_move(&id),
+            Action::KeepMoveLocal(id) => self.keep_move_local(&id),
             Action::RemoveMoveUpload(id) => self.remove_move_upload(&id),
             Action::ListMoves(offset) => {
                 crate::machine_transfer::history_in(&self.transfer_root, offset)

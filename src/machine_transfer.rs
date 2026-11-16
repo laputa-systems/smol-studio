@@ -72,6 +72,10 @@ pub struct Record {
     pub stopped: bool,
     #[serde(default)]
     pub upload_removed: bool,
+    /// Durable abandonment, saved before resuming the source. Never continue
+    /// this record in cloud, even when a resume reply or app update is lost.
+    #[serde(default)]
+    pub kept_local: bool,
     #[serde(default)]
     pub ports_configured: bool,
     #[serde(default)]
@@ -90,6 +94,7 @@ impl Record {
             complete: false,
             stopped: false,
             upload_removed: false,
+            kept_local: false,
             ports_configured: false,
             app_url: None,
             error: None,
@@ -97,15 +102,30 @@ impl Record {
     }
 }
 impl Record {
+    pub fn can_keep_local(&self) -> bool {
+        !self.complete
+            && self.machine_id.is_none()
+            && (self.kept_local
+                || matches!(
+                    self.stage.as_str(),
+                    "Preparing"
+                        | "Pausing local execution"
+                        | "Allocating cloud checkpoint"
+                        | "Uploading saved execution"
+                        | "Validating cloud checkpoint"
+                ))
+    }
+
     pub fn can_remove_upload(&self) -> bool {
         !self.complete
             && !self.upload_removed
             && self.machine_id.is_none()
             && self.checkpoint_id.is_some()
-            && matches!(
-                self.stage.as_str(),
-                "Uploading saved execution" | "Validating cloud checkpoint"
-            )
+            && (self.kept_local
+                || matches!(
+                    self.stage.as_str(),
+                    "Uploading saved execution" | "Validating cloud checkpoint"
+                ))
     }
 }
 
