@@ -26,7 +26,7 @@ pub(super) fn receipt(pending: Option<&str>) -> String {
     json!({"checkpointId":"ckpt-owned","requestId":"restore-owned","machineId":"mach-owned","pendingCheckpointId":pending}).to_string()
 }
 fn machine(state: &str) -> String {
-    json!({"id":"mach-owned","name":"cloud-dev","state":state,"ready":state=="started"}).to_string()
+    json!({"id":"mach-owned","name":"cloud-dev","idleAction":"pause","state":state,"ready":state=="started"}).to_string()
 }
 fn inspected(event: Event) -> transfer::Recovery {
     match event {
@@ -796,6 +796,14 @@ fn a_rebooted_or_unverifiable_cloud_guest_keeps_the_source_and_held_app_address(
             execution().replace(BOOT, "8f0f9472-3741-48c6-899b-92817f81bedc"),
         ),
         (200, execution().replace("mach-owned", "another-machine")),
+        (
+            200,
+            execution().replace("\"idleAction\":\"pause\"", "\"idleAction\":\"stop\""),
+        ),
+        (
+            200,
+            execution().replace("\"idleAction\":\"pause\"", "\"idleAction\":null"),
+        ),
         (403, "{}".into()),
         (404, "{}".into()),
         (409, "{}".into()),
@@ -862,4 +870,55 @@ fn older_journal_without_guest_identity_can_be_inspected_but_not_completed() {
     assert!(!journal(&b.transfer_root).complete);
     join.join().unwrap();
     assert_eq!(requests.try_iter().count(), 4);
+}
+
+#[test]
+fn recovery_does_not_start_a_machine_with_unknown_or_changed_idle_behavior() {
+    for idle in [None, Some("stop"), Some("future-policy")] {
+        let root = tempfile::tempdir().unwrap();
+        let mut machine: Value = serde_json::from_str(&machine("stopped")).unwrap();
+        machine["idleAction"] = json!(idle);
+        let (url, requests, join) = server(vec![
+            (200, identity("t-team")),
+            (200, receipt(Some("ckpt-owned"))),
+            (200, machine.to_string()),
+            (200, checkpoint().to_string()),
+        ]);
+        let (mut b, record) = owned(root.path(), &url, "Starting cloud machine", true);
+        let record = tracked(&b, &record);
+        let recovery = inspected(b.continue_move(&record.id, &mut |_| {}).unwrap());
+        assert!(recovery.continuation.is_none());
+        assert!(recovery.detail.contains("save its memory"));
+        assert!(!journal(&b.transfer_root).complete);
+        transfer::ensure_paused(&record.plan, record.checkpoint_file.as_deref().unwrap()).unwrap();
+        join.join().unwrap();
+        assert!(requests.try_iter().all(|r| r.starts_with("GET ")));
+    }
+}
+
+#[test]
+fn interrupted_restore_records_machine_ownership_before_refusing_ignored_idle_policy() {
+    let root = tempfile::tempdir().unwrap();
+    let (url, requests, join) = server(vec![
+        (200, identity("t-team")),
+        (200, checkpoint().to_string()),
+        (200, "[]".into()),
+        (
+            201,
+            machine("stopped").replace("\"idleAction\":\"pause\"", "\"idleAction\":\"stop\""),
+        ),
+    ]);
+    let (mut b, record) = owned(root.path(), &url, "Validating cloud checkpoint", false);
+    let result = finished(b.continue_move(&record.id, &mut |_| {}).unwrap());
+    assert!(!result.complete);
+    assert!(result.error.unwrap().contains("save its memory"));
+    assert_eq!(
+        journal(&b.transfer_root).machine_id.as_deref(),
+        Some("mach-owned")
+    );
+    join.join().unwrap();
+    let rows: Vec<_> = requests.try_iter().collect();
+    assert_eq!(rows.len(), 4);
+    assert!(rows[3].contains("\"idleAction\":\"pause\""));
+    assert!(!rows.iter().any(|r| r.contains("/start ")));
 }

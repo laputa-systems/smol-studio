@@ -128,6 +128,13 @@ impl Backend {
             continuation = None;
             detail = "This account allows inspection but not continuing a transfer.".into();
         }
+        if continuation.is_some()
+            && let Some(machine) = &machine
+            && let Err(error) = require_move_idle_pause(machine.idle_action.as_deref())
+        {
+            continuation = None;
+            detail = error;
+        }
         let ports = record.plan.source.cloud_ports()?;
         if !record.complete
             && !ports.is_empty()
@@ -244,7 +251,7 @@ impl Backend {
                 cidrs: vec![],
             };
             let machine = client
-                .restore_checkpoint_tracked(
+                .restore_checkpoint_tracked_with_idle_action(
                     checkpoint,
                     &record.plan.cloud_name,
                     &network,
@@ -252,9 +259,12 @@ impl Backend {
                         .restore_request_id
                         .as_deref()
                         .ok_or("Missing restore recovery key.")?,
+                    smol_cloud::types::IdleAction::Pause,
                 )
                 .map_err(cloud_error)?;
             record.machine_id = Some(machine.id);
+            journal.save(record)?;
+            require_move_idle_pause(machine.idle_action.as_deref())?;
         }
         let id = record
             .machine_id

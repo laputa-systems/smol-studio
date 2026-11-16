@@ -21,6 +21,7 @@ impl Backend {
             .transfer_client(&record.plan)?
             .checkpoint_execution(checkpoint, key)
             .map_err(cloud_error)?;
+        require_move_idle_pause(observed.idle_action.as_deref())?;
         if Some(&observed.machine_id) != record.machine_id.as_ref() {
             return Err("Cloud returned a different machine during execution verification.".into());
         }
@@ -50,7 +51,7 @@ impl Backend {
                 "Cloud returned a different machine after starting the saved execution.".into(),
             );
         }
-        Ok(())
+        require_move_idle_pause(machine.idle_action.as_deref())
     }
     pub(super) fn transfer_client(&mut self, plan: &Plan) -> Result<smol_cloud::blocking::Client> {
         if self.endpoint != plan.endpoint {
@@ -207,7 +208,7 @@ impl Backend {
         };
         let machine = self
             .transfer_client(&record.plan)?
-            .restore_checkpoint_tracked(
+            .restore_checkpoint_tracked_with_idle_action(
                 &upload.checkpoint.id,
                 &record.plan.cloud_name,
                 &network,
@@ -215,11 +216,13 @@ impl Backend {
                     .restore_request_id
                     .as_deref()
                     .ok_or("Missing restore recovery key.")?,
+                smol_cloud::types::IdleAction::Pause,
             )
             .map_err(cloud_error)?;
         record.machine_id = Some(machine.id.clone());
         // Save ownership before any port mutation, including its progress event.
         journal.save(record)?;
+        require_move_idle_pause(machine.idle_action.as_deref())?;
         if stop_requested(record, journal, cancel)? {
             return Ok(());
         }
@@ -247,6 +250,13 @@ impl Backend {
         Ok(())
     }
 }
+fn require_move_idle_pause(action: Option<&str>) -> Result<()> {
+    if action != Some("pause") {
+        return Err("Cloud has not confirmed that this machine will save its memory when it idles. The transfer remains incomplete; its saved execution and app addresses have been kept.".into());
+    }
+    Ok(())
+}
+
 fn stage_restore(
     record: &mut Record,
     journal: &Journal,

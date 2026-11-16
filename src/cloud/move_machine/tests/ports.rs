@@ -16,7 +16,7 @@ fn with_ports(root: &Path, url: &str) -> Plan {
     plan
 }
 fn app(state: &str, ports: &[u16]) -> String {
-    json!({"id":"mach-owned","state":state,"ready":state=="started",
+    json!({"id":"mach-owned","idleAction":"pause","state":state,"ready":state=="started",
         "ports":ports.iter().map(|p| json!({"port":p,"hostPort":20000})).collect::<Vec<_>>(),
         "url":"https://app.example.test/"})
     .to_string()

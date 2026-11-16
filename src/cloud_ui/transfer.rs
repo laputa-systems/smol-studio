@@ -411,6 +411,9 @@ fn draw_plan(ui: &mut egui::Ui, plan: &mut Plan, recorded: bool, busy: bool, kep
         ui.set_width(ui.available_width());
         design::property(ui, "From", &format!("{} · This computer", plan.source.name));
         design::property(ui, "To", &format!("{} · Smol Cloud", plan.account_label));
+        if !recorded {
+            design::property(ui, "When cloud idles", "Save memory and pause");
+        }
         let cpu = if plan.source.cpus == 1 { "CPU" } else { "CPUs" };
         design::property(ui, "Resources", &format!("{} {cpu} · {}", plan.source.cpus, design::memory(plan.source.memory_mib)));
         if let Ok(ports) = plan.source.cloud_ports()

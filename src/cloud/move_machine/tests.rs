@@ -5,7 +5,7 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
 const BOOT: &str = "7f0f9472-3741-48c6-899b-92817f81bedc";
 fn execution() -> String {
-    json!({"checkpointId":"ckpt-owned","requestId":"$REQUEST_ID","machineId":"mach-owned","bootId":BOOT}).to_string()
+    json!({"checkpointId":"ckpt-owned","requestId":"$REQUEST_ID","machineId":"mach-owned","idleAction":"pause","bootId":BOOT}).to_string()
 }
 fn server(replies: Vec<(u16, String)>) -> (String, mpsc::Receiver<String>, thread::JoinHandle<()>) {
     server_with(replies, |request, body| {
@@ -136,15 +136,17 @@ fn reviewed_move_scopes_requests_and_records_ids_before_upload_and_start() {
         (200, checkpoint().to_string()),
         (
             201,
-            json!({"id":"mach-owned","state":"stopped"}).to_string(),
+            json!({"id":"mach-owned","idleAction":"pause","state":"stopped"}).to_string(),
         ),
         (
             200,
-            json!({"id":"mach-owned","state":"started","ready":true}).to_string(),
+            json!({"id":"mach-owned","idleAction":"pause","state":"started","ready":true})
+                .to_string(),
         ),
         (
             200,
-            json!({"id":"mach-owned","state":"started","ready":true}).to_string(),
+            json!({"id":"mach-owned","idleAction":"pause","state":"started","ready":true})
+                .to_string(),
         ),
         (200, execution()),
     ]);
@@ -187,6 +189,7 @@ fn reviewed_move_scopes_requests_and_records_ids_before_upload_and_start() {
     assert_eq!(rows.len(), 8);
     requests_scoped(&rows);
     assert!(rows[4].contains("\"mode\":\"blocked\""));
+    assert!(rows[4].contains("\"idleAction\":\"pause\""));
     let key = record.restore_request_id.as_deref().unwrap();
     assert!(rows[4].contains(&format!("\"requestId\":\"{key}\"")));
     assert!(rows[5].starts_with(&format!(
@@ -231,7 +234,7 @@ fn another_pause_generation_leaves_cloud_copy_stopped() {
         (200, checkpoint().to_string()),
         (
             201,
-            json!({"id":"mach-owned","state":"stopped"}).to_string(),
+            json!({"id":"mach-owned","idleAction":"pause","state":"stopped"}).to_string(),
         ),
     ]);
     let plan = fixture(root.path(), &url);
@@ -311,7 +314,7 @@ fn start_failure_preserves_both_resources_and_never_resumes_local_automatically(
         (200, checkpoint().to_string()),
         (
             201,
-            json!({"id":"mach-owned","state":"stopped"}).to_string(),
+            json!({"id":"mach-owned","idleAction":"pause","state":"stopped"}).to_string(),
         ),
         (403, "private signed URL diagnostic".into()),
     ]);
@@ -573,5 +576,49 @@ fn missing_exec_permission_or_invalid_local_identity_refuses_before_pause() {
         assert!(!commands.contains("resume"));
         join.join().unwrap();
         assert!(requests.try_iter().all(|r| r.starts_with("GET ")));
+    }
+}
+
+#[test]
+fn ignored_or_unsupported_idle_pause_preserves_owned_machine_without_starting() {
+    for idle in [None, Some("stop"), Some("future-policy")] {
+        let root = tempfile::tempdir().unwrap();
+        let (objects, _, object_join) = server(vec![(200, String::new())]);
+        let (url, requests, join) = server(vec![
+            (200, identity("t-team")),
+            (200, "[]".into()),
+            (201, upload(&objects)),
+            (200, checkpoint().to_string()),
+            (
+                201,
+                json!({"id":"mach-owned","state":"stopped","idleAction":idle}).to_string(),
+            ),
+        ]);
+        let plan = fixture(root.path(), &url);
+        let source = crate::app_routes::Resource::local(&plan.runtime, "dev", 42).unwrap();
+        let mut b = backend(&url);
+        b.transfer_root = root.path().join("journal");
+        let bookmark = b.apps().unwrap().local(&source, 8080, 18080, 17).unwrap();
+        let record = finished(b.move_machine(plan, &mut |_| {}).unwrap());
+        assert!(!record.complete);
+        assert!(record.error.as_deref().unwrap().contains("save its memory"));
+        let saved = journal(&b.transfer_root);
+        assert_eq!(saved.machine_id.as_deref(), Some("mach-owned"));
+        assert_eq!(saved.checkpoint_id.as_deref(), Some("ckpt-owned"));
+        transfer::ensure_paused(&saved.plan, saved.checkpoint_file.as_deref().unwrap()).unwrap();
+        let apps = b.apps().unwrap().saved_apps();
+        assert!(apps[0].held);
+        assert_eq!(apps[0].url, bookmark);
+        assert_eq!(apps[0].resource, source);
+        join.join().unwrap();
+        object_join.join().unwrap();
+        let rows: Vec<_> = requests.try_iter().collect();
+        assert_eq!(rows.len(), 5);
+        assert!(rows[4].contains("\"idleAction\":\"pause\""));
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.contains("/start ") || r.starts_with("DELETE "))
+        );
     }
 }
