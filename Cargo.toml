@@ -6,6 +6,7 @@ rust-version = "1.95"
 license = "Apache-2.0"
 publish = false
 description = "Native desktop companion for Smol Machines"
+repository = "https://github.com/smol-machines/smol-studio"
 
 [workspace]
 
