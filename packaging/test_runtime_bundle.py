@@ -1,11 +1,16 @@
 import os
 from contextlib import contextmanager
 from pathlib import Path
+import plistlib
+import shutil
 import stat
+import subprocess
+import sys
+import tarfile
 import tempfile
 import unittest
 
-from runtime_bundle import seal_runtime, validate_disk_templates
+from runtime_bundle import archive_guest_rootfs, seal_runtime, validate_disk_templates
 
 
 @contextmanager
@@ -45,6 +50,54 @@ class DiskTemplateTests(unittest.TestCase):
 
 @unittest.skipUnless(os.name == 'posix', 'macOS bundle permissions require POSIX')
 class RuntimeBundleTests(unittest.TestCase):
+    def test_guest_archive_preserves_links_and_modes_without_reading_host_targets(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            guest = root / 'agent-rootfs'
+            (guest / 'sbin').mkdir(parents=True)
+            (guest / 'usr/bin').mkdir(parents=True)
+            init = guest / 'sbin/init'
+            init.write_bytes(b'guest executable')
+            init.chmod(0o755)
+            (guest / 'usr/bin/sh').symlink_to('/bin/busybox')
+            outside = root / 'host-secret'
+            outside.write_bytes(b'must not enter the archive')
+            (guest / 'host-link').symlink_to(outside)
+            archive_guest_rootfs(root)
+            self.assertFalse(guest.exists())
+            with tarfile.open(root / 'agent-rootfs.tar.gz') as archive:
+                self.assertEqual(archive.extractfile('./sbin/init').read(), b'guest executable')
+                self.assertEqual(archive.getmember('./sbin/init').mode & 0o777, 0o755)
+                self.assertTrue(archive.getmember('./usr/bin/sh').issym())
+                self.assertEqual(archive.getmember('./usr/bin/sh').linkname, '/bin/busybox')
+                self.assertTrue(archive.getmember('./host-link').issym())
+                self.assertEqual(archive.getmember('./host-link').size, 0)
+            self.assertEqual(outside.read_bytes(), b'must not enter the archive')
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires macOS codesign')
+    def test_signed_bundle_with_guest_links_passes_strict_verification(self):
+        with tempfile.TemporaryDirectory() as temporary, writable_cleanup(temporary):
+            app = Path(temporary) / 'Fixture.app'
+            contents = app / 'Contents'
+            binaries = contents / 'MacOS'
+            binaries.mkdir(parents=True)
+            shutil.copyfile('/usr/bin/true', binaries / 'fixture')
+            (binaries / 'fixture').chmod(0o755)
+            with (contents / 'Info.plist').open('wb') as output:
+                plistlib.dump({'CFBundleIdentifier': 'com.smolmachines.bundle-fixture',
+                              'CFBundleExecutable': 'fixture', 'CFBundlePackageType': 'APPL'}, output)
+            runtime = contents / 'Resources/runtime'
+            guest = runtime / 'agent-rootfs'
+            (guest / 'sbin').mkdir(parents=True)
+            (guest / 'sbin/init').symlink_to('/bin/busybox')
+            subprocess.run(['codesign', '--force', '--sign', '-', str(app)], check=True, capture_output=True)
+            before = subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], capture_output=True)
+            self.assertNotEqual(before.returncode, 0, 'An exposed guest symlink must fail strict verification')
+            archive_guest_rootfs(runtime)
+            seal_runtime(runtime)
+            subprocess.run(['codesign', '--force', '--sign', '-', str(app)], check=True, capture_output=True)
+            subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], check=True, capture_output=True)
+
     def test_signed_resources_remain_readable_and_executable_but_not_writable(self):
         with tempfile.TemporaryDirectory() as temporary, writable_cleanup(temporary):
             root = Path(temporary) / 'engine'

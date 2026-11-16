@@ -13,7 +13,7 @@ import tarfile
 import tempfile
 import tomllib
 import zipfile
-from runtime_bundle import seal_runtime, validate_disk_templates
+from runtime_bundle import archive_guest_rootfs, seal_runtime, validate_disk_templates
 
 def runtime_filter(member, destination):
     # Absolute symlinks inside the guest filesystem are interpreted relative to
@@ -106,6 +106,10 @@ with tempfile.TemporaryDirectory() as temporary:
     shutil.copytree(cli, resources / 'runtime', symlinks=True)
     shutil.copytree(engine, resources / 'engine', symlinks=True)
     if system == 'darwin':
+        # Guest-only symlinks are invalid host links under strict macOS signing.
+        # The engine discovers these archives and extracts them into its cache.
+        archive_guest_rootfs(resources / 'runtime')
+        archive_guest_rootfs(resources / 'engine')
         # Runtime templates expand into the user cache instead of adding files
         # inside the signed application on its first machine/container launch.
         seal_runtime(resources / 'runtime')
@@ -129,6 +133,7 @@ with tempfile.TemporaryDirectory() as temporary:
         subprocess.run(['iconutil', '-c', 'icns', str(iconset), '-o', str(resources / 'SmolStudio.icns')], check=True)
         # Distribution signing/notarization is a release step; this enables local testing.
         subprocess.run(['codesign', '--force', '--sign', '-', str(bundle)], check=True)
+        subprocess.run(['codesign', '--verify', '--deep', '--strict', str(bundle)], check=True)
     if system == 'linux':
         destination = args.output / f'{name}.tar.gz'
         with tarfile.open(destination, 'w:gz') as bundle:
