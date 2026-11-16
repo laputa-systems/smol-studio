@@ -246,13 +246,14 @@ impl DesktopMenu {
             ("Machines", "1", Key::Num1),
             ("Docker Containers", "2", Key::Num2),
             ("Projects", "3", Key::Num3),
+            ("Kubernetes", "8", Key::Num8),
             ("Images", "4", Key::Num4),
             ("Volumes", "5", Key::Num5),
             ("Networks", "6", Key::Num6),
             ("Account", "7", Key::Num7),
         ] {
             let entry = add(&view, title, key, Command::Key(code, false));
-            if matches!(code, Key::Num1 | Key::Num7) {
+            if matches!(code, Key::Num1 | Key::Num7 | Key::Num8) {
                 navigation.push(entry);
             } else {
                 docker.push(entry);
