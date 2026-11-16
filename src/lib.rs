@@ -10,6 +10,7 @@ pub mod schedule;
 pub mod usage;
 
 pub mod docker;
+mod docker_cli;
 
 pub mod terminal;
 
