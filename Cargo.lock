@@ -3961,13 +3961,14 @@ dependencies = [
 [[package]]
 name = "smol-cloud"
 version = "1.35.0"
-source = "git+https://github.com/smol-machines/smol.git?rev=9cae9492f3651873826b7dbc1c62824ba774e181#9cae9492f3651873826b7dbc1c62824ba774e181"
+source = "git+https://github.com/smol-machines/smol.git?rev=330b48f207a4f9235e56f40d3a9f22affff715cc#330b48f207a4f9235e56f40d3a9f22affff715cc"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
  "reqwest",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-util",
 ]

@@ -17,6 +17,8 @@ const INVENTORY_LIMIT: u64 = 4 * 1024 * 1024;
 const LOG_LIMIT: u64 = 256 * 1024;
 const ERROR_LIMIT: u64 = 64 * 1024;
 
+#[cfg(test)]
+mod checkpoint_import_tests;
 mod file_download;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -166,6 +168,55 @@ impl Runtime {
                 name.into(),
                 "--yes".into(),
             ]),
+            Operation::ImportCheckpoint {
+                name,
+                path,
+                transfer_id,
+                ports,
+            } => {
+                crate::machine_transfer::validate_name(name)?;
+                if !path.is_absolute() {
+                    return Err("The saved execution must have an absolute local path.".into());
+                }
+                if !transfer_id.starts_with("return-")
+                    || transfer_id.len() > 128
+                    || !transfer_id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                {
+                    return Err("Invalid return transfer identity.".into());
+                }
+                args.extend([
+                    "create".into(),
+                    "--local".into(),
+                    "--name".into(),
+                    name.into(),
+                    "--from".into(),
+                    path.as_os_str().to_owned(),
+                    "--label".into(),
+                    format!("smol.studio.transfer={transfer_id}").into(),
+                ]);
+                let mut seen = std::collections::HashSet::new();
+                for port in ports {
+                    if port.host == 0
+                        || port.guest == 0
+                        || !matches!(port.protocol.as_str(), "tcp" | "udp")
+                        || !seen.insert((port.host, &port.protocol))
+                    {
+                        return Err(
+                            "Review the local app ports: use unique nonzero TCP or UDP mappings."
+                                .into(),
+                        );
+                    }
+                    args.extend([
+                        "--port".into(),
+                        format!("{}:{}/{}", port.host, port.guest, port.protocol).into(),
+                    ]);
+                }
+                // The checkpoint supplies devices, resources and outbound
+                // policy. Passing normal create defaults would replace or
+                // conflict with its captured execution.
+            }
             Operation::Create(m) => {
                 m.validate()?;
                 args.extend([

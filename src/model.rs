@@ -214,6 +214,12 @@ pub enum Operation {
     Stop(String),
     Delete(String),
     Create(NewMachine),
+    ImportCheckpoint {
+        name: String,
+        path: std::path::PathBuf,
+        transfer_id: String,
+        ports: Vec<MachinePort>,
+    },
     Resume(String),
     Pause(String),
     Stats(String),
@@ -256,6 +262,7 @@ impl Operation {
             Self::Stats(n) => format!("Measuring {n}"),
             Self::Exec { name, .. } => format!("Running command in {name}"),
             Self::Create(m) => format!("Creating {}", m.name),
+            Self::ImportCheckpoint { name, .. } => format!("Restoring {name} locally"),
         }
     }
 }
