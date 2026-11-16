@@ -95,6 +95,7 @@ impl Backend {
             (None, "This transfer already completed; use the machine's normal controls for later lifecycle changes.".to_string())
         } else if let Some(machine) = &machine {
             match machine.state.as_str() {
+                "paused" | "error" if receipt.as_ref().and_then(|r| r.paused_checkpoint_id.as_ref()).is_some() => (Some(Continuation::Resume { checkpoint_id: receipt.as_ref().unwrap().paused_checkpoint_id.clone().unwrap() }), "Continue by resuming the cloud machine's current saved execution, then verifying it before reconnecting app addresses.".into()),
                 "stopped" | "error" if receipt.as_ref().is_some_and(|r| r.pending_checkpoint_id == record.checkpoint_id) => (Some(Continuation::Start), "Continue by starting the restored cloud machine from its saved execution; no second machine will be created.".into()),
                 "stopped" | "error" => (None, "Cloud has not confirmed that this machine still holds the saved execution. It will not be started as a fresh machine; check again or inspect it in Machines.".into()),
                 _ if record.restore_request_id.is_some() && receipt.is_none() => (None, "Cloud has not confirmed the restore receipt yet. Check again; recovery will not create another machine or resume the local source.".into()),
@@ -266,21 +267,33 @@ impl Backend {
             journal.save(record)?;
             require_move_idle_pause(machine.idle_action.as_deref())?;
         }
-        let id = record
+        record
             .machine_id
-            .clone()
+            .as_ref()
             .ok_or("Missing cloud machine ID.")?;
         journal.save(record)?;
         self.configure_move_ports(record, journal, report)?;
         if continuation != Continuation::Observe {
-            stage(record, journal, report, "Starting cloud machine")?;
+            stage(
+                record,
+                journal,
+                report,
+                if matches!(continuation, Continuation::Resume { .. }) {
+                    "Resuming cloud machine"
+                } else {
+                    "Starting cloud machine"
+                },
+            )?;
             transfer::ensure_paused(&record.plan, &path)?;
-            self.start_move_execution(record)?;
+            match continuation {
+                Continuation::Resume { checkpoint_id } => {
+                    self.resume_move_execution(record, &checkpoint_id)?
+                }
+                _ => self.start_move_execution(record)?,
+            }
         }
         stage(record, journal, report, "Checking cloud readiness")?;
-        self.transfer_client(&record.plan)?
-            .wait_until_ready(&id, Duration::from_secs(600), Duration::from_millis(500))
-            .map_err(cloud_error)?;
+        self.wait_move_ready(record)?;
         stage(record, journal, report, "Verifying saved execution")?;
         self.verify_move_execution(record)?;
         self.capture_move_app(record)?;

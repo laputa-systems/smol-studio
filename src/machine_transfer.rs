@@ -137,10 +137,11 @@ impl Record {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Continuation {
     Restore,
     Start,
+    Resume { checkpoint_id: String },
     Observe,
 }
 

@@ -7,6 +7,33 @@ use super::*;
 use crate::machine_transfer::{self as transfer, Journal, Plan, Record};
 
 impl Backend {
+    fn wait_move_ready(&mut self, record: &Record) -> Result<()> {
+        let id = record
+            .machine_id
+            .as_deref()
+            .ok_or("Missing cloud machine ID.")?;
+        let client = self.transfer_client(&record.plan)?;
+        let deadline = Instant::now() + Duration::from_secs(600);
+        loop {
+            // The SDK's general readiness fallback can exec and auto-start.
+            // Transfers only observe; starting or resuming requires a receipt.
+            let machine = client.machine(id).map_err(cloud_error)?;
+            if machine.id != id {
+                return Err("Cloud returned a different machine while checking readiness.".into());
+            }
+            require_move_idle_pause(machine.idle_action.as_deref())?;
+            match machine.state.as_str() {
+                "started" | "running" if machine.ready == Some(true) => return Ok(()),
+                "started" | "running" | "creating" | "starting" => {},
+                "paused" | "pausing" => return Err("Cloud paused before the move finished. Check transfer status, then continue to resume its saved execution.".into()),
+                _ => return Err(format!("Cloud entered {} before the move finished. Check transfer status before continuing.", machine.state)),
+            }
+            if Instant::now() >= deadline {
+                return Err("Cloud did not become ready before the transfer deadline. Check transfer status before continuing.".into());
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+    }
     fn verify_move_execution(&mut self, record: &Record) -> Result<()> {
         let expected = record.boot_id.as_deref().ok_or("This older transfer has no saved guest identity; preserved execution cannot be verified.")?;
         let checkpoint = record
@@ -33,6 +60,16 @@ impl Backend {
         Ok(())
     }
     fn start_move_execution(&mut self, record: &Record) -> Result<()> {
+        self.continue_move_execution(record, None)
+    }
+    fn resume_move_execution(&mut self, record: &Record, checkpoint: &str) -> Result<()> {
+        self.continue_move_execution(record, Some(checkpoint))
+    }
+    fn continue_move_execution(
+        &mut self,
+        record: &Record,
+        paused_checkpoint: Option<&str>,
+    ) -> Result<()> {
         let checkpoint = record
             .checkpoint_id
             .as_deref()
@@ -42,10 +79,12 @@ impl Backend {
             .machine_id
             .as_deref()
             .ok_or("Missing cloud machine ID.")?;
-        let machine = self
-            .transfer_client(&record.plan)?
-            .start_checkpoint_restore(checkpoint, request)
-            .map_err(cloud_error)?;
+        let client = self.transfer_client(&record.plan)?;
+        let machine = match paused_checkpoint {
+            Some(saved) => client.resume_checkpoint_restore(checkpoint, request, saved),
+            None => client.start_checkpoint_restore(checkpoint, request),
+        }
+        .map_err(cloud_error)?;
         if machine.id != id {
             return Err(
                 "Cloud returned a different machine after starting the saved execution.".into(),
@@ -233,13 +272,7 @@ impl Backend {
         }
         transfer::ensure_paused(&record.plan, &path)?;
         self.start_move_execution(record)?;
-        self.transfer_client(&record.plan)?
-            .wait_until_ready(
-                &machine.id,
-                Duration::from_secs(600),
-                Duration::from_millis(500),
-            )
-            .map_err(cloud_error)?;
+        self.wait_move_ready(record)?;
         stage(record, journal, report, "Verifying saved execution")?;
         self.verify_move_execution(record)?;
         self.capture_move_app(record)?;

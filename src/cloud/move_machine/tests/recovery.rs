@@ -922,3 +922,189 @@ fn interrupted_restore_records_machine_ownership_before_refusing_ignored_idle_po
     assert!(rows[3].contains("\"idleAction\":\"pause\""));
     assert!(!rows.iter().any(|r| r.contains("/start ")));
 }
+
+fn paused_receipt() -> String {
+    json!({"checkpointId":"ckpt-owned","requestId":"restore-owned","machineId":"mach-owned","pendingCheckpointId":null,"pausedCheckpointId":"new-pause"}).to_string()
+}
+
+#[test]
+fn interrupted_cloud_pause_resumes_current_execution_then_verifies_it() {
+    for state in ["paused", "error"] {
+        let root = tempfile::tempdir().unwrap();
+        let (url, requests, join) = server(vec![
+            (200, identity("t-team")),
+            (200, paused_receipt()),
+            (200, machine(state)),
+            (200, checkpoint().to_string()),
+            (200, machine("started")),
+            (200, machine("started")),
+            (200, execution()),
+        ]);
+        let (mut b, record) = owned(root.path(), &url, "Checking cloud readiness", true);
+        let record = tracked(&b, &record);
+        let result = finished(b.continue_move(&record.id, &mut |_| {}).unwrap());
+        assert!(result.complete, "{:?}", result.error);
+        join.join().unwrap();
+        let rows: Vec<_> = requests.try_iter().collect();
+        requests_scoped(&rows);
+        let mutations: Vec<_> = rows.iter().filter(|r| r.starts_with("POST ")).collect();
+        assert_eq!(mutations.len(), 1);
+        assert!(
+            mutations[0]
+                .starts_with("POST /v1/checkpoints/ckpt-owned/restores/restore-owned/resume ")
+        );
+        let body: Value =
+            serde_json::from_str(mutations[0].split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(body, json!({"checkpointId":"new-pause"}));
+        assert!(
+            !fs::read_to_string(root.path().join("commands"))
+                .unwrap()
+                .contains("resume")
+        );
+    }
+}
+
+#[test]
+fn changed_or_unsupported_resume_keeps_both_copies_without_fallback() {
+    for status in [404, 409, 503] {
+        let root = tempfile::tempdir().unwrap();
+        let (url, requests, join) = server(vec![
+            (200, identity("t-team")),
+            (200, paused_receipt()),
+            (200, machine("paused")),
+            (200, checkpoint().to_string()),
+            (status, "{}".into()),
+        ]);
+        let (mut b, record) = owned(root.path(), &url, "Resuming cloud machine", true);
+        let record = tracked(&b, &record);
+        let result = finished(b.continue_move(&record.id, &mut |_| {}).unwrap());
+        assert!(!result.complete);
+        assert!(result.error.is_some());
+        assert_eq!(journal(&b.transfer_root).machine_id, record.machine_id);
+        transfer::ensure_paused(&record.plan, record.checkpoint_file.as_ref().unwrap()).unwrap();
+        join.join().unwrap();
+        let rows: Vec<_> = requests.try_iter().collect();
+        assert_eq!(rows.iter().filter(|r| r.starts_with("POST ")).count(), 1);
+        assert!(rows[4].contains("/restore-owned/resume "));
+    }
+}
+
+#[test]
+fn paused_machine_without_a_confirmed_saved_checkpoint_cannot_continue() {
+    let root = tempfile::tempdir().unwrap();
+    let (url, requests, join) = server(vec![
+        (200, identity("t-team")),
+        (200, receipt(None)),
+        (200, machine("paused")),
+        (200, checkpoint().to_string()),
+    ]);
+    let (mut b, record) = owned(root.path(), &url, "Checking cloud readiness", true);
+    let record = tracked(&b, &record);
+    assert!(
+        inspected(b.continue_move(&record.id, &mut |_| {}).unwrap())
+            .continuation
+            .is_none()
+    );
+    join.join().unwrap();
+    assert!(requests.try_iter().all(|r| r.starts_with("GET ")));
+}
+
+#[test]
+fn readiness_pause_never_uses_exec_or_an_implicit_start_and_can_be_resumed() {
+    let root = tempfile::tempdir().unwrap();
+    let (url, requests, join) = server(vec![
+        (200, identity("t-team")),
+        (200, receipt(None)),
+        (200, machine("started")),
+        (200, checkpoint().to_string()),
+        (200, machine("paused")),
+        (200, identity("t-team")),
+        (200, paused_receipt()),
+        (200, machine("paused")),
+        (200, checkpoint().to_string()),
+        (200, machine("started")),
+        (200, machine("started")),
+        (200, execution()),
+    ]);
+    let (mut b, record) = owned(root.path(), &url, "Checking cloud readiness", true);
+    let record = tracked(&b, &record);
+    let interrupted = finished(b.continue_move(&record.id, &mut |_| {}).unwrap());
+    assert!(!interrupted.complete);
+    assert!(
+        interrupted
+            .error
+            .unwrap()
+            .contains("paused before the move finished")
+    );
+    let resumed = finished(b.continue_move(&record.id, &mut |_| {}).unwrap());
+    assert!(resumed.complete, "{:?}", resumed.error);
+    join.join().unwrap();
+    let rows: Vec<_> = requests.try_iter().collect();
+    assert!(rows[..9].iter().all(|r| r.starts_with("GET ")));
+    assert!(rows[9].contains("/restore-owned/resume "));
+    assert!(rows.iter().all(|r| !r.contains("/exec ")));
+}
+
+#[test]
+fn resumed_execution_must_match_original_boot_before_releasing_app_address() {
+    let root = tempfile::tempdir().unwrap();
+    let (url, requests, join) = server(vec![
+        (200, identity("t-team")),
+        (200, paused_receipt()),
+        (200, machine("paused")),
+        (200, checkpoint().to_string()),
+        (200, machine("started")),
+        (200, machine("started")),
+        (
+            200,
+            execution().replace(BOOT, "8f0f9472-3741-48c6-899b-92817f81bedc"),
+        ),
+    ]);
+    let (mut b, record) = owned(root.path(), &url, "Resuming cloud machine", true);
+    let record = tracked(&b, &record);
+    let resource = crate::app_routes::Resource::local(&record.plan.runtime, "dev", 42).unwrap();
+    let bookmark = b.apps().unwrap().local(&resource, 8080, 18080, 17).unwrap();
+    let result = finished(b.continue_move(&record.id, &mut |_| {}).unwrap());
+    assert!(!result.complete);
+    assert!(result.error.unwrap().contains("not preserved"));
+    let apps = b.apps().unwrap().saved_apps();
+    assert_eq!(apps[0].url, bookmark);
+    assert!(apps[0].held);
+    transfer::ensure_paused(&record.plan, record.checkpoint_file.as_deref().unwrap()).unwrap();
+    join.join().unwrap();
+    assert_eq!(
+        requests
+            .try_iter()
+            .filter(|r| r.starts_with("POST "))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn lost_resume_reply_is_reconciled_without_replaying_resume() {
+    let root = tempfile::tempdir().unwrap();
+    let (url, requests, join) = server(vec![
+        (200, identity("t-team")),
+        (200, paused_receipt()),
+        (200, machine("paused")),
+        (200, checkpoint().to_string()),
+        (503, "{}".into()),
+        (200, identity("t-team")),
+        (200, receipt(None)),
+        (200, machine("creating")),
+        (200, checkpoint().to_string()),
+        (200, machine("started")),
+        (200, execution()),
+    ]);
+    let (mut b, record) = owned(root.path(), &url, "Resuming cloud machine", true);
+    let record = tracked(&b, &record);
+    assert!(!finished(b.continue_move(&record.id, &mut |_| {}).unwrap()).complete);
+    let result = finished(b.continue_move(&record.id, &mut |_| {}).unwrap());
+    assert!(result.complete, "{:?}", result.error);
+    join.join().unwrap();
+    let rows: Vec<_> = requests.try_iter().collect();
+    assert_eq!(rows.iter().filter(|r| r.starts_with("POST ")).count(), 1);
+    assert!(rows[4].contains("/restore-owned/resume "));
+    assert!(rows[5..].iter().all(|r| r.starts_with("GET ")));
+}
