@@ -13,7 +13,7 @@ import tarfile
 import tempfile
 import tomllib
 import zipfile
-from runtime_bundle import seal_runtime
+from runtime_bundle import seal_runtime, validate_disk_templates
 
 def runtime_filter(member, destination):
     # Absolute symlinks inside the guest filesystem are interpreted relative to
@@ -85,6 +85,8 @@ with tempfile.TemporaryDirectory() as temporary:
     suffix = '.exe' if system == 'windows' else ''
     cli = extract_distribution(cli_archive, 'cli', 'smol' + suffix)
     engine = extract_distribution(archive, 'engine', 'smolvm' + suffix)
+    validate_disk_templates(cli)
+    validate_disk_templates(engine)
     root = temporary / name; root.mkdir()
     if system == 'darwin':
         bundle = root / 'Smol Studio.app'

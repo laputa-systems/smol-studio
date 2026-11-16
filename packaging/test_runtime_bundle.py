@@ -1,16 +1,52 @@
 import os
+from contextlib import contextmanager
 from pathlib import Path
 import stat
 import tempfile
 import unittest
 
-from runtime_bundle import seal_runtime
+from runtime_bundle import seal_runtime, validate_disk_templates
+
+
+@contextmanager
+def writable_cleanup(root):
+    # Python 3.9 on macOS cannot reliably remove sealed directories itself.
+    try:
+        yield
+    finally:
+        for directory, subdirectories, files in os.walk(root, followlinks=False):
+            for path in [Path(directory)] + [Path(directory) / name for name in subdirectories + files]:
+                if not path.is_symlink():
+                    path.chmod(stat.S_IMODE(path.stat().st_mode) | stat.S_IWUSR)
+
+
+class DiskTemplateTests(unittest.TestCase):
+    def test_complete_plain_or_compressed_pair_is_accepted(self):
+        for suffix in ('', '.zst'):
+            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                for name in ('storage-template.ext4', 'overlay-template.ext4'):
+                    (root / (name + suffix)).write_bytes(b'template')
+                validate_disk_templates(root)
+
+    def test_missing_or_empty_asset_rejects_runtime_bundle(self):
+        for name in ('storage-template.ext4', 'overlay-template.ext4'):
+            for empty in (False, True):
+                with self.subTest(name=name, empty=empty), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    for other in ('storage-template.ext4', 'overlay-template.ext4'):
+                        if other != name:
+                            (root / (other + '.zst')).write_bytes(b'template')
+                    if empty:
+                        (root / (name + '.zst')).touch()
+                    with self.assertRaisesRegex(ValueError, name):
+                        validate_disk_templates(root)
 
 
 @unittest.skipUnless(os.name == 'posix', 'macOS bundle permissions require POSIX')
 class RuntimeBundleTests(unittest.TestCase):
     def test_signed_resources_remain_readable_and_executable_but_not_writable(self):
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory() as temporary, writable_cleanup(temporary):
             root = Path(temporary) / 'engine'
             root.mkdir()
             executable = root / 'smolvm'
@@ -32,7 +68,7 @@ class RuntimeBundleTests(unittest.TestCase):
                     template.write_bytes(b'changed')
 
     def test_guest_symlinks_do_not_change_host_permissions(self):
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory() as temporary, writable_cleanup(temporary):
             base = Path(temporary)
             root = base / 'engine'
             root.mkdir()

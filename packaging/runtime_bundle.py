@@ -4,6 +4,14 @@ from pathlib import Path
 import stat
 
 
+def validate_disk_templates(root: Path):
+    """Require the assets needed to create and checkpoint machines without mkfs."""
+    for name in ('storage-template.ext4', 'overlay-template.ext4'):
+        candidates = (root / name, root / (name + '.zst'))
+        if not any(path.is_file() and path.stat().st_size > 0 for path in candidates):
+            raise ValueError(f'Runtime bundle {root.name} is missing a nonempty {name} or {name}.zst')
+
+
 def seal_runtime(root: Path):
     """Force runtime disk-template expansion to use its existing user-cache fallback.
 

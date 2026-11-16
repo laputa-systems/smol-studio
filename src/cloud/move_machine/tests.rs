@@ -422,7 +422,7 @@ fn live_owned_move(interrupt: bool) {
             .expect("delete owned checkpoint");
         assert_eq!(client.get_checkpoint(id).unwrap_err().status(), Some(404));
     }
-    println!("Owned cloud machine and checkpoint removed; local source remains paused.");
+    println!("Owned cloud resources removed.");
     verified.unwrap();
 }
 
