@@ -8,6 +8,17 @@ use std::sync::{
 
 const MAX_SESSIONS: usize = 8;
 
+fn output_wake(ctx: &egui::Context, visible: Arc<AtomicBool>) -> impl Fn() + Send + Sync + 'static {
+    let ctx = ctx.clone();
+    move || {
+        if visible.load(Ordering::Relaxed) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+        // Hidden sessions still parse and retain output. Showing the window or
+        // selecting the tab supplies the repaint that displays the latest data.
+    }
+}
+
 #[derive(Clone)]
 enum Source {
     Machine(Runtime, String),
@@ -66,6 +77,7 @@ impl Terminals {
         });
         self.selected = self.sessions.len() - 1;
         self.error = None;
+        self.update_visibility(ctx.input(|i| i.viewport().visible() != Some(false)));
         ctx.request_repaint();
         Ok(())
     }
@@ -99,17 +111,24 @@ impl Terminals {
         {
             self.open = true;
             self.sessions[self.selected].view.focus_next = true;
+            self.update_visibility(ui.ctx().input(|i| i.viewport().visible() != Some(false)));
+            ui.ctx().request_repaint();
         }
     }
-    pub fn ui(&mut self, ctx: &egui::Context, enabled: bool) {
+
+    // This also runs from App::logic: an occluded window may receive logic
+    // updates without drawing, but its PTY readers must still stop repainting.
+    pub fn update_visibility(&self, app_visible: bool) {
         for (index, session) in self.sessions.iter().enumerate() {
             session.view.visible.store(
-                self.open
-                    && self.selected == index
-                    && ctx.input(|i| i.viewport().minimized != Some(true)),
+                app_visible && self.open && self.selected == index,
                 Ordering::Relaxed,
             );
         }
+    }
+
+    pub fn ui(&mut self, ctx: &egui::Context, enabled: bool) {
+        self.update_visibility(ctx.input(|i| i.viewport().visible() != Some(false)));
         if !self.open {
             return;
         }
@@ -165,6 +184,9 @@ impl Terminals {
         {
             self.show_error(error);
         }
+        // Tab selection and closing the terminal window take effect during
+        // this draw; do not leave the previous reader repainting until later.
+        self.update_visibility(ctx.input(|i| i.viewport().visible() != Some(false)));
     }
 }
 
@@ -182,19 +204,9 @@ pub struct TerminalWindow {
 }
 impl TerminalWindow {
     pub fn new(ctx: &egui::Context, runtime: Runtime, name: String) -> Self {
-        let ctx = ctx.clone();
-        let visible = Arc::new(AtomicBool::new(true));
-        let wake_visible = visible.clone();
+        let visible = Arc::new(AtomicBool::new(false));
         Self {
-            terminal: Terminal::start(runtime, name.clone(), move || {
-                ctx.request_repaint_after(std::time::Duration::from_millis(
-                    if wake_visible.load(Ordering::Relaxed) {
-                        16
-                    } else {
-                        500
-                    },
-                ))
-            }),
+            terminal: Terminal::start(runtime, name.clone(), output_wake(ctx, visible.clone())),
             name,
             focus_next: true,
             visible,
@@ -207,19 +219,9 @@ impl TerminalWindow {
         }
     }
     pub fn for_container(ctx: &egui::Context, id: &str, name: &str) -> Result<Self, String> {
-        let ctx = ctx.clone();
-        let visible = Arc::new(AtomicBool::new(true));
-        let wake_visible = visible.clone();
+        let visible = Arc::new(AtomicBool::new(false));
         Ok(Self {
-            terminal: Terminal::container(id, move || {
-                ctx.request_repaint_after(std::time::Duration::from_millis(
-                    if wake_visible.load(Ordering::Relaxed) {
-                        16
-                    } else {
-                        500
-                    },
-                ))
-            })?,
+            terminal: Terminal::container(id, output_wake(ctx, visible.clone()))?,
             name: format!("{name} · container"),
             focus_next: true,
             visible,
@@ -661,6 +663,134 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
+
+    #[test]
+    #[cfg(unix)]
+    fn hidden_terminal_output_stays_current_without_requesting_repaints() {
+        use std::sync::atomic::AtomicUsize;
+        let (_root, runtime) = shell_fixture();
+        let ctx = egui::Context::default();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let observed = requests.clone();
+        // Observe every request, including those coalesced behind an already
+        // scheduled repaint; a delayed hidden repaint must still fail here.
+        ctx.set_repaint_observer(move |_| {
+            observed.fetch_add(1, Ordering::SeqCst);
+        });
+        let mut terminals = Terminals::default();
+        terminals
+            .open_machine(&ctx, runtime.clone(), "first".into())
+            .unwrap();
+        terminals
+            .open_machine(&ctx, runtime, "second".into())
+            .unwrap();
+        let first = terminals.sessions[0].view.terminal.state.clone();
+        let second = terminals.sessions[1].view.terminal.state.clone();
+        wait_until(|| {
+            first
+                .lock()
+                .unwrap()
+                .parser
+                .screen()
+                .contents()
+                .contains("ready")
+                && second
+                    .lock()
+                    .unwrap()
+                    .parser
+                    .screen()
+                    .contents()
+                    .contains("ready")
+        });
+        // App::logic calls this even when native occlusion skips App::ui.
+        terminals.update_visibility(false);
+        terminals.sessions[1]
+            .view
+            .terminal
+            .input(b"hidden-sync\n".to_vec())
+            .unwrap();
+        wait_until(|| {
+            second
+                .lock()
+                .unwrap()
+                .parser
+                .screen()
+                .contents()
+                .contains("got:hidden-sync")
+        });
+        requests.store(0, Ordering::SeqCst);
+        terminals.sessions[1]
+            .view
+            .terminal
+            .input(b"hidden-output\n".to_vec())
+            .unwrap();
+        wait_until(|| {
+            second
+                .lock()
+                .unwrap()
+                .parser
+                .screen()
+                .contents()
+                .contains("got:hidden-output")
+        });
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            0,
+            "hidden output requested a repaint"
+        );
+        assert!(!second.lock().unwrap().exited);
+
+        // Showing the app keeps the buffered text and re-enables the selected
+        // shell; output from another tab still does not wake the window.
+        terminals.update_visibility(true);
+        requests.store(0, Ordering::SeqCst);
+        terminals.sessions[0]
+            .view
+            .terminal
+            .input(b"other-tab\n".to_vec())
+            .unwrap();
+        wait_until(|| {
+            first
+                .lock()
+                .unwrap()
+                .parser
+                .screen()
+                .contents()
+                .contains("got:other-tab")
+        });
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            0,
+            "inactive tab requested a repaint"
+        );
+        terminals.sessions[1]
+            .view
+            .terminal
+            .input(b"visible-output\n".to_vec())
+            .unwrap();
+        wait_until(|| {
+            second
+                .lock()
+                .unwrap()
+                .parser
+                .screen()
+                .contents()
+                .contains("got:visible-output")
+                && requests.load(Ordering::SeqCst) > 0
+        });
+        assert!(
+            second
+                .lock()
+                .unwrap()
+                .parser
+                .screen()
+                .contents()
+                .contains("got:hidden-output")
+        );
+        drop(terminals);
+        wait_until(|| first.lock().unwrap().exited && second.lock().unwrap().exited);
+    }
+
     #[test]
     #[cfg(unix)]
     fn shells_survive_switching_and_hiding_and_close_independently() {

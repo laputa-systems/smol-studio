@@ -1040,6 +1040,7 @@ impl eframe::App for Studio {
         // AppKit hiding and window occlusion do not necessarily minimize the
         // viewport. Stop view-only observers whenever the window is not shown.
         let visible = ctx.input(|i| i.viewport().visible() != Some(false));
+        self.terminals.update_visibility(visible);
         self.receive();
         if let Some(snapshot) = self.worker.console.snapshot_after(self.console_revision) {
             self.console_revision = snapshot.revision;
