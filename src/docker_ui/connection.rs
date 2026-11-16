@@ -101,6 +101,9 @@ impl DockerView {
                 }
                 _ => {}
             }
+            if self.connected() && ui.add_enabled(self.pending.is_none(), egui::Button::new("Import from Docker Desktop…")).clicked() {
+                self.open_migration(runtime);
+            }
             if ui.add_enabled(self.pending.is_none(), egui::Button::new(
                 if self.connection.is_some() { "Check again" } else { "Check connection" },
             )).clicked() {

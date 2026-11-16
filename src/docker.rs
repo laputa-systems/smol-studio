@@ -38,6 +38,8 @@ pub enum ProjectAction {
 #[derive(Clone, Debug)]
 pub enum Action {
     Status,
+    ScanDesktop,
+    ImportDesktop(crate::docker_migration::Selection),
     Configure,
     RunImages,
     RunContainer(crate::container_run::Draft),
@@ -102,6 +104,7 @@ impl Action {
                 },
                 source.name.as_deref().unwrap_or("Compose project")
             )),
+            Self::ImportDesktop(_) => Some("Import from Docker Desktop".into()),
             Self::PullImage(reference) => Some(format!("Pull {reference}")),
             Self::TransferImageArchive(plan) => Some(format!(
                 "{} {}",
@@ -118,6 +121,7 @@ impl Action {
         !matches!(
             self,
             Self::Status
+                | Self::ScanDesktop
                 | Self::RunImages
                 | Self::List(_)
                 | Self::Logs(_)
@@ -134,6 +138,8 @@ impl Action {
     }
 }
 pub enum Output {
+    DesktopPlan(crate::docker_migration::Plan),
+    DesktopImported(crate::docker_migration::Imported),
     VolumeFolderOpened(std::path::PathBuf),
     Files {
         id: String,
@@ -316,6 +322,13 @@ fn execute_with_progress(
     shutdown: &AtomicBool,
     progress: &crate::command_progress::Progress,
 ) -> Result<Output, String> {
+    if matches!(action, Action::ScanDesktop) {
+        return crate::docker_migration::scan(shutdown).map(Output::DesktopPlan);
+    }
+    if let Action::ImportDesktop(selection) = action {
+        return crate::docker_migration::apply(selection, progress, shutdown)
+            .map(Output::DesktopImported);
+    }
     if let Action::OpenVolumeFolder { name, created } = action {
         return crate::volume_files::open(name, created, shutdown).map(Output::VolumeFolderOpened);
     }
@@ -751,7 +764,8 @@ impl DockerWorker {
             return Err("Container worker is busy.".into());
         }
         let interrupted = Arc::new(AtomicBool::new(false));
-        let transfer = matches!(&action, Action::Files(request) if request.mutates());
+        let transfer = matches!(&action, Action::Files(request) if request.mutates())
+            || matches!(&action, Action::ImportDesktop(_));
         self.sender
             .as_ref()
             .ok_or("Container worker closed")?

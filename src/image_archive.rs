@@ -261,7 +261,7 @@ fn member_name(path: &Path) -> Result<PathBuf, String> {
 
 /// Validate the selected image and tags without extracting or reading layer
 /// payloads: seek over blobs, then hash only the referenced configuration files.
-fn verify_export(file: &mut File, id: &str, tags: &[String]) -> Result<(), String> {
+pub(crate) fn verify_export(file: &mut File, id: &str, tags: &[String]) -> Result<(), String> {
     let length = file.metadata().map_err(|e| e.to_string())?.len();
     file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
     let mut archive = tar::Archive::new(&mut *file);

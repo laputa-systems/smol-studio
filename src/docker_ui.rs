@@ -2,6 +2,7 @@ mod connection;
 mod diagnostics;
 mod image_archive;
 mod image_tag;
+mod migration;
 mod project_form;
 mod rename_container;
 mod resources;
@@ -38,6 +39,7 @@ pub struct DockerView {
     progress: crate::command_progress_ui::ProgressView,
     connection: Option<smol_studio::docker_connection::Connection>,
     connection_open: bool,
+    migration: Option<migration::Form>,
     connection_error: Option<String>,
     refresh_after_check: bool,
     events: smol_studio::event_watch::EventWatch,
@@ -162,6 +164,7 @@ impl DockerView {
             progress: crate::command_progress_ui::ProgressView::default(),
             connection: None,
             connection_open: false,
+            migration: None,
             connection_error: None,
             refresh_after_check: false,
             events: smol_studio::event_watch::EventWatch::default(),
@@ -253,6 +256,7 @@ impl DockerView {
 
     pub fn modal_open(&self) -> bool {
         self.connection_open
+            || self.migration.is_some()
             || self.run_container.is_some()
             || self.rename_container.is_some()
             || self.tag_image.is_some()
@@ -267,6 +271,8 @@ impl DockerView {
     }
     pub fn status(&self) -> &str {
         match &self.pending {
+            Some(Action::ScanDesktop) => "Scanning Docker Desktop…",
+            Some(Action::ImportDesktop(_)) => "Importing from Docker Desktop…",
             Some(Action::Status) => "Checking Docker connection…",
             Some(Action::Projects | Action::List(_)) => "Refreshing Docker resources…",
             Some(
@@ -400,6 +406,20 @@ impl DockerView {
                     if std::mem::take(&mut self.refresh_after_check) && ready {
                         self.refresh(runtime);
                     }
+                }
+                Ok(Output::DesktopPlan(plan)) => {
+                    if let Some(form) = &mut self.migration {
+                        form.plan = Some(std::sync::Arc::new(plan));
+                        form.selected.clear();
+                        form.error = None;
+                    }
+                }
+                Ok(Output::DesktopImported(imported)) => {
+                    if let Some(form) = &mut self.migration {
+                        form.imported = Some(imported);
+                    }
+                    self.valid = false;
+                    self.refresh(runtime);
                 }
                 Ok(Output::ImageArchivePlan(plan)) => {
                     if let Some(form) = &mut self.archive_image {
@@ -689,6 +709,16 @@ impl DockerView {
                         continue;
                     }
 
+                    if matches!(done.action, Action::ScanDesktop | Action::ImportDesktop(_)) {
+                        if let Some(form) = &mut self.migration {
+                            form.error = Some(e);
+                            if done.action.mutates() {
+                                form.plan = None;
+                            }
+                        }
+                        self.valid = false;
+                        continue;
+                    }
                     if matches!(
                         done.action,
                         Action::ReviewImageArchive(_) | Action::TransferImageArchive(_)
@@ -1524,7 +1554,8 @@ impl DockerView {
             self.opened = true;
             self.refresh(runtime);
         }
-        if self.confirm.is_some()
+        if self.migration.is_some()
+            || self.confirm.is_some()
             || self.run_container.is_some()
             || self.rename_container.is_some()
             || self.tag_image.is_some()
@@ -1804,6 +1835,7 @@ impl DockerView {
                     ui.label(RichText::new(if !query.is_empty() && self.valid {"Try a different name or clear your search."}else if self.valid {"Run a local image, or open Projects to start a Compose application."}else{"Check the connection details above, then refresh to try again."}).color(design::palette(ui).muted));
                     ui.add_space(16.0);
                     if self.valid && self.kind == Kind::Containers && query.is_empty() && ui.add_enabled(self.pending.is_none(),design::primary(ui, "Run container…")).clicked(){self.open_run_container(runtime,None);}
+                    if self.valid && self.kind == Kind::Containers && query.is_empty() && ui.add_enabled(self.pending.is_none(), egui::Button::new("Import from Docker Desktop…")).clicked() { self.open_migration(runtime); }
                     if !self.valid && ui.add_enabled(self.pending.is_none(),design::primary(ui, "Refresh")).clicked(){self.refresh(runtime);}
                 });
             }
@@ -1818,6 +1850,7 @@ impl DockerView {
             self.submit(runtime, Action::Files(request));
         }
         self.run_container_dialog(&ctx, runtime, frame);
+        self.migration_dialog(&ctx, runtime);
         self.connection_dialog(&ctx, runtime);
         self.resource_dialog(&ctx, runtime);
         self.image_tag_dialog(&ctx, runtime);

@@ -44,3 +44,5 @@ pub mod machine_transfer;
 pub mod machine_return;
 
 pub mod kubernetes;
+
+pub mod docker_migration;
