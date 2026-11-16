@@ -74,6 +74,34 @@ class RuntimeBundleTests(unittest.TestCase):
                 self.assertEqual(archive.getmember('./host-link').size, 0)
             self.assertEqual(outside.read_bytes(), b'must not enter the archive')
 
+    def test_archived_sealed_guest_can_be_marked_and_published_by_engine(self):
+        with tempfile.TemporaryDirectory() as temporary, writable_cleanup(temporary):
+            root = Path(temporary)
+            guest = root / 'agent-rootfs'
+            (guest / 'sbin').mkdir(parents=True)
+            payload = guest / 'sbin/agent'
+            payload.write_bytes(b'guest executable')
+            payload.chmod(0o555)
+            (guest / 'sbin/init').symlink_to('/sbin/agent')
+            (guest / 'sbin').chmod(0o555)
+            guest.chmod(0o555)
+            archive_guest_rootfs(root)
+            cache = root / 'cache'
+            cache.mkdir()
+            staged = cache / '.staged'
+            staged.mkdir()
+            subprocess.run(['tar', '-xpf', str(root / 'agent-rootfs.tar.gz'), '-C', str(staged)], check=True)
+            # Match the engine's cache publication: write its marker before
+            # renaming, so the next operation recognizes a complete extraction.
+            (staged / '.extracted').write_bytes(b'')
+            staged.rename(cache / 'ready')
+            ready = cache / 'ready'
+            self.assertEqual((ready / 'sbin/agent').read_bytes(), b'guest executable')
+            self.assertEqual(stat.S_IMODE((ready / 'sbin/agent').stat().st_mode), 0o555)
+            self.assertEqual(stat.S_IMODE((ready / 'sbin').stat().st_mode), 0o555)
+            self.assertEqual(os.readlink(ready / 'sbin/init'), '/sbin/agent')
+            self.assertTrue((ready / '.extracted').is_file())
+
     @unittest.skipUnless(sys.platform == 'darwin', 'requires macOS codesign')
     def test_signed_bundle_with_guest_links_passes_strict_verification(self):
         with tempfile.TemporaryDirectory() as temporary, writable_cleanup(temporary):

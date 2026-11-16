@@ -31,9 +31,22 @@ def archive_guest_rootfs(root: Path):
         raise ValueError('The runtime bundle has no guest rootfs.')
     with tempfile.TemporaryDirectory(dir=root) as temporary:
         archive = Path(temporary) / 'agent-rootfs.tar.gz'
+        def cache_root(member):
+            # The engine writes .extracted before publishing this root. A
+            # sealed root prevents that marker and makes later calls try to
+            # replace the unmarked cache; guest files/subdirs keep their modes.
+            if member.name == '.' and member.isdir():
+                member.mode |= stat.S_IWUSR
+            return member
         with tarfile.open(archive, 'w:gz', dereference=False) as output:
-            output.add(guest, arcname='.')
+            output.add(guest, arcname='.', filter=cache_root)
         archive.replace(root / 'agent-rootfs.tar.gz')
+    # Input distributions may already be sealed. Make only these consumed
+    # directories removable after archiving their original modes; never follow
+    # a guest symlink into the host filesystem.
+    for directory, _, _ in os.walk(guest, followlinks=False):
+        path = Path(directory)
+        path.chmod(stat.S_IMODE(path.stat().st_mode) | stat.S_IWUSR)
     shutil.rmtree(guest)
 
 
