@@ -743,9 +743,12 @@ mod tests {
         assert_eq!(fetch(&url).unwrap(), "app");
         assert_eq!(registry.local(&source, 3000, app.port, 42).unwrap(), url);
         let saved = fs::read(&path).unwrap();
-        let port = reqwest::Url::parse(&url).unwrap().port().unwrap();
+        // Keep the old listener alive while loading the saved registry: closing
+        // and rebinding here races unrelated ephemeral-port allocations in the
+        // parallel test suite. The collision itself must already be held.
+        let id = registry.saved[0].id.clone();
+        let occupied = registry.listeners.remove(&id).unwrap();
         drop(registry);
-        let occupied = TcpListener::bind(("127.0.0.1", port)).unwrap();
         let mut registry = Registry::load(path.clone()).unwrap();
         assert!(
             registry
