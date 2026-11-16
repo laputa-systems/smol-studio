@@ -94,7 +94,40 @@ esac
     }
 }
 fn identity(tenant: &str) -> String {
-    json!({"subject":"test","tenantId":tenant,"tenantName":"Team","tenantStatus":"active","scopes":["machine:read","machine:create","machine:exec"]}).to_string()
+    json!({"subject":"test","tenantId":tenant,"tenantName":"Team","tenantStatus":"active","checkpointRestoreVersion":1,"scopes":["machine:read","machine:create","machine:exec"]}).to_string()
+}
+
+#[test]
+fn incompatible_cloud_is_refused_before_source_commands_or_transfer_creation() {
+    for version in [None, Some(0), Some(2)] {
+        let root = tempfile::tempdir().unwrap();
+        let mut identity: Value = serde_json::from_str(&identity("t-team")).unwrap();
+        identity
+            .as_object_mut()
+            .unwrap()
+            .remove("checkpointRestoreVersion");
+        if let Some(version) = version {
+            identity["checkpointRestoreVersion"] = json!(version);
+        }
+        let (endpoint, requests, join) = server(vec![
+            (200, identity.to_string()),
+            (200, identity.to_string()),
+        ]);
+        let plan = fixture(root.path(), &endpoint);
+        let before = fs::read(root.path().join("commands")).unwrap();
+        let mut b = backend(&endpoint);
+        b.transfer_root = root.path().join("journal");
+        let prepared = b.prepare_move(plan.runtime.clone(), "dev".into(), Some("t-team".into()));
+        assert!(prepared.err().unwrap().contains("has not been paused"));
+        let moved = b.move_machine(plan, &mut |_| panic!("no transfer stage may run"));
+        assert!(moved.err().unwrap().contains("has not been paused"));
+        assert_eq!(fs::read(root.path().join("commands")).unwrap(), before);
+        assert!(!b.transfer_root.exists());
+        join.join().unwrap();
+        let requests: Vec<_> = requests.try_iter().collect();
+        assert_eq!(requests.len(), 2);
+        assert!(requests.iter().all(|r| r.starts_with("GET /v1/me ")));
+    }
 }
 fn checkpoint() -> Value {
     json!({"id":"ckpt-owned","machineId":"","status":"available","sizeBytes":4,"arch":"amd64","createdAt":"now"})

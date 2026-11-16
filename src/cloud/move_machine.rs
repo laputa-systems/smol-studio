@@ -121,6 +121,7 @@ impl Backend {
         {
             return Err("This account does not allow machine transfers.".into());
         }
+        require_move_protocol(&identity)?;
         let account = identity
             .tenant_id
             .clone()
@@ -162,6 +163,7 @@ impl Backend {
         {
             return Err("Destination account access changed. Review the move again.".into());
         }
+        require_move_protocol(&identity)?;
         if self
             .transfer_client(&plan)?
             .machines()
@@ -324,6 +326,13 @@ fn stage(
     record.stage = name.into();
     journal.save(record)?;
     report(name.into());
+    Ok(())
+}
+
+fn require_move_protocol(identity: &Identity) -> Result<()> {
+    if identity.checkpoint_restore_version != 1 {
+        return Err("This cloud deployment does not support this version of saved-execution transfers. The local machine has not been paused.".into());
+    }
     Ok(())
 }
 

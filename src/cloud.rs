@@ -25,6 +25,8 @@ type Result<T> = std::result::Result<T, String>;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Identity {
+    #[serde(default)]
+    pub checkpoint_restore_version: u32,
     pub subject: String,
     pub tenant_id: Option<String>,
     pub tenant_name: Option<String>,
