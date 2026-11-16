@@ -1,5 +1,6 @@
 //! Account-scoped cloud access. Credentials never cross the worker/UI boundary.
 mod move_machine;
+mod return_machine;
 
 use reqwest::{Method, blocking::Client};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -64,6 +65,14 @@ pub struct Snapshot {
 }
 #[derive(Clone)]
 pub enum Action {
+    PrepareReturn {
+        runtime: crate::runtime::Runtime,
+        id: String,
+        tenant: Option<String>,
+    },
+    Return(Box<crate::machine_return::Plan>),
+    ContinueReturn(String),
+    LoadReturn(String),
     PrepareMove {
         runtime: crate::runtime::Runtime,
         name: String,
@@ -106,7 +115,9 @@ impl Action {
     pub fn mutates(&self) -> bool {
         matches!(
             self,
-            Self::Create { .. }
+            Self::Return(_)
+                | Self::ContinueReturn(_)
+                | Self::Create { .. }
                 | Self::Move(_)
                 | Self::ContinueMove(_)
                 | Self::RemoveMoveUpload(_)
@@ -127,6 +138,10 @@ pub enum OutputKind {
 }
 
 pub enum Event {
+    ReturnPrepared(Box<crate::machine_return::Plan>),
+    ReturnProgress(String),
+    ReturnFinished(Box<crate::machine_return::Record>),
+    ReturnLoaded(Box<crate::machine_return::Record>),
     MovePrepared(Box<crate::machine_transfer::Plan>),
     MoveProgress(String),
     MoveFinished(Box<crate::machine_transfer::Record>),
@@ -520,6 +535,18 @@ impl Backend {
     }
     fn act(&mut self, action: Action) -> Result<Event> {
         match action {
+            Action::PrepareReturn {
+                runtime,
+                id,
+                tenant,
+            } => self.prepare_return(runtime, id, tenant),
+            Action::LoadReturn(id) => {
+                crate::machine_return::Journal::load(&self.transfer_root, &id)
+                    .map(|(_, record)| Event::ReturnLoaded(Box::new(record)))
+            }
+            Action::Return(_) | Action::ContinueReturn(_) => {
+                Err("Return must run on the cloud worker.".into())
+            }
             Action::PrepareMove {
                 runtime,
                 name,
@@ -531,6 +558,7 @@ impl Backend {
                 crate::machine_transfer::history_in(&self.transfer_root, offset)
                     .map(Event::MovesListed)
             }
+            Action::LoadMove(id) if id.starts_with("return-") => self.act(Action::LoadReturn(id)),
             Action::LoadMove(id) => {
                 crate::machine_transfer::Journal::load(self.transfer_root.clone(), &id)
                     .map(|(_, record)| Event::MoveLoaded(Box::new(record)))
@@ -770,6 +798,26 @@ impl CloudWorker {
                     .map(|p| p.next.saturating_duration_since(Instant::now()))
                     .unwrap_or(Duration::from_secs(86_400));
                 let result = match requests.recv_timeout(wait) {
+                    Ok((Action::Return(plan), cancel)) => backend
+                        .return_machine(
+                            *plan,
+                            &mut |stage| {
+                                let _ = responses.send(Event::ReturnProgress(stage));
+                                wake();
+                            },
+                            &cancel,
+                        )
+                        .map(Some),
+                    Ok((Action::ContinueReturn(id), cancel)) => backend
+                        .continue_return(
+                            &id,
+                            &mut |stage| {
+                                let _ = responses.send(Event::ReturnProgress(stage));
+                                wake();
+                            },
+                            &cancel,
+                        )
+                        .map(Some),
                     Ok((Action::ContinueMove(id), _)) => backend
                         .continue_move(&id, &mut |stage| {
                             let _ = responses.send(Event::MoveProgress(stage));
@@ -816,7 +864,10 @@ impl CloudWorker {
     }
     pub fn submit(&self, action: Action) -> Result<()> {
         let token = smol_cloud::blocking::StreamCancel::new();
-        let cancellable = matches!(action, Action::Move(_));
+        let cancellable = matches!(
+            action,
+            Action::Move(_) | Action::Return(_) | Action::ContinueReturn(_)
+        );
         self.sender
             .try_send((action, token.clone()))
             .map_err(|_| "Cloud worker is busy or unavailable.".to_string())?;

@@ -4,9 +4,14 @@ use std::time::SystemTime;
 const PAGE_SIZE: usize = 25;
 
 #[derive(Clone, Debug)]
+pub enum TransferRecord {
+    ToCloud(Box<Record>),
+    ToLocal(Box<crate::machine_return::Record>),
+}
+#[derive(Clone, Debug)]
 pub struct HistoryEntry {
     pub id: String,
-    pub record: Result<Record>,
+    pub record: Result<TransferRecord>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -39,7 +44,7 @@ pub(crate) fn history_in(root: &Path, offset: usize) -> Result<History> {
         let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if !id.starts_with("move-") {
+        if !id.starts_with("move-") && !id.starts_with("return-") {
             continue;
         }
         let is_directory = entry.file_type().map_err(|e| e.to_string())?.is_dir();
@@ -61,7 +66,13 @@ pub(crate) fn history_in(root: &Path, offset: usize) -> Result<History> {
         .take(PAGE_SIZE)
         .map(|(_, id, is_directory)| {
             let record = if is_directory {
-                Journal::load(root.to_owned(), &id).map(|(_, r)| r)
+                if id.starts_with("return-") {
+                    crate::machine_return::Journal::load(root, &id)
+                        .map(|(_, r)| TransferRecord::ToLocal(Box::new(r)))
+                } else {
+                    Journal::load(root.to_owned(), &id)
+                        .map(|(_, r)| TransferRecord::ToCloud(Box::new(r)))
+                }
             } else {
                 Err("The saved transfer location is not a regular folder.".into())
             };
@@ -112,6 +123,9 @@ mod tests {
             .record
             .as_ref()
             .unwrap();
+        let TransferRecord::ToCloud(old) = old else {
+            panic!("wrong direction")
+        };
         assert_eq!(old.id, "move-old"); // Legacy records receive their directory identity.
         assert_eq!(old.plan.account, "original-account");
         assert!(!old.complete);

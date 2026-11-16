@@ -61,7 +61,7 @@ impl CloudView {
             self.show_transfer_history(0);
         }
     }
-    fn show_transfer_history(&mut self, offset: usize) {
+    pub(super) fn show_transfer_history(&mut self, offset: usize) {
         self.transfer.history_open = true;
         self.transfer.error = None;
         self.transfer.stage = "Loading saved transfers…".into();
@@ -287,7 +287,7 @@ fn draw_history(ui: &mut egui::Ui, history: &History, enabled: bool) -> Option<S
     let mut selected = None;
     if history.total == 0 {
         ui.label(design::heading("No transfers yet", 15.0));
-        ui.label("Move a local machine to the cloud from its Overview tab. Saved transfers will appear here.");
+        ui.label("Move machines between this computer and the cloud from Machines. Saved transfers will appear here.");
         return None;
     }
     ui.label(format!(
@@ -310,6 +310,23 @@ fn draw_history(ui: &mut egui::Ui, history: &History, enabled: bool) -> Option<S
                 ui.set_width(ui.available_width());
                 match &entry.record {
                     Ok(record) => {
+                        use smol_studio::machine_transfer::TransferRecord;
+                        let (name, direction, destination, complete, status) = match record {
+                            TransferRecord::ToCloud(r) => (
+                                &r.plan.source.name,
+                                "This computer → Cloud",
+                                r.plan.account_label.as_str(),
+                                r.complete,
+                                r.stage.as_str(),
+                            ),
+                            TransferRecord::ToLocal(r) => (
+                                &r.plan.source.name,
+                                "Cloud → This computer",
+                                r.plan.local_name.as_str(),
+                                r.phase == smol_studio::machine_return::Phase::Complete,
+                                r.phase.label(),
+                            ),
+                        };
                         ui.horizontal(|ui| {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -322,32 +339,26 @@ fn draw_history(ui: &mut egui::Ui, history: &History, enabled: bool) -> Option<S
                                         egui::Layout::left_to_right(egui::Align::Center),
                                         |ui| {
                                             ui.add(
-                                                egui::Label::new(design::heading(
-                                                    &record.plan.source.name,
-                                                    14.0,
-                                                ))
-                                                .wrap(),
+                                                egui::Label::new(design::heading(name, 14.0))
+                                                    .wrap(),
                                             );
                                         },
                                     );
                                 },
                             );
                         });
-                        ui.label(format!(
-                            "{} · {}",
-                            record.plan.account_label, record.plan.cloud_name
-                        ));
-                        ui.label(if record.upload_removed {
-                            "Cloud upload removed"
-                        } else if record.complete {
-                            "Move completed"
-                        } else if record.stopped {
-                            "Transfer stopped"
-                        } else {
-                            "Needs attention"
+                        ui.label(format!("{direction} · {destination}"));
+                        ui.label(match record {
+                            TransferRecord::ToCloud(r) if r.upload_removed => {
+                                "Cloud upload removed"
+                            }
+                            TransferRecord::ToCloud(r) if r.stopped => "Transfer stopped",
+                            TransferRecord::ToLocal(r) if r.stopped => "Transfer stopped",
+                            _ if complete => "Transfer completed",
+                            _ => "Needs attention",
                         });
-                        if !record.complete {
-                            ui.label(format!("Last saved step: {}", record.stage));
+                        if !complete {
+                            ui.label(format!("Last saved step: {status}"));
                         }
                         ui.label(
                             RichText::new(&entry.id)

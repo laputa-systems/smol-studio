@@ -213,7 +213,7 @@ fn stage(
     Ok(())
 }
 
-fn cloud_error(error: smol_cloud::Error) -> String {
+pub(super) fn cloud_error(error: smol_cloud::Error) -> String {
     // Object-store errors can contain presigned URLs; do not persist them or
     // expose them through the desktop event stream.
     match error.status() {

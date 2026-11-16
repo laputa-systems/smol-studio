@@ -1,6 +1,7 @@
 mod account;
 mod console;
 mod create;
+mod return_machine;
 mod transfer;
 
 use crate::design;
@@ -22,6 +23,7 @@ enum Tab {
 
 pub struct CloudView {
     transfer: transfer::View,
+    returning: return_machine::View,
     worker: CloudWorker,
     snapshot: Snapshot,
     tenant: Option<String>,
@@ -52,6 +54,7 @@ impl CloudView {
         let ctx = ctx.clone();
         Self {
             transfer: transfer::View::restore(),
+            returning: return_machine::View::default(),
             worker: CloudWorker::new(move || ctx.request_repaint()),
             snapshot: Snapshot::default(),
             tenant: None,
@@ -94,7 +97,11 @@ impl CloudView {
         }
     }
     pub fn modal_open(&self) -> bool {
-        self.transfer.open || self.create.is_some() || self.delete.is_some() || self.account_open
+        self.returning.open
+            || self.transfer.open
+            || self.create.is_some()
+            || self.delete.is_some()
+            || self.account_open
     }
     pub fn mutating(&self) -> bool {
         self.mutation
@@ -124,6 +131,13 @@ impl CloudView {
                 | Action::LoadMove(_)
                 | Action::RemoveMoveUpload(_)
         );
+        let returning = matches!(
+            action,
+            Action::PrepareReturn { .. }
+                | Action::Return(_)
+                | Action::ContinueReturn(_)
+                | Action::LoadReturn(_)
+        );
         let recovering = matches!(action, Action::InspectMove(_) | Action::ContinueMove(_));
         let creating = matches!(action, Action::Create { .. });
         let loading_logs = matches!(
@@ -140,6 +154,7 @@ impl CloudView {
                 }
                 self.pending = true;
                 self.transfer.busy = transferring;
+                self.returning.busy = returning;
                 if recovering {
                     self.transfer.recovery = None;
                 }
@@ -152,6 +167,9 @@ impl CloudView {
                 self.error = None;
             }
             Err(e) => {
+                if returning {
+                    self.returning.error = Some(e.clone());
+                }
                 if transferring {
                     self.transfer.error = Some(e.clone());
                 }
@@ -173,10 +191,15 @@ impl CloudView {
     }
     pub fn logic(&mut self, ctx: &egui::Context, active: bool) {
         while let Ok(event) = self.worker.events.try_recv() {
+            if let Event::ReturnProgress(stage) = event {
+                self.returning.stage = stage;
+                continue;
+            }
             if let Event::MoveProgress(stage) = event {
                 self.transfer.stage = stage;
                 continue;
             }
+            let returning = std::mem::take(&mut self.returning.busy);
             let mutated = self.mutation;
             let transferring = std::mem::take(&mut self.transfer.busy);
             let creating = std::mem::take(&mut self.creating);
@@ -184,7 +207,27 @@ impl CloudView {
             self.loading_logs = false;
             self.mutation = false;
             match event {
-                Event::MoveProgress(_) => unreachable!(),
+                Event::ReturnProgress(_) | Event::MoveProgress(_) => unreachable!(),
+                Event::ReturnPrepared(plan) => {
+                    self.returning.plan = Some(*plan);
+                    self.returning.stage.clear();
+                }
+                Event::ReturnLoaded(record) => {
+                    self.transfer.open = false;
+                    self.returning = return_machine::View {
+                        open: true,
+                        record: Some(*record),
+                        ..Default::default()
+                    };
+                }
+                Event::ReturnFinished(record) => {
+                    self.local_changed = true;
+                    self.returning.record = Some(*record);
+                    self.returning.plan = None;
+                    self.returning.stage.clear();
+                    self.returning.stop_requested = false;
+                    self.refresh();
+                }
                 Event::MovePrepared(plan) => {
                     self.transfer.plan = Some(*plan);
                     self.transfer.stage.clear();
@@ -303,6 +346,9 @@ impl CloudView {
                     }
                 }
                 Event::Error(e) => {
+                    if returning {
+                        self.returning.error = Some(e.clone());
+                    }
                     if transferring {
                         self.transfer.error = Some(e.clone());
                     }
@@ -486,7 +532,7 @@ impl CloudView {
             design::notice(ui, warning);
         }
     }
-    pub fn details(&mut self, ui: &mut egui::Ui) {
+    pub fn details(&mut self, ui: &mut egui::Ui, runtime: &smol_studio::runtime::Runtime) {
         let ctx = ui.ctx().clone();
         let Some(identity) = self.snapshot.identity.clone() else {
             return;
@@ -565,6 +611,26 @@ impl CloudView {
                         .clicked()
                 {
                     self.machine(machine.id.clone(), MachineAction::Resume);
+                }
+                if matches!(machine.state.as_str(), "started" | "paused")
+                    && ui
+                        .add_enabled(
+                            identity.allows("machine:create") && identity.allows("machine:read"),
+                            egui::Button::new("Move to this computer…"),
+                        )
+                        .clicked()
+                {
+                    self.returning = return_machine::View {
+                        open: true,
+                        stage: "Checking machine and this computer…".into(),
+                        ..Default::default()
+                    };
+                    self.transfer.open = false;
+                    self.send(Action::PrepareReturn {
+                        runtime: runtime.clone(),
+                        id: machine.id.clone(),
+                        tenant: self.tenant.clone(),
+                    });
                 }
                 ui.menu_button("More", |ui| {
                     if ui.button("Copy machine ID").clicked() {
@@ -845,6 +911,7 @@ impl CloudView {
     }
     pub fn dialogs(&mut self, ctx: &egui::Context) {
         self.transfer_dialog(ctx);
+        self.return_dialog(ctx);
         self.account_dialog(ctx);
         self.create_dialog(ctx);
         if let Some((id, name)) = self.delete.clone() {

@@ -1,7 +1,7 @@
 //! Local-to-cloud transfer identity and durable, credential-free progress.
 mod history;
 pub(crate) use history::history_in;
-pub use history::{History, HistoryEntry};
+pub use history::{History, HistoryEntry, TransferRecord};
 
 use crate::{
     model::Operation,
@@ -325,7 +325,7 @@ impl Journal {
         Ok((journal, record))
     }
 }
-fn atomic_json(directory: &Path, name: &str, value: &impl Serialize) -> Result<()> {
+pub(crate) fn atomic_json(directory: &Path, name: &str, value: &impl Serialize) -> Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|e| e.to_string())?;
     file.write_all(&serde_json::to_vec(value).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
@@ -350,7 +350,7 @@ fn latest_in(root: &Path) -> Result<Option<Record>> {
         serde_json::from_slice(&read_small(&path)?).map_err(|e| e.to_string())?;
     Journal::load(root.to_owned(), &directory).map(|(_, record)| Some(record))
 }
-fn read_small(path: &Path) -> Result<Vec<u8>> {
+pub(crate) fn read_small(path: &Path) -> Result<Vec<u8>> {
     use std::io::Read;
     let mut bytes = Vec::new();
     fs::File::open(path)

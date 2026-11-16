@@ -1231,7 +1231,7 @@ impl eframe::App for Studio {
                     )
                     .show(ui, |ui| {
                         if self.selected_cloud && self.cloud.selected().is_some() {
-                            self.cloud.details(ui);
+                            self.cloud.details(ui, &self.runtime);
                         } else if self.selected.is_some() && !self.selected_cloud {
                             self.details(ui, frame);
                         } else if !self.machines.is_empty() || !self.cloud.inventory().is_empty() {
