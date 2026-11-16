@@ -37,13 +37,13 @@ impl Observer {
             let mut previous = (Vec::new(), None);
             while !worker_stop.load(Ordering::Acquire) {
                 let (wait, error) = match observations.step(&worker_shared, &path, &worker_stop) {
-                    Ok(wait) => (wait, None),
+                    Ok(wait) => (Some(wait), None),
                     Err(error) => {
                         worker_shared.suspend_local_routes();
                         for (_, status) in &mut observations.rows {
                             status.error = Some(error.clone());
                         }
-                        (PERIOD, Some(error))
+                        (None, Some(error))
                     }
                 };
                 let update = (
@@ -64,8 +64,21 @@ impl Observer {
                 if worker_stop.load(Ordering::Acquire) {
                     break;
                 }
-                // No UI repaint or CLI process is needed when no saved local apps exist.
-                let _ = worker_shared.changed.wait_timeout(state, wait);
+                // A registration or transfer may have happened after the
+                // observation released the mutex. Never lose that notification.
+                if wait.as_ref().is_some_and(|wait| wait.epoch != state.epoch) {
+                    continue;
+                }
+                match wait.map_or(Some(PERIOD), |wait| wait.timeout) {
+                    Some(timeout) => {
+                        let _ = worker_shared.changed.wait_timeout(state, timeout);
+                    }
+                    None => {
+                        // No saved local apps: sleep until registration,
+                        // a runtime/ownership change, or shutdown wakes us.
+                        drop(worker_shared.changed.wait(state));
+                    }
+                }
             }
             worker_shared.close_local();
         });
@@ -137,6 +150,11 @@ struct Observations {
     cursor: usize,
     rows: Vec<(Resource, Status)>,
 }
+struct Wait {
+    epoch: u64,
+    timeout: Option<Duration>,
+}
+
 struct Observation {
     runtime: Runtime,
     resource: Resource,
@@ -145,15 +163,14 @@ struct Observation {
     held: bool,
 }
 impl Observations {
-    fn step(
-        &mut self,
-        shared: &Shared,
-        path: &std::path::Path,
-        stop: &AtomicBool,
-    ) -> Result<Duration> {
+    fn step(&mut self, shared: &Shared, path: &std::path::Path, stop: &AtomicBool) -> Result<Wait> {
         let mut state = shared.load(path.to_path_buf())?;
+        let epoch = state.0.epoch;
         let Some(runtime) = state.0.runtime.clone() else {
-            return Ok(PERIOD);
+            return Ok(Wait {
+                epoch,
+                timeout: None,
+            });
         };
         let Resource::Local {
             state_dir: scope, ..
@@ -161,6 +178,10 @@ impl Observations {
         else {
             unreachable!()
         };
+        let has_saved_local_apps = state
+            .saved_apps()
+            .iter()
+            .any(|app| matches!(app.resource, Resource::Local { .. }));
         let saved: Vec<_> = state.saved_apps().into_iter().filter(|app| {
             matches!(&app.resource, Resource::Local {state_dir, ..} if state_dir == &scope)
         }).collect();
@@ -178,7 +199,13 @@ impl Observations {
             }
         }
         if resources.is_empty() {
-            return Ok(PERIOD);
+            return Ok(Wait {
+                epoch,
+                // A custom path (or one of its ancestors) can be redirected
+                // to another saved scope without an in-app settings change.
+                // Keep reconciliation while any local bookmark may reappear.
+                timeout: has_saved_local_apps.then_some(PERIOD),
+            });
         }
         self.cursor %= resources.len();
         let resource = resources[self.cursor].clone();
@@ -214,7 +241,10 @@ impl Observations {
         self.apply(shared, path, observation, checked, stop)?;
         // One read verifies every saved port on a machine; rotate machines so
         // a slow or unavailable CLI cannot monopolize the observer indefinitely.
-        Ok((PERIOD / resources.len() as u32).max(Duration::from_millis(100)))
+        Ok(Wait {
+            epoch,
+            timeout: Some((PERIOD / resources.len() as u32).max(Duration::from_millis(100))),
+        })
     }
 
     fn apply(
