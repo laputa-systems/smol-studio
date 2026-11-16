@@ -3961,7 +3961,7 @@ dependencies = [
 [[package]]
 name = "smol-cloud"
 version = "1.35.0"
-source = "git+https://github.com/smol-machines/smol.git?rev=795457b565c6b835edb818a19799218435c85bd5#795457b565c6b835edb818a19799218435c85bd5"
+source = "git+https://github.com/smol-machines/smol.git?rev=16e9f6e9df9c7658124110e905091083b629e8c4#16e9f6e9df9c7658124110e905091083b629e8c4"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
