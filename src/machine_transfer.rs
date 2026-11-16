@@ -1,0 +1,317 @@
+//! Local-to-cloud transfer identity and durable, credential-free progress.
+use crate::{
+    model::Operation,
+    runtime::{Runtime, capture},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+    time::Duration,
+};
+type Result<T> = std::result::Result<T, String>;
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+pub struct Source {
+    pub name: String,
+    pub created_at: u64,
+    pub pid: Option<u32>,
+    pub state: String,
+    pub cpus: u16,
+    pub memory_mib: u64,
+    pub branchable: bool,
+    pub mounts: usize,
+    pub image: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Plan {
+    pub runtime: Runtime,
+    pub source: Source,
+    pub account: String,
+    pub account_label: String,
+    pub endpoint: String,
+    pub cloud_name: String,
+    pub outbound: bool,
+}
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Record {
+    pub plan: Plan,
+    pub stage: String,
+    pub checkpoint_file: Option<PathBuf>,
+    pub checkpoint_id: Option<String>,
+    pub machine_id: Option<String>,
+    pub complete: bool,
+    pub error: Option<String>,
+}
+impl Record {
+    pub fn new(plan: Plan) -> Self {
+        Self {
+            plan,
+            stage: "Preparing".into(),
+            checkpoint_file: None,
+            checkpoint_id: None,
+            machine_id: None,
+            complete: false,
+            error: None,
+        }
+    }
+}
+
+pub fn source(runtime: &Runtime, name: &str) -> Result<Source> {
+    let bytes = capture(
+        &mut runtime.command(&Operation::ReadSettings(name.into()))?,
+        Duration::from_secs(20),
+        4 * 1024 * 1024,
+        &AtomicBool::new(false),
+    )?;
+    parse_source(&bytes, name)
+}
+fn parse_source(bytes: &[u8], name: &str) -> Result<Source> {
+    let value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| "Cannot read the local machine profile.")?;
+    if value["labels"]["exo.sandbox.key"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty())
+    {
+        return Err("This sandbox is managed by Exo. Its credentials and host workspace need an Exo-aware transfer.".into());
+    }
+    let source: Source = serde_json::from_value(value)
+        .map_err(|_| "Update the Smol CLI to read this machine's transfer profile.")?;
+    if source.name != name {
+        return Err("The CLI returned a different machine.".into());
+    }
+    if source.state != "running" {
+        return Err("Start the local machine before moving it.".into());
+    }
+    if !source.branchable {
+        return Err(
+            "This machine must be started with checkpoint support before it can move to the cloud."
+                .into(),
+        );
+    }
+    if source.mounts != 0 {
+        return Err("This machine uses host folders. Copy required files onto its own disk and remove the host mounts before moving it.".into());
+    }
+    Ok(source)
+}
+pub fn check_cli(runtime: &Runtime, name: &str) -> Result<()> {
+    let bytes = capture(
+        runtime
+            .command(&Operation::Pause(name.into()))?
+            .arg("--help"),
+        Duration::from_secs(15),
+        64 * 1024,
+        &AtomicBool::new(false),
+    )?;
+    if !String::from_utf8_lossy(&bytes).contains("--json") {
+        return Err("Update the Smol CLI: this version cannot return the saved execution needed for a Studio transfer.".into());
+    }
+    Ok(())
+}
+pub fn pause(plan: &Plan) -> Result<PathBuf> {
+    if source(&plan.runtime, &plan.source.name)? != plan.source {
+        return Err("The source machine changed after review. Review the move again.".into());
+    }
+    let bytes = capture(
+        plan.runtime
+            .command(&Operation::Pause(plan.source.name.clone()))?
+            .arg("--json"),
+        Duration::from_secs(1800),
+        64 * 1024,
+        &AtomicBool::new(false),
+    )?;
+    #[derive(Deserialize)]
+    struct Paused {
+        name: String,
+        created_at: u64,
+        state: String,
+        checkpoint: PathBuf,
+    }
+    let saved: Paused = serde_json::from_slice(&bytes)
+        .map_err(|_| "Cannot read the pause result. Check the local machine before retrying.")?;
+    if saved.name != plan.source.name
+        || saved.created_at != plan.source.created_at
+        || saved.state != "paused"
+        || !saved.checkpoint.is_absolute()
+        || !saved.checkpoint.is_file()
+    {
+        return Err("The pause result does not identify the reviewed machine and its checkpoint. Inspect the local machine before continuing.".into());
+    }
+    Ok(saved.checkpoint)
+}
+pub fn ensure_paused(plan: &Plan, checkpoint: &Path) -> Result<()> {
+    let bytes = capture(
+        &mut plan
+            .runtime
+            .command(&Operation::ReadSettings(plan.source.name.clone()))?,
+        Duration::from_secs(20),
+        4 * 1024 * 1024,
+        &AtomicBool::new(false),
+    )?;
+    let v: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| "Cannot verify local pause state.")?;
+    if v["name"].as_str() != Some(&plan.source.name)
+        || v["created_at"].as_u64() != Some(plan.source.created_at)
+        || v["state"].as_str() != Some("paused")
+        || v["paused_checkpoint"].as_str().map(Path::new) != Some(checkpoint)
+    {
+        return Err("The local machine changed or resumed during upload. The cloud copy was left stopped; inspect both before continuing.".into());
+    }
+    Ok(())
+}
+pub fn validate_name(name: &str) -> Result<()> {
+    let bytes = name.as_bytes();
+    if bytes.is_empty()
+        || bytes.len() > 63
+        || !bytes[0].is_ascii_alphanumeric()
+        || !bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'-')
+        || name.ends_with('-')
+        || name.contains("--")
+    {
+        return Err("Use 1–63 letters, numbers or single dashes for the cloud name.".into());
+    }
+    Ok(())
+}
+pub fn registry_image(image: Option<&str>) -> Option<&str> {
+    image.filter(|s| {
+        !s.starts_with(['/', '.'])
+            && *s != "-"
+            && ![".tar", ".tar.gz", ".tgz"]
+                .iter()
+                .any(|ext| s.ends_with(ext))
+    })
+}
+
+pub struct Journal {
+    directory: PathBuf,
+    root: PathBuf,
+}
+impl Journal {
+    pub fn create(record: &Record) -> Result<Self> {
+        Self::create_in(crate::preferences::directory()?.join("transfers"), record)
+    }
+    pub(crate) fn create_in(root: PathBuf, record: &Record) -> Result<Self> {
+        fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let directory = tempfile::Builder::new()
+            .prefix("move-")
+            .tempdir_in(&root)
+            .map_err(|e| e.to_string())?
+            .keep();
+        let journal = Self { directory, root };
+        journal.save(record)?;
+        atomic_json(
+            &journal.root,
+            "latest.json",
+            &journal.directory.file_name().unwrap().to_string_lossy(),
+        )?;
+        Ok(journal)
+    }
+    pub fn save(&self, record: &Record) -> Result<()> {
+        atomic_json(&self.directory, "record.json", record)
+    }
+}
+fn atomic_json(directory: &Path, name: &str, value: &impl Serialize) -> Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|e| e.to_string())?;
+    file.write_all(&serde_json::to_vec(value).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+    file.as_file().sync_all().map_err(|e| e.to_string())?;
+    file.persist(directory.join(name))
+        .map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    fs::File::open(directory)
+        .and_then(|d| d.sync_all())
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+pub fn latest() -> Result<Option<Record>> {
+    latest_in(&crate::preferences::directory()?.join("transfers"))
+}
+fn latest_in(root: &Path) -> Result<Option<Record>> {
+    let path = root.join("latest.json");
+    if !path.exists() {
+        return Ok(None);
+    }
+    let directory: String =
+        serde_json::from_slice(&read_small(&path)?).map_err(|e| e.to_string())?;
+    if !directory.starts_with("move-")
+        || !directory
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err("Invalid saved transfer location.".into());
+    }
+    serde_json::from_slice(&read_small(&root.join(directory).join("record.json"))?)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+fn read_small(path: &Path) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .map_err(|e| e.to_string())?
+        .take(64 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > 64 * 1024 {
+        return Err("Saved transfer exceeds the size limit.".into());
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn fixture() -> serde_json::Value {
+        serde_json::json!({"name":"dev","created_at":12,"pid":42,"state":"running","cpus":2,"memory_mib":512,"branchable":true,"mounts":0,"image":null})
+    }
+    #[test]
+    fn source_review_refuses_owner_mounts_and_changed_identity() {
+        let mut v = fixture();
+        assert!(parse_source(&serde_json::to_vec(&v).unwrap(), "other").is_err());
+        v["labels"] = serde_json::json!({"exo.sandbox.key":"secret-test"});
+        assert!(
+            parse_source(&serde_json::to_vec(&v).unwrap(), "dev")
+                .unwrap_err()
+                .contains("Exo")
+        );
+        v.as_object_mut().unwrap().remove("labels");
+        v["mounts"] = 1.into();
+        assert!(
+            parse_source(&serde_json::to_vec(&v).unwrap(), "dev")
+                .unwrap_err()
+                .contains("host folders")
+        );
+    }
+    #[test]
+    fn journal_survives_restart_without_losing_resource_ownership() {
+        let temp = tempfile::tempdir().unwrap();
+        let plan = Plan {
+            runtime: Runtime {
+                executable: "/bin/smol".into(),
+                state_dir: None,
+            },
+            source: parse_source(&serde_json::to_vec(&fixture()).unwrap(), "dev").unwrap(),
+            account: "tenant-a".into(),
+            account_label: "Team".into(),
+            endpoint: "https://api.smolmachines.com".into(),
+            cloud_name: "dev".into(),
+            outbound: false,
+        };
+        let mut record = Record::new(plan);
+        let journal = Journal::create_in(temp.path().to_owned(), &record).unwrap();
+        record.checkpoint_id = Some("ckpt-owned".into());
+        record.stage = "Restoring in cloud".into();
+        journal.save(&record).unwrap();
+        drop(journal);
+        let loaded = latest_in(temp.path()).unwrap().unwrap();
+        assert_eq!(loaded.checkpoint_id.as_deref(), Some("ckpt-owned"));
+        assert_eq!(loaded.plan.account, "tenant-a");
+        assert!(!loaded.complete);
+        fs::write(temp.path().join("latest.json"), b"\"../outside\"").unwrap();
+        assert!(latest_in(temp.path()).is_err());
+    }
+}

@@ -19,7 +19,7 @@ const ERROR_LIMIT: u64 = 64 * 1024;
 
 mod file_download;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Runtime {
     pub executable: PathBuf,
     pub state_dir: Option<PathBuf>,

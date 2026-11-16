@@ -490,6 +490,20 @@ impl Studio {
             if m.can_stop() && ui.add_enabled(enabled, egui::Button::new("Stop")).clicked() {
                 self.submit(Operation::Stop(m.name.clone()));
             }
+            if m.state == "running"
+                && ui
+                    .add_enabled(
+                        enabled && self.cloud.can_create(),
+                        egui::Button::new("Move to cloud…"),
+                    )
+                    .on_disabled_hover_text(
+                        "Connect an account with permission to create cloud machines.",
+                    )
+                    .clicked()
+            {
+                self.cloud
+                    .prepare_move(self.runtime.clone(), m.name.clone());
+            }
             ui.add_enabled_ui(enabled, |ui| {
                 ui.menu_button("More", |ui| {
                     if m.state == "running" && ui.button("Pause to disk").clicked() {

@@ -1,6 +1,7 @@
 mod account;
 mod console;
 mod create;
+mod transfer;
 
 use crate::design;
 use eframe::egui::{self, Color32, RichText};
@@ -20,6 +21,7 @@ enum Tab {
 }
 
 pub struct CloudView {
+    transfer: transfer::View,
     worker: CloudWorker,
     snapshot: Snapshot,
     tenant: Option<String>,
@@ -48,6 +50,7 @@ impl CloudView {
     pub fn new(ctx: &egui::Context) -> Self {
         let ctx = ctx.clone();
         Self {
+            transfer: transfer::View::restore(),
             worker: CloudWorker::new(move || ctx.request_repaint()),
             snapshot: Snapshot::default(),
             tenant: None,
@@ -89,7 +92,7 @@ impl CloudView {
         }
     }
     pub fn modal_open(&self) -> bool {
-        self.create.is_some() || self.delete.is_some() || self.account_open
+        self.transfer.open || self.create.is_some() || self.delete.is_some() || self.account_open
     }
     pub fn mutating(&self) -> bool {
         self.mutation
@@ -106,6 +109,7 @@ impl CloudView {
             }
         );
         let mutation = action.mutates();
+        let transferring = matches!(action, Action::PrepareMove { .. } | Action::Move(_));
         let creating = matches!(action, Action::Create { .. });
         let loading_logs = matches!(
             action,
@@ -120,6 +124,7 @@ impl CloudView {
                     self.console.begin();
                 }
                 self.pending = true;
+                self.transfer.busy = transferring;
                 self.creating = creating;
                 self.loading_logs = loading_logs;
                 if loading_logs {
@@ -128,7 +133,12 @@ impl CloudView {
                 self.mutation = mutation;
                 self.error = None;
             }
-            Err(e) => self.error = Some(e),
+            Err(e) => {
+                if transferring {
+                    self.transfer.error = Some(e.clone());
+                }
+                self.error = Some(e);
+            }
         }
     }
     pub fn refresh(&mut self) {
@@ -145,12 +155,40 @@ impl CloudView {
     }
     pub fn logic(&mut self, ctx: &egui::Context, active: bool) {
         while let Ok(event) = self.worker.events.try_recv() {
+            if let Event::MoveProgress(stage) = event {
+                self.transfer.stage = stage;
+                continue;
+            }
             let mutated = self.mutation;
+            let transferring = std::mem::take(&mut self.transfer.busy);
             let creating = std::mem::take(&mut self.creating);
             self.pending = false;
             self.loading_logs = false;
             self.mutation = false;
             match event {
+                Event::MoveProgress(_) => unreachable!(),
+                Event::MovePrepared(plan) => {
+                    self.transfer.plan = Some(*plan);
+                    self.transfer.stage.clear();
+                }
+                Event::MoveFinished(record) => {
+                    if record.complete
+                        && self
+                            .snapshot
+                            .identity
+                            .as_ref()
+                            .and_then(|i| i.tenant_id.as_deref())
+                            == Some(&record.plan.account)
+                    {
+                        self.selected = record.machine_id.clone();
+                        self.focus_selected = true;
+                        self.valid = false;
+                    }
+                    self.transfer.plan = None;
+                    self.transfer.record = Some(*record);
+                    self.transfer.stage.clear();
+                    self.refresh();
+                }
                 Event::SignedOut => {
                     self.account_open = false;
                     self.snapshot = Snapshot::default();
@@ -226,6 +264,9 @@ impl CloudView {
                     }
                 }
                 Event::Error(e) => {
+                    if transferring {
+                        self.transfer.error = Some(e.clone());
+                    }
                     if creating {
                         self.create_error = Some(e.clone());
                     }
@@ -245,6 +286,7 @@ impl CloudView {
             && self.create.is_none()
             && self.delete.is_none()
             && !self.account_open
+            && !self.transfer.open
             && self.last.elapsed() >= Duration::from_secs(30)
         {
             self.refresh();
@@ -763,6 +805,7 @@ impl CloudView {
         self.tab = Tab::Overview;
     }
     pub fn dialogs(&mut self, ctx: &egui::Context) {
+        self.transfer_dialog(ctx);
         self.account_dialog(ctx);
         self.create_dialog(ctx);
         if let Some((id, name)) = self.delete.clone() {

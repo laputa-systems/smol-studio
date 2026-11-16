@@ -1,0 +1,177 @@
+use super::*;
+use crate::machine_transfer::{self as transfer, Journal, Plan, Record};
+
+impl Backend {
+    fn transfer_client(&mut self, plan: &Plan) -> Result<smol_cloud::blocking::Client> {
+        if self.endpoint != plan.endpoint {
+            return Err("The cloud endpoint changed. Review the move again.".into());
+        }
+        let credentials = match &self.cli {
+            Some(cli) => cli.clone(),
+            None => Credentials::new(self.endpoint.clone(), self.token(false)?),
+        };
+        smol_cloud::blocking::Client::new(credentials)
+            .and_then(|c| c.with_tenant(&plan.account))
+            .map_err(cloud_error)
+    }
+    pub(super) fn prepare_move(
+        &mut self,
+        runtime: crate::runtime::Runtime,
+        name: String,
+        tenant: Option<String>,
+    ) -> Result<Event> {
+        let identity: Identity =
+            decode(&self.request(Method::GET, "/v1/me", tenant.as_deref(), None)?)?;
+        if tenant.is_some() && tenant != identity.tenant_id {
+            return Err("Cloud returned a different destination account.".into());
+        }
+        if !identity.allows("machine:create") || !identity.allows("machine:read") {
+            return Err("This account does not allow machine transfers.".into());
+        }
+        let account = identity
+            .tenant_id
+            .clone()
+            .ok_or("This sign-in has no destination account.")?;
+        transfer::check_cli(&runtime, &name)?;
+        let source = transfer::source(&runtime, &name)?;
+        Ok(Event::MovePrepared(Box::new(Plan {
+            runtime,
+            source,
+            account,
+            account_label: identity.label().into(),
+            endpoint: self.endpoint.clone(),
+            cloud_name: name,
+            outbound: false,
+        })))
+    }
+    pub(super) fn move_machine(
+        &mut self,
+        plan: Plan,
+        report: &mut dyn FnMut(String),
+    ) -> Result<Event> {
+        transfer::validate_name(&plan.cloud_name)?;
+        let identity: Identity =
+            decode(&self.request(Method::GET, "/v1/me", Some(&plan.account), None)?)?;
+        if identity.tenant_id.as_deref() != Some(&plan.account)
+            || !identity.allows("machine:create")
+            || !identity.allows("machine:read")
+        {
+            return Err("Destination account access changed. Review the move again.".into());
+        }
+        if self
+            .transfer_client(&plan)?
+            .machines()
+            .map_err(cloud_error)?
+            .iter()
+            .any(|m| m.name.as_deref() == Some(&plan.cloud_name))
+        {
+            return Err(
+                "A machine with this cloud name already exists. Choose another name.".into(),
+            );
+        }
+        let mut record = Record::new(plan);
+        let journal = Journal::create_in(self.transfer_root.clone(), &record)?;
+        let result = self.move_stages(&mut record, &journal, report);
+        if let Err(error) = result {
+            record.error = Some(error);
+            if let Err(save) = journal.save(&record) {
+                record.error = Some(format!(
+                    "{}\nCould not save the final transfer result: {save}",
+                    record.error.as_deref().unwrap()
+                ));
+            }
+        }
+        Ok(Event::MoveFinished(Box::new(record)))
+    }
+    fn move_stages(
+        &mut self,
+        record: &mut Record,
+        journal: &Journal,
+        report: &mut dyn FnMut(String),
+    ) -> Result<()> {
+        fn stage(
+            record: &mut Record,
+            journal: &Journal,
+            report: &mut dyn FnMut(String),
+            name: &str,
+        ) -> Result<()> {
+            record.stage = name.into();
+            journal.save(record)?;
+            report(name.into());
+            Ok(())
+        }
+        stage(record, journal, report, "Pausing local execution")?;
+        let path = transfer::pause(&record.plan)?;
+        record.checkpoint_file = Some(path.clone());
+        journal.save(record)?;
+        stage(record, journal, report, "Allocating cloud checkpoint")?;
+        let upload = self
+            .transfer_client(&record.plan)?
+            .begin_checkpoint_upload(
+                &path,
+                transfer::registry_image(record.plan.source.image.as_deref()),
+            )
+            .map_err(cloud_error)?;
+        record.checkpoint_id = Some(upload.checkpoint.id.clone());
+        // Never send file data until the allocation ID has reached disk.
+        stage(record, journal, report, "Uploading saved execution")?;
+        self.transfer_client(&record.plan)?
+            .send_checkpoint_upload(&path, &upload, &mut |_, _| {})
+            .map_err(cloud_error)?;
+        stage(record, journal, report, "Validating cloud checkpoint")?;
+        self.transfer_client(&record.plan)?
+            .complete_checkpoint_upload(&upload.checkpoint.id)
+            .map_err(cloud_error)?;
+        stage(record, journal, report, "Restoring in cloud")?;
+        let network = smol_cloud::types::Network {
+            mode: Some(
+                if record.plan.outbound {
+                    "open"
+                } else {
+                    "blocked"
+                }
+                .into(),
+            ),
+            hosts: Vec::new(),
+            cidrs: Vec::new(),
+        };
+        let machine = self
+            .transfer_client(&record.plan)?
+            .restore_checkpoint_with_network(
+                &upload.checkpoint.id,
+                &record.plan.cloud_name,
+                &network,
+            )
+            .map_err(cloud_error)?;
+        record.machine_id = Some(machine.id.clone());
+        stage(record, journal, report, "Starting cloud machine")?;
+        transfer::ensure_paused(&record.plan, &path)?;
+        self.transfer_client(&record.plan)?
+            .start_ready(&machine.id)
+            .map_err(cloud_error)?;
+        self.transfer_client(&record.plan)?
+            .wait_until_ready(
+                &machine.id,
+                Duration::from_secs(600),
+                Duration::from_millis(500),
+            )
+            .map_err(cloud_error)?;
+        record.complete = true;
+        stage(record, journal, report, "Running in cloud")?;
+        Ok(())
+    }
+}
+fn cloud_error(error: smol_cloud::Error) -> String {
+    // Object-store errors can contain presigned URLs; do not persist them or
+    // expose them through the desktop event stream.
+    match error.status() {
+        Some(status) => format!("{} ({})", status_error(status), error.kind().code()),
+        None => format!(
+            "Cloud transfer failed ({}). Check the destination account and connection before continuing.",
+            error.kind().code()
+        ),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests;

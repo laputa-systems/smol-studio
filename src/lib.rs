@@ -37,3 +37,5 @@ pub mod image_archive;
 pub mod container_run;
 
 pub mod container_usage;
+
+pub mod machine_transfer;

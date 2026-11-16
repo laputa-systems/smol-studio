@@ -1,0 +1,387 @@
+use super::*;
+use crate::cloud::tests::{backend, server};
+use crate::runtime::Runtime;
+use std::{fs, os::unix::fs::PermissionsExt, path::Path};
+
+fn fixture(root: &Path, endpoint: &str) -> Plan {
+    let checkpoint = root.join("saved.checkpoint");
+    fs::write(&checkpoint, b"data").unwrap();
+    let mut status = json!({"name":"dev","created_at":42,"pid":17,"state":"running","cpus":1,"memory_mib":512,"branchable":true,"mounts":0,"image":null});
+    fs::write(root.join("status.json"), status.to_string()).unwrap();
+    status["state"] = "paused".into();
+    status["pid"] = Value::Null;
+    status["paused_checkpoint"] = json!(checkpoint);
+    fs::write(root.join("paused.json"), status.to_string()).unwrap();
+    fs::write(
+        root.join("pause-result.json"),
+        json!({"name":"dev","created_at":42,"state":"paused","checkpoint":checkpoint}).to_string(),
+    )
+    .unwrap();
+    let executable = root.join("smol");
+    fs::write(
+        &executable,
+        r#"#!/bin/sh
+base=$(dirname "$0")
+case "$*" in *--help*) echo --json; exit 0;; esac
+printf '%s\n' "$2" >> "$base/commands"
+case "$2" in
+status) cat "$base/status.json";;
+pause) cp "$base/paused.json" "$base/status.json"; cat "$base/pause-result.json";;
+*) exit 9;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let runtime = Runtime {
+        executable,
+        state_dir: None,
+    };
+    // A parallel test can fork while fs::write still holds this executable
+    // open; its child briefly inherits the writer until exec closes it.
+    // Retry only that launch error during fixture setup, never a mutation.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let source = loop {
+        match transfer::source(&runtime, "dev") {
+            Ok(source) => break source,
+            Err(error) if error.contains("Text file busy") && Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("{error}"),
+        }
+    };
+    Plan {
+        runtime,
+        source,
+        account: "t-team".into(),
+        account_label: "Team".into(),
+        endpoint: endpoint.into(),
+        cloud_name: "cloud-dev".into(),
+        outbound: false,
+    }
+}
+fn identity(tenant: &str) -> String {
+    json!({"subject":"test","tenantId":tenant,"tenantName":"Team","tenantStatus":"active","scopes":["machine:read","machine:create"]}).to_string()
+}
+fn checkpoint() -> Value {
+    json!({"id":"ckpt-owned","machineId":"","status":"available","sizeBytes":4,"arch":"amd64","createdAt":"now"})
+}
+fn upload(url: &str) -> String {
+    json!({"checkpoint":checkpoint(),"partSizeBytes":4,"uploadUrls":[format!("{url}/part?signature=must-not-persist")],"expiresAt":"later"}).to_string()
+}
+fn requests_scoped(rows: &[String]) {
+    for r in rows {
+        let headers = r.split("\r\n\r\n").next().unwrap().to_lowercase();
+        assert!(headers.contains("smol-tenant: t-team"));
+        assert!(headers.contains("authorization: bearer test-access"));
+    }
+}
+fn finished(event: Event) -> Record {
+    match event {
+        Event::MoveFinished(r) => *r,
+        _ => panic!("transfer result missing"),
+    }
+}
+fn journal(root: &Path) -> Record {
+    let latest: String =
+        serde_json::from_slice(&fs::read(root.join("latest.json")).unwrap()).unwrap();
+    let bytes = fs::read(root.join(latest).join("record.json")).unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(!text.contains("test-access"));
+    assert!(!text.contains("signature="));
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[test]
+fn reviewed_move_scopes_requests_and_records_ids_before_upload_and_start() {
+    let root = tempfile::tempdir().unwrap();
+    let (objects, object_requests, object_join) = server(vec![(200, String::new())]);
+    let (url, requests, join) = server(vec![
+        (200, identity("t-team")),
+        (200, "[]".into()),
+        (201, upload(&objects)),
+        (200, checkpoint().to_string()),
+        (
+            201,
+            json!({"id":"mach-owned","state":"stopped"}).to_string(),
+        ),
+        (204, String::new()),
+        (
+            200,
+            json!({"id":"mach-owned","state":"started","ready":true}).to_string(),
+        ),
+    ]);
+    let plan = fixture(root.path(), &url);
+    let mut backend = backend(&url);
+    backend.transfer_root = root.path().join("journal");
+    let saved = backend.transfer_root.clone();
+    let record = finished(
+        backend
+            .move_machine(plan, &mut |stage| {
+                let r = journal(&saved);
+                if stage == "Uploading saved execution" {
+                    assert_eq!(r.checkpoint_id.as_deref(), Some("ckpt-owned"));
+                }
+                if stage == "Starting cloud machine" {
+                    assert_eq!(r.machine_id.as_deref(), Some("mach-owned"));
+                }
+            })
+            .unwrap(),
+    );
+    assert!(record.complete);
+    assert!(record.error.is_none());
+    assert!(journal(&saved).complete);
+    assert!(
+        fs::read_to_string(root.path().join("status.json"))
+            .unwrap()
+            .contains("paused")
+    );
+    join.join().unwrap();
+    object_join.join().unwrap();
+    let rows: Vec<_> = requests.try_iter().collect();
+    assert_eq!(rows.len(), 7);
+    requests_scoped(&rows);
+    assert!(rows[4].contains("\"mode\":\"blocked\""));
+    let r = object_requests.recv().unwrap().to_lowercase();
+    assert!(!r.contains("authorization:"));
+    assert!(!r.contains("smol-tenant:"));
+    assert!(
+        !fs::read_to_string(root.path().join("commands"))
+            .unwrap()
+            .contains("resume")
+    );
+}
+
+#[test]
+fn account_change_refuses_before_pausing_or_allocating() {
+    let root = tempfile::tempdir().unwrap();
+    let (url, requests, join) = server(vec![(200, identity("other"))]);
+    let plan = fixture(root.path(), &url);
+    let mut backend = backend(&url);
+    backend.transfer_root = root.path().join("journal");
+    assert!(backend.move_machine(plan, &mut |_| {}).is_err());
+    assert!(!backend.transfer_root.exists());
+    assert!(
+        !fs::read_to_string(root.path().join("commands"))
+            .unwrap()
+            .contains("pause")
+    );
+    join.join().unwrap();
+    requests_scoped(&requests.try_iter().collect::<Vec<_>>());
+}
+
+#[test]
+fn another_pause_generation_leaves_cloud_copy_stopped() {
+    let root = tempfile::tempdir().unwrap();
+    let (objects, _, object_join) = server(vec![(200, String::new())]);
+    let (url, requests, join) = server(vec![
+        (200, identity("t-team")),
+        (200, "[]".into()),
+        (201, upload(&objects)),
+        (200, checkpoint().to_string()),
+        (
+            201,
+            json!({"id":"mach-owned","state":"stopped"}).to_string(),
+        ),
+    ]);
+    let plan = fixture(root.path(), &url);
+    let mut backend = backend(&url);
+    backend.transfer_root = root.path().join("journal");
+    let record = finished(
+        backend
+            .move_machine(plan, &mut |stage| {
+                if stage == "Starting cloud machine" {
+                    let path = root.path().join("status.json");
+                    let mut status: Value =
+                        serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                    status["paused_checkpoint"] =
+                        json!(root.path().join("a-later-pause.checkpoint"));
+                    fs::write(path, status.to_string()).unwrap();
+                }
+            })
+            .unwrap(),
+    );
+    assert!(!record.complete);
+    assert!(
+        record
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("changed or resumed")
+    );
+    assert_eq!(
+        journal(&backend.transfer_root).machine_id.as_deref(),
+        Some("mach-owned")
+    );
+    join.join().unwrap();
+    object_join.join().unwrap();
+    assert_eq!(requests.try_iter().count(), 5);
+}
+
+#[test]
+fn upload_waits_for_durable_ownership_and_failure_keeps_known_id() {
+    let root = tempfile::tempdir().unwrap();
+    let (url, requests, join) = server(vec![
+        (200, identity("t-team")),
+        (200, "[]".into()),
+        (201, upload("http://127.0.0.1:9")),
+    ]);
+    let plan = fixture(root.path(), &url);
+    let mut backend = backend(&url);
+    backend.transfer_root = root.path().join("journal");
+    let saved = backend.transfer_root.clone();
+    let record = finished(
+        backend
+            .move_machine(plan, &mut |stage| {
+                if stage == "Allocating cloud checkpoint" {
+                    let latest: String =
+                        serde_json::from_slice(&fs::read(saved.join("latest.json")).unwrap())
+                            .unwrap();
+                    fs::remove_dir_all(saved.join(latest)).unwrap();
+                }
+            })
+            .unwrap(),
+    );
+    assert!(!record.complete);
+    assert!(record.error.is_some());
+    assert_eq!(record.checkpoint_id.as_deref(), Some("ckpt-owned"));
+    assert!(record.machine_id.is_none());
+    join.join().unwrap();
+    assert_eq!(requests.try_iter().count(), 3);
+}
+
+#[test]
+fn start_failure_preserves_both_resources_and_never_resumes_local_automatically() {
+    let root = tempfile::tempdir().unwrap();
+    let (objects, _, object_join) = server(vec![(200, String::new())]);
+    let (url, requests, join) = server(vec![
+        (200, identity("t-team")),
+        (200, "[]".into()),
+        (201, upload(&objects)),
+        (200, checkpoint().to_string()),
+        (
+            201,
+            json!({"id":"mach-owned","state":"stopped"}).to_string(),
+        ),
+        (403, "private signed URL diagnostic".into()),
+    ]);
+    let plan = fixture(root.path(), &url);
+    let mut backend = backend(&url);
+    backend.transfer_root = root.path().join("journal");
+    let record = finished(backend.move_machine(plan, &mut |_| {}).unwrap());
+    assert!(!record.complete);
+    assert!(record.error.is_some());
+    assert!(!record.error.unwrap().contains("private signed"));
+    let saved = journal(&backend.transfer_root);
+    assert_eq!(saved.machine_id.as_deref(), Some("mach-owned"));
+    assert_eq!(saved.checkpoint_id.as_deref(), Some("ckpt-owned"));
+    assert!(
+        !fs::read_to_string(root.path().join("commands"))
+            .unwrap()
+            .contains("resume")
+    );
+    join.join().unwrap();
+    object_join.join().unwrap();
+    let rows: Vec<_> = requests.try_iter().collect();
+    assert_eq!(rows.len(), 6);
+    requests_scoped(&rows);
+}
+
+#[test]
+#[ignore = "moves an explicitly owned local fixture to cloud; requires SMOL_STUDIO_LIVE_MUTATION=1 and SMOL_STUDIO_TRANSFER_FIXTURE"]
+fn live_owned_local_to_cloud_move() {
+    assert_eq!(
+        std::env::var("SMOL_STUDIO_LIVE_MUTATION").as_deref(),
+        Ok("1")
+    );
+    let fixture_path = std::path::PathBuf::from(
+        std::env::var_os("SMOL_STUDIO_TRANSFER_FIXTURE").expect("owned fixture record"),
+    );
+    let fixture: Value = serde_json::from_slice(&fs::read(&fixture_path).unwrap()).unwrap();
+    assert_eq!(fixture["phase"], "ready");
+    let name = fixture["name"].as_str().unwrap().to_owned();
+    assert!(name.starts_with("studio-handoff-"));
+    let runtime = Runtime {
+        executable: fixture["cli"].as_str().unwrap().into(),
+        state_dir: Some(fixture["root"].as_str().unwrap().into()),
+    };
+    let mut b = backend(DEFAULT_BASE_URL);
+    b.http = http_client().unwrap();
+    b.act(Action::UseCli).unwrap();
+    b.transfer_root = fixture_path.parent().unwrap().join("live-transfer-journal");
+    assert!(
+        !b.transfer_root.exists(),
+        "inspect the prior transfer before rerunning"
+    );
+    let Event::MovePrepared(plan) = b.prepare_move(runtime, name.clone(), None).unwrap() else {
+        panic!("expected reviewed move");
+    };
+    assert_eq!(Some(plan.source.created_at), fixture["created_at"].as_u64());
+    let original_pid = crate::runtime::capture(
+        &mut plan
+            .runtime
+            .command(&crate::model::Operation::Exec {
+                name,
+                command: "cat /workspace/transfer-pid".into(),
+            })
+            .unwrap(),
+        Duration::from_secs(30),
+        4096,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap();
+    let record = finished(
+        b.move_machine(*plan, &mut |stage| println!("{stage}"))
+            .unwrap(),
+    );
+    let client = b.transfer_client(&record.plan).unwrap();
+    let verified: Result<()> = (|| {
+        if let Some(error) = &record.error {
+            return Err(error.clone());
+        }
+        if !record.complete {
+            return Err("Move did not complete".into());
+        }
+        transfer::ensure_paused(&record.plan, record.checkpoint_file.as_deref().unwrap())?;
+        let machine = record
+            .machine_id
+            .as_deref()
+            .ok_or("missing cloud machine")?;
+        let output = client.exec(machine, &smol_cloud::types::Command {
+            command: vec!["sh".into(), "-c".into(),
+                "set -eux; test \"$(cat /workspace/transfer-marker)\" = studio-handoff-data; kill -0 \"$(cat /workspace/transfer-pid)\"; before=$(cat /workspace/transfer-counter); sleep 2; after=$(cat /workspace/transfer-counter); test \"$after\" -gt \"$before\"; cat /workspace/transfer-pid".into()],
+            timeout_seconds: Some(20),
+            ..Default::default()
+        }, Duration::from_secs(30)).map_err(cloud_error)?;
+        if output.exit_code != Some(0) || output.stdout_bytes() != original_pid {
+            return Err(format!(
+                "Cloud continuity check: exit={:?}, expected PID={:?}, actual PID={:?}, diagnostics={}",
+                output.exit_code,
+                String::from_utf8_lossy(&original_pid),
+                String::from_utf8_lossy(&output.stdout_bytes()),
+                String::from_utf8_lossy(&output.stderr_bytes())
+            ));
+        }
+        println!(
+            "Verified saved files, original process PID, advancing heartbeat, and paused local source."
+        );
+        Ok(())
+    })();
+    // Remove only IDs returned by this move; retain the journal for recovery if cleanup fails.
+    if let Some(id) = &record.machine_id {
+        client
+            .delete(id)
+            .map_err(cloud_error)
+            .expect("delete owned cloud machine");
+        assert_eq!(client.machine(id).unwrap_err().status(), Some(404));
+    }
+    if let Some(id) = &record.checkpoint_id {
+        client
+            .delete_checkpoint(id)
+            .map_err(cloud_error)
+            .expect("delete owned checkpoint");
+        assert_eq!(client.checkpoint(id).unwrap_err().status(), Some(404));
+    }
+    println!("Owned cloud machine and checkpoint removed; local source remains paused.");
+    verified.unwrap();
+}

@@ -1,4 +1,6 @@
 //! Account-scoped cloud access. Credentials never cross the worker/UI boundary.
+mod move_machine;
+
 use reqwest::{Method, blocking::Client};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -62,6 +64,12 @@ pub struct Snapshot {
 }
 #[derive(Clone)]
 pub enum Action {
+    PrepareMove {
+        runtime: crate::runtime::Runtime,
+        name: String,
+        tenant: Option<String>,
+    },
+    Move(Box<crate::machine_transfer::Plan>),
     Restore,
     UseCli,
     Login,
@@ -94,6 +102,7 @@ impl Action {
         matches!(
             self,
             Self::Create { .. }
+                | Self::Move(_)
                 | Self::Machine {
                     action: MachineAction::Start
                         | MachineAction::Stop
@@ -111,6 +120,9 @@ pub enum OutputKind {
 }
 
 pub enum Event {
+    MovePrepared(Box<crate::machine_transfer::Plan>),
+    MoveProgress(String),
+    MoveFinished(Box<crate::machine_transfer::Record>),
     SignedOut,
     Device {
         code: String,
@@ -351,6 +363,7 @@ struct Backend {
     cli: Option<Credentials>,
     login: Option<PendingLogin>,
     remember_preferences: bool,
+    transfer_root: std::path::PathBuf,
 }
 impl Backend {
     fn new(store: Box<dyn SessionStore>) -> Result<Self> {
@@ -363,6 +376,7 @@ impl Backend {
             cli: None,
             login: None,
             remember_preferences: true,
+            transfer_root: crate::preferences::directory()?.join("transfers"),
         })
     }
     fn token(&mut self, rejected: bool) -> Result<String> {
@@ -496,6 +510,12 @@ impl Backend {
     }
     fn act(&mut self, action: Action) -> Result<Event> {
         match action {
+            Action::PrepareMove {
+                runtime,
+                name,
+                tenant,
+            } => self.prepare_move(runtime, name, tenant),
+            Action::Move(_) => Err("Transfer must run on the cloud worker.".into()),
             Action::Restore => {
                 if crate::preferences::Preferences::load()?.use_cli_session {
                     return self.act(Action::UseCli);
@@ -727,6 +747,12 @@ impl CloudWorker {
                     .map(|p| p.next.saturating_duration_since(Instant::now()))
                     .unwrap_or(Duration::from_secs(86_400));
                 let result = match requests.recv_timeout(wait) {
+                    Ok(Action::Move(plan)) => backend
+                        .move_machine(*plan, &mut |stage| {
+                            let _ = responses.send(Event::MoveProgress(stage));
+                            wake();
+                        })
+                        .map(Some),
                     Ok(action) => backend.act(action).map(Some),
                     Err(mpsc::RecvTimeoutError::Timeout) => backend.poll_login(),
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -786,7 +812,7 @@ mod tests {
             Ok(())
         }
     }
-    fn server(
+    pub(super) fn server(
         replies: Vec<(u16, String)>,
     ) -> (String, mpsc::Receiver<String>, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -826,7 +852,7 @@ mod tests {
         });
         (endpoint, rx, join)
     }
-    fn backend(endpoint: &str) -> Backend {
+    pub(super) fn backend(endpoint: &str) -> Backend {
         let mut backend = Backend::new(Box::new(MemoryStore::default())).unwrap();
         backend.remember_preferences = false;
         backend.http = Client::builder()
