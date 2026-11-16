@@ -1,4 +1,5 @@
 pub mod app_access;
+pub mod app_routes;
 pub mod cloud;
 pub mod inventory;
 pub mod machine_settings;

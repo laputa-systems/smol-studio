@@ -1,4 +1,5 @@
 mod account;
+mod apps;
 mod console;
 mod create;
 mod return_machine;
@@ -22,6 +23,9 @@ enum Tab {
 }
 
 pub struct CloudView {
+    app_links: Vec<(smol_studio::app_routes::Request, String)>,
+    app_error: Option<(smol_studio::app_routes::Request, String)>,
+    opening_app: Option<smol_studio::app_routes::Request>,
     transfer: transfer::View,
     returning: return_machine::View,
     worker: CloudWorker,
@@ -53,6 +57,9 @@ impl CloudView {
     pub fn new(ctx: &egui::Context) -> Self {
         let ctx = ctx.clone();
         Self {
+            app_links: Vec::new(),
+            app_error: None,
+            opening_app: None,
             transfer: transfer::View::restore(),
             returning: return_machine::View::default(),
             worker: CloudWorker::new(move || ctx.request_repaint()),
@@ -104,7 +111,7 @@ impl CloudView {
             || self.account_open
     }
     pub fn mutating(&self) -> bool {
-        self.mutation
+        self.mutation || self.opening_app.is_some()
     }
     pub fn take_local_change(&mut self) -> bool {
         std::mem::take(&mut self.local_changed)
@@ -113,6 +120,10 @@ impl CloudView {
         if self.pending {
             return;
         }
+        let opening_app = match &action {
+            Action::OpenApp { request, .. } => Some(request.clone()),
+            _ => None,
+        };
         let command = matches!(
             action,
             Action::Machine {
@@ -149,6 +160,7 @@ impl CloudView {
         );
         match self.worker.submit(action) {
             Ok(()) => {
+                self.opening_app = opening_app;
                 if command {
                     self.console.begin();
                 }
@@ -200,6 +212,7 @@ impl CloudView {
                 continue;
             }
             let returning = std::mem::take(&mut self.returning.busy);
+            let opening_app = self.opening_app.take();
             let mutated = self.mutation;
             let transferring = std::mem::take(&mut self.transfer.busy);
             let creating = std::mem::take(&mut self.creating);
@@ -207,6 +220,19 @@ impl CloudView {
             self.loading_logs = false;
             self.mutation = false;
             match event {
+                Event::AppOpened { request, url, copy } => {
+                    self.app_links.retain(|(key, _)| key != &request);
+                    if self.app_links.len() >= 128 {
+                        self.app_links.remove(0);
+                    }
+                    self.app_links.push((request, url.clone()));
+                    self.app_error = None;
+                    if copy {
+                        ctx.copy_text(url);
+                    } else {
+                        ctx.open_url(egui::OpenUrl::new_tab(url));
+                    }
+                }
                 Event::ReturnProgress(_) | Event::MoveProgress(_) => unreachable!(),
                 Event::ReturnPrepared(plan) => {
                     self.returning.plan = Some(*plan);
@@ -346,6 +372,10 @@ impl CloudView {
                     }
                 }
                 Event::Error(e) => {
+                    if let Some(request) = opening_app {
+                        self.app_error = Some((request, e));
+                        continue;
+                    }
                     if returning {
                         self.returning.error = Some(e.clone());
                     }
@@ -696,23 +726,29 @@ impl CloudView {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if self.tab == Tab::Overview {
-                    let endpoints: Vec<_> = machine
+                    let requests = machine
+                        .ports
+                        .iter()
+                        .map(|port| smol_studio::app_routes::Request::Cloud {
+                            tenant: self.tenant.clone(),
+                            id: machine.id.clone(),
+                            guest: port.port,
+                        })
+                        .collect();
+                    self.app_access(
+                        ui,
+                        machine.is_started()
+                            && machine.is_ready()
+                            && identity.allows("machine:exec"),
+                        requests,
+                    );
+                    if let Some(endpoint) = machine
                         .url
                         .as_deref()
                         .and_then(smol_studio::app_access::Endpoint::cloud)
-                        .into_iter()
-                        .collect();
-                    crate::app_access_ui::show(
-                        ui,
-                        "Smol Cloud",
-                        machine.is_started() && machine.is_ready(),
-                        &endpoints,
-                        if machine.ports.is_empty() {
-                            "No app ports published for this machine."
-                        } else {
-                            "The app URL is not available yet."
-                        },
-                    );
+                    {
+                        ui.hyperlink_to("Cloud address", endpoint.address);
+                    }
                     ui.add_space(16.0);
                     if let Some(resources) = &machine.resources {
                         ui.label(design::heading("Configuration", 14.0));

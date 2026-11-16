@@ -163,6 +163,7 @@ impl Backend {
             .clone()
             .ok_or("Missing local checkpoint path.")?;
         transfer::ensure_paused(&record.plan, &path)?;
+        self.hold_move_apps(record)?;
         if continuation == Continuation::Restore {
             let client = self.transfer_client(&record.plan)?;
             if client
@@ -216,6 +217,7 @@ impl Backend {
             .map_err(cloud_error)?;
         self.capture_move_app(record)?;
         transfer::ensure_paused(&record.plan, &path)?;
+        self.finish_move_apps(record)?;
         record.complete = true;
         stage(record, journal, report, "Running in cloud")
     }

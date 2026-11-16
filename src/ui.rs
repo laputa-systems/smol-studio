@@ -153,6 +153,21 @@ impl Studio {
         if self.pending.is_some() {
             return;
         }
+        let app_source = match &op {
+            Operation::Start(name)
+            | Operation::Stop(name)
+            | Operation::Delete(name)
+            | Operation::Resume(name)
+            | Operation::Pause(name) => Some(name.as_str()),
+            Operation::UpdateSettings { original, .. } => Some(original.name.as_str()),
+            _ => None,
+        };
+        if let Some(name) = app_source
+            && let Err(error) = self.cloud.suspend_local_apps(&self.runtime, name)
+        {
+            self.error = Some(error);
+            return;
+        }
         self.close_notice = false;
         // Capture the previous report before queuing: the worker can begin or
         // finish the next command immediately after submit succeeds.
@@ -315,6 +330,7 @@ impl Studio {
                         self.error = None;
                         self.refresh_error = false;
                     }
+                    self.cloud.reconcile_local_apps(&self.runtime, &machines);
                     self.machines = machines;
                     self.inventory_valid = true;
                     self.last_refresh = Some(Instant::now());
@@ -333,6 +349,7 @@ impl Studio {
                 }
                 Err(error) => {
                     self.inventory_valid = false;
+                    self.cloud.reconcile_local_apps(&self.runtime, &[]);
                     // Keep a user-command failure visible until a successful user action.
                     if self.error.is_none() || self.refresh_error {
                         self.error = Some(error);
@@ -724,24 +741,7 @@ impl Studio {
     }
 
     fn machine_overview(&mut self, ui: &mut egui::Ui, m: &Machine, enabled: bool) {
-        let endpoints: Vec<_> = m
-            .port_mappings
-            .as_deref()
-            .unwrap_or_default()
-            .iter()
-            .map(smol_studio::app_access::Endpoint::machine)
-            .collect();
-        crate::app_access_ui::show(
-            ui,
-            "This computer",
-            m.state == "running",
-            &endpoints,
-            if m.ports == 0 {
-                "Publish a port in machine settings to open your app here."
-            } else {
-                "The runtime did not report this machine's published addresses."
-            },
-        );
+        self.cloud.local_app_access(ui, &self.runtime, m, enabled);
         ui.add_space(16.0);
         ui.horizontal(|ui| {
             ui.label(design::heading("Resources", 14.0));

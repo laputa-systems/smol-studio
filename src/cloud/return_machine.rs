@@ -127,6 +127,7 @@ impl Backend {
         let journal = Journal::create(&self.transfer_root, &mut record)?;
         let result = (|| {
             check_cancel(cancel)?;
+            self.hold_return_apps(&record)?;
             stage(&mut record, &journal, report, Phase::Pausing)?;
             // Reasserting pause also holds an already idle-paused machine.
             client.pause(&record.plan.source.id).map_err(cloud_error)?;
@@ -181,6 +182,7 @@ impl Backend {
         }
         let client = self.return_client(&record.plan)?;
         check_source(&client, &record.plan)?;
+        self.hold_return_apps(record)?;
         check_cancel(cancel)?;
         if matches!(record.phase, Phase::Reviewed | Phase::Pausing) {
             return Err("The pause result was not saved. Inspect the cloud machine before starting another return; this request will not be replayed.".into());
@@ -293,6 +295,7 @@ impl Backend {
             verify_clock(record)?;
             verify_local(record)?;
             held_checkpoint(&client, record)?;
+            self.finish_return_apps(record)?;
             stage(record, journal, report, Phase::Complete)?;
         }
         Ok(())

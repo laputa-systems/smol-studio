@@ -6,7 +6,7 @@ use super::*;
 use crate::machine_transfer::{self as transfer, Journal, Plan, Record};
 
 impl Backend {
-    fn transfer_client(&mut self, plan: &Plan) -> Result<smol_cloud::blocking::Client> {
+    pub(super) fn transfer_client(&mut self, plan: &Plan) -> Result<smol_cloud::blocking::Client> {
         if self.endpoint != plan.endpoint {
             return Err("The cloud endpoint changed. Review the move again.".into());
         }
@@ -108,6 +108,7 @@ impl Backend {
             return Ok(());
         }
         stage(record, journal, report, "Pausing local execution")?;
+        self.hold_move_apps(record)?;
         let path = transfer::pause(&record.plan)?;
         record.checkpoint_file = Some(path.clone());
         journal.save(record)?;
@@ -184,6 +185,7 @@ impl Backend {
             .map_err(cloud_error)?;
         self.capture_move_app(record)?;
         transfer::ensure_paused(&record.plan, &path)?;
+        self.finish_move_apps(record)?;
         record.complete = true;
         stage(record, journal, report, "Running in cloud")?;
         Ok(())

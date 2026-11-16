@@ -1,4 +1,5 @@
 //! Account-scoped cloud access. Credentials never cross the worker/UI boundary.
+mod apps;
 mod move_machine;
 mod return_machine;
 
@@ -65,6 +66,10 @@ pub struct Snapshot {
 }
 #[derive(Clone)]
 pub enum Action {
+    OpenApp {
+        request: crate::app_routes::Request,
+        copy: bool,
+    },
     PrepareReturn {
         runtime: crate::runtime::Runtime,
         id: String,
@@ -138,6 +143,11 @@ pub enum OutputKind {
 }
 
 pub enum Event {
+    AppOpened {
+        request: crate::app_routes::Request,
+        url: String,
+        copy: bool,
+    },
     ReturnPrepared(Box<crate::machine_return::Plan>),
     ReturnProgress(String),
     ReturnFinished(Box<crate::machine_return::Record>),
@@ -380,6 +390,8 @@ fn segment(id: &str) -> Result<&str> {
     }
 }
 struct Backend {
+    apps: crate::app_routes::Shared,
+    app_tenant: Option<String>,
     http: Client,
     endpoint: String,
     issuer: String,
@@ -393,6 +405,8 @@ struct Backend {
 impl Backend {
     fn new(store: Box<dyn SessionStore>) -> Result<Self> {
         Ok(Self {
+            apps: crate::app_routes::Shared::default(),
+            app_tenant: None,
             http: http_client()?,
             endpoint: DEFAULT_BASE_URL.into(),
             issuer: DEFAULT_ISSUER.into(),
@@ -494,6 +508,7 @@ impl Backend {
         Err(explain_status(401))
     }
     fn snapshot(&mut self, tenant: Option<String>) -> Result<Event> {
+        self.select_app_account(tenant.as_deref())?;
         let identity: Identity =
             decode(&self.request(Method::GET, "/v1/me", tenant.as_deref(), None)?)?;
         if tenant.is_some() && identity.tenant_id != tenant {
@@ -535,6 +550,7 @@ impl Backend {
     }
     fn act(&mut self, action: Action) -> Result<Event> {
         match action {
+            Action::OpenApp { request, copy } => self.open_app(request, copy),
             Action::PrepareReturn {
                 runtime,
                 id,
@@ -567,6 +583,7 @@ impl Backend {
                 Err("Transfer must run on the cloud worker.".into())
             }
             Action::Restore => {
+                self.suspend_cloud_apps()?;
                 if crate::preferences::Preferences::load()?.use_cli_session {
                     return self.act(Action::UseCli);
                 }
@@ -578,6 +595,7 @@ impl Backend {
                 }
             }
             Action::UseCli => {
+                self.suspend_cloud_apps()?;
                 // Resolve renewal at the CLI's own endpoint, never retarget a stored token.
                 let cli = Credentials::resolve(None, None)
                     .map_err(|_| "No usable CLI sign-in. Use Sign in instead.".to_string())?;
@@ -639,6 +657,7 @@ impl Backend {
                 Ok(Event::Completed)
             }
             Action::Logout => {
+                self.suspend_cloud_apps()?;
                 self.login = None;
                 self.session = None;
                 self.cli = None;
@@ -668,6 +687,10 @@ impl Backend {
                 })
             }
             Action::Machine { tenant, id, action } => {
+                self.select_app_account(tenant.as_deref())?;
+                if matches!(action, MachineAction::Stop | MachineAction::Delete) {
+                    self.apps.suspend_cloud_machine(&self.endpoint, &id)?;
+                }
                 let base = format!("/v1/machines/{}", segment(&id)?);
                 let (method, suffix, value) = match &action {
                     MachineAction::Start => (Method::POST, "/start?waitReady=true", None),
@@ -745,6 +768,7 @@ impl Backend {
         let (status, bytes) = body(response)?;
         if status == 200 {
             let session = decode::<Tokens>(&bytes)?.session(None)?;
+            self.suspend_cloud_apps()?;
             self.store.save(&session)?;
             if self.remember_preferences {
                 crate::preferences::Preferences::remember_cli(false)?;
@@ -774,12 +798,15 @@ impl Backend {
 }
 
 pub struct CloudWorker {
+    apps: crate::app_routes::Shared,
     sender: mpsc::SyncSender<(Action, smol_cloud::blocking::StreamCancel)>,
     transfer_cancel: std::sync::Mutex<Option<smol_cloud::blocking::StreamCancel>>,
     pub events: mpsc::Receiver<Event>,
 }
 impl CloudWorker {
     pub fn new(wake: impl Fn() + Send + 'static) -> Self {
+        let apps = crate::app_routes::Shared::default();
+        let worker_apps = apps.clone();
         let (sender, requests) = mpsc::sync_channel(2);
         let (responses, events) = mpsc::channel();
         thread::spawn(move || {
@@ -791,6 +818,7 @@ impl CloudWorker {
                     return;
                 }
             };
+            backend.apps = worker_apps;
             loop {
                 let wait = backend
                     .login
@@ -857,10 +885,21 @@ impl CloudWorker {
             }
         });
         Self {
+            apps,
             sender,
             events,
             transfer_cancel: std::sync::Mutex::new(None),
         }
+    }
+    pub fn suspend_local_apps(&self, runtime: &crate::runtime::Runtime, name: &str) -> Result<()> {
+        self.apps.suspend_local(runtime, name)
+    }
+    pub fn reconcile_local_apps(
+        &self,
+        runtime: &crate::runtime::Runtime,
+        machines: &[crate::model::Machine],
+    ) -> Result<()> {
+        self.apps.reconcile_local(runtime, machines)
     }
     pub fn submit(&self, action: Action) -> Result<()> {
         let token = smol_cloud::blocking::StreamCancel::new();
