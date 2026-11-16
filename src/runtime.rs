@@ -259,6 +259,10 @@ impl Runtime {
     }
 
     pub(crate) fn command(&self, op: &Operation) -> Result<Command, String> {
+        self.command_args(self.args(op)?)
+    }
+
+    pub(crate) fn command_args(&self, args: Vec<OsString>) -> Result<Command, String> {
         #[cfg(windows)]
         if self
             .executable
@@ -267,7 +271,6 @@ impl Runtime {
         {
             return Err("Choose smol.exe; script launchers are not supported.".into());
         }
-        let args = self.args(op)?;
         let mut command = Command::new(&self.executable);
         if let Some(path) = &self.state_dir {
             command.env("SMOLVM_DATA_DIR", path);

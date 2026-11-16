@@ -50,6 +50,18 @@ pub struct MachinePort {
 }
 
 impl Machine {
+    fn managed_cluster(&self) -> bool {
+        let Some(labels) = &self.labels else {
+            return false;
+        };
+        let Some(name) = labels.get("smol.kubernetes.name") else {
+            return false;
+        };
+        labels.get("smol.workload").map(String::as_str) == Some("kubernetes")
+            && labels.get("smol.kubernetes.format").map(String::as_str) == Some("1")
+            && crate::kubernetes::cluster_name(name).is_ok()
+            && self.name == format!("smol-k8s-{name}")
+    }
     /// Reserved ownership labels come from the engine, not from machine names.
     /// Keep unmarked and unfamiliar machines visible, including older CLI rows.
     fn engine_managed(&self) -> bool {
@@ -110,7 +122,7 @@ pub fn parse_machines(bytes: &[u8]) -> Result<Vec<Machine>, String> {
     {
         return Err("The runtime returned an empty or duplicate machine name.".into());
     }
-    machines.retain(|machine| !machine.engine_managed());
+    machines.retain(|machine| !machine.engine_managed() && !machine.managed_cluster());
     Ok(machines)
 }
 
@@ -270,6 +282,22 @@ impl Operation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_recognized_cluster_ownership_moves_to_the_kubernetes_workspace() {
+        let row = |name: &str, labels: serde_json::Value| serde_json::json!({"name":name,"state":"running","cpus":2,"memory_mib":3072,"labels":labels});
+        let managed = serde_json::json!({"smol.workload":"kubernetes","smol.kubernetes.name":"dev","smol.kubernetes.format":"1"});
+        let input = serde_json::json!([
+            row("smol-k8s-dev", managed.clone()),
+            row("my-vm", managed),
+            row("smol-k8s-user-named", serde_json::json!({}))
+        ]);
+        let rows = parse_machines(&serde_json::to_vec(&input).unwrap()).unwrap();
+        assert_eq!(
+            rows.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+            ["my-vm", "smol-k8s-user-named"]
+        );
+    }
 
     #[test]
     fn exo_ownership_comes_from_metadata_without_hiding_the_vm() {

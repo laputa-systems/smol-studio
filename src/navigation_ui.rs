@@ -5,16 +5,18 @@ use smol_studio::docker::Kind;
 #[derive(Clone, Copy, PartialEq)]
 pub enum Destination {
     Machines,
+    Kubernetes,
     Docker(Option<Kind>),
     Account,
     Settings,
 }
 
 impl Destination {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Machines,
         Self::Docker(Some(Kind::Containers)),
         Self::Docker(None),
+        Self::Kubernetes,
         Self::Docker(Some(Kind::Images)),
         Self::Docker(Some(Kind::Volumes)),
         Self::Docker(Some(Kind::Networks)),
@@ -24,6 +26,7 @@ impl Destination {
 
     fn details(self) -> (&'static str, Icon, Key) {
         match self {
+            Self::Kubernetes => ("Kubernetes", Icon::Network, Key::Num8),
             Self::Machines => ("Machines", Icon::Machine, Key::Num1),
             Self::Docker(Some(Kind::Containers)) => {
                 ("Docker containers", Icon::Containers, Key::Num2)

@@ -9,6 +9,7 @@ mod desktop_menu;
 mod docker_ui;
 mod file_picker;
 mod files_ui;
+mod kubernetes_ui;
 mod live_logs_ui;
 mod machine_settings_ui;
 mod navigation_ui;

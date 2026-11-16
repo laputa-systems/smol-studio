@@ -31,6 +31,7 @@ enum Tab {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Workspace {
+    Kubernetes,
     Machines,
     Containers,
 }
@@ -44,6 +45,7 @@ pub struct Studio {
     workspace: Workspace,
     terminals: crate::terminal_ui::Terminals,
     docker: crate::docker_ui::DockerView,
+    kubernetes: crate::kubernetes_ui::KubernetesView,
     runtime: Runtime,
     worker: Worker,
     inventory: Inventory,
@@ -104,6 +106,7 @@ impl Studio {
             workspace: Workspace::Machines,
             terminals: crate::terminal_ui::Terminals::default(),
             docker: crate::docker_ui::DockerView::new(&cc.egui_ctx),
+            kubernetes: crate::kubernetes_ui::KubernetesView::default(),
             runtime,
             worker,
             inventory,
@@ -371,6 +374,7 @@ impl Studio {
     fn navigate(&mut self, destination: crate::navigation_ui::Destination) {
         use crate::navigation_ui::Destination;
         match destination {
+            Destination::Kubernetes => self.workspace = Workspace::Kubernetes,
             Destination::Machines => self.workspace = Workspace::Machines,
             Destination::Account => {
                 self.open_settings();
@@ -389,6 +393,7 @@ impl Studio {
 
     fn modal_open(&self) -> bool {
         self.files.modal_open()
+            || (self.workspace == Workspace::Kubernetes && self.kubernetes.modal_open())
             || self.create.is_some()
             || self.editing.is_some()
             || self.delete.is_some()
@@ -442,6 +447,16 @@ impl Studio {
                 .clicked()
                 {
                     self.workspace = Workspace::Machines;
+                }
+                if design::nav(
+                    ui,
+                    self.workspace == Workspace::Kubernetes,
+                    Icon::Network,
+                    "Kubernetes",
+                )
+                .clicked()
+                {
+                    self.workspace = Workspace::Kubernetes;
                 }
                 ui.add_enabled_ui(!self.docker.navigating(), |ui| {
                     for (destination, icon, label) in [
@@ -1008,6 +1023,7 @@ impl eframe::App for Studio {
             if self.pending.as_ref().is_some_and(Operation::is_mutation)
                 || self.cloud.mutating()
                 || self.docker.mutating()
+                || self.kubernetes.mutating()
                 || self.modal_open()
             {
                 self.close_notice = true;
@@ -1032,6 +1048,14 @@ impl eframe::App for Studio {
                 && ctx.input(|i| i.viewport().minimized != Some(true)),
         );
         self.docker.logic(&self.runtime);
+        self.kubernetes.logic(
+            ctx,
+            &self.runtime,
+            self.workspace == Workspace::Kubernetes
+                && !self.settings
+                && !self.switcher.open
+                && ctx.input(|i| i.viewport().minimized != Some(true)),
+        );
         let docker_visible = self.workspace == Workspace::Containers
             && ctx.input(|i| i.viewport().minimized != Some(true));
         self.docker.logs_visibility(docker_visible);
@@ -1050,7 +1074,8 @@ impl eframe::App for Studio {
         if ctx.input(|i| i.viewport().close_requested())
             && (self.pending.as_ref().is_some_and(Operation::is_mutation)
                 || self.cloud.mutating()
-                || self.docker.mutating())
+                || self.docker.mutating()
+                || self.kubernetes.mutating())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_notice = true;
@@ -1144,6 +1169,7 @@ impl eframe::App for Studio {
                         if self.pending.as_ref().is_some_and(Operation::is_mutation)
                             || self.cloud.mutating()
                             || self.docker.mutating()
+                            || self.kubernetes.mutating()
                         {
                             "Quit cancelled: an operation is still running.".to_owned()
                         } else if self.modal_open() {
@@ -1153,6 +1179,7 @@ impl eframe::App for Studio {
                         }
                     } else {
                         match self.workspace {
+                            Workspace::Kubernetes => self.kubernetes.status().to_owned(),
                             Workspace::Containers => self.docker.status().to_owned(),
                             Workspace::Machines => self
                                 .pending
@@ -1195,6 +1222,7 @@ impl eframe::App for Studio {
             });
         self.sidebar(ui);
         match self.workspace {
+            Workspace::Kubernetes => self.kubernetes.ui(ui, &self.runtime, frame),
             Workspace::Containers => self.docker.ui(ui, &self.runtime, frame),
             Workspace::Machines => {
                 egui::Panel::top("machines-heading")
@@ -1293,7 +1321,8 @@ impl eframe::App for Studio {
             !self.modal_open()
                 && !self.pending.as_ref().is_some_and(Operation::is_mutation)
                 && !self.cloud.mutating()
-                && !self.docker.mutating(),
+                && !self.docker.mutating()
+                && !self.kubernetes.mutating(),
         );
     }
 }

@@ -21,6 +21,11 @@ impl Studio {
                 return Err("The CLI did not return a machine inventory.".into());
             };
             let changed = candidate != self.runtime;
+            if changed && self.kubernetes.mutating() {
+                return Err(
+                    "Wait for the Kubernetes operation to finish before changing runtimes.".into(),
+                );
+            }
             if changed {
                 let mut preferences = smol_studio::preferences::Preferences::load()?;
                 preferences.smol_cli = Some(candidate.executable.clone());
