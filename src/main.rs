@@ -18,6 +18,7 @@ mod search_ui;
 mod terminal_ui;
 mod ui;
 mod usage_ui;
+mod visibility;
 
 use eframe::egui;
 use smol_studio::runtime::Runtime;

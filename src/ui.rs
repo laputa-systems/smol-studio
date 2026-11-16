@@ -39,6 +39,7 @@ enum Workspace {
 pub struct Studio {
     brand: egui::TextureHandle,
     appearance: crate::appearance::Appearance,
+    visibility: crate::visibility::Visibility,
     desktop_menu: crate::desktop_menu::DesktopMenu,
     switcher: crate::navigation_ui::Switcher,
     cloud: crate::cloud_ui::CloudView,
@@ -103,6 +104,7 @@ impl Studio {
         let mut app = Self {
             brand: design::brand_texture(&cc.egui_ctx),
             appearance: crate::appearance::Appearance::new(&cc.egui_ctx),
+            visibility: crate::visibility::Visibility::new(&cc.egui_ctx),
             desktop_menu: crate::desktop_menu::DesktopMenu::new(&cc.egui_ctx),
             switcher: crate::navigation_ui::Switcher::default(),
             cloud: crate::cloud_ui::CloudView::new(&cc.egui_ctx, runtime.clone()),
@@ -1021,6 +1023,7 @@ impl Studio {
 
 impl eframe::App for Studio {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.visibility.input(raw);
         self.appearance.input(raw);
         if self.desktop_menu.input(raw) {
             if self.pending.as_ref().is_some_and(Operation::is_mutation)
