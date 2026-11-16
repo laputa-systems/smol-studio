@@ -87,6 +87,9 @@ pub struct Studio {
     console_snapshot: Option<smol_studio::command_progress::Snapshot>,
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod visibility_tests;
+
 impl Studio {
     pub fn new(cc: &eframe::CreationContext<'_>, runtime: Runtime) -> Self {
         let ctx = cc.egui_ctx.clone();
