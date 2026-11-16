@@ -254,9 +254,8 @@ fn occupied_saved_port_is_reported_without_replacement_and_other_endpoint_is_not
     before.transfer_root = root.path().join("transfers");
     let (_, url) = seed(&before, "owner", "ready");
     let saved = std::fs::read(root.path().join("app-routes.json")).unwrap();
-    drop(before);
-    let port = reqwest::Url::parse(&url).unwrap().port().unwrap();
-    let occupied = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    // Keep the original listener to force the collision without a close/bind
+    // gap that can race a concurrent PTY fork or ephemeral-port allocation.
     let mut backend = crate::cloud::tests::backend("http://127.0.0.1:1");
     backend.transfer_root = root.path().join("transfers");
     let owner: Identity = serde_json::from_value(identity("owner")).unwrap();
@@ -273,8 +272,8 @@ fn occupied_saved_port_is_reported_without_replacement_and_other_endpoint_is_not
         std::fs::read(root.path().join("app-routes.json")).unwrap(),
         saved
     );
-    drop(occupied);
-    // A parallel fixture can briefly acquire the released ephemeral port.
+    drop(before);
+    // A parallel PTY child can briefly retain the released listening socket.
     // Maintenance retries the same address; test that recovery without assuming
     // the first observation after close owns the port on every platform.
     let deadline = Instant::now() + Duration::from_secs(2);

@@ -758,7 +758,27 @@ mod tests {
         );
         assert_eq!(fs::read(&path).unwrap(), saved);
         drop(occupied);
-        assert_eq!(registry.local(&source, 3000, app.port, 42).unwrap(), url);
+        // A concurrent PTY fork can retain the old socket until the child
+        // reaches exec, even after Tunnel::drop has joined its worker. Retry
+        // only this saved address, as the app's route maintenance does.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            match registry.local(&source, 3000, app.port, 42) {
+                Ok(reopened) => {
+                    assert_eq!(reopened, url);
+                    break;
+                }
+                Err(error) => {
+                    assert!(
+                        error.contains("busy") && std::time::Instant::now() < deadline,
+                        "{error}"
+                    );
+                    assert_eq!(fs::read(&path).unwrap(), saved);
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
+        assert_eq!(fs::read(&path).unwrap(), saved);
         assert_eq!(fetch(&url).unwrap(), "app");
     }
 
