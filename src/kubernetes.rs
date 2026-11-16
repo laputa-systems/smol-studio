@@ -73,11 +73,19 @@ pub enum Action {
         name: String,
         workload: Option<(String, String, String)>,
     },
+    LocalImages,
+    ImportImage {
+        name: String,
+        image_id: String,
+    },
 }
 
 impl Action {
     pub fn mutating(&self) -> bool {
-        !matches!(self, Self::Refresh { .. } | Self::Logs { .. })
+        !matches!(
+            self,
+            Self::Refresh { .. } | Self::Logs { .. } | Self::LocalImages
+        )
     }
     pub fn label(&self) -> &'static str {
         match self {
@@ -88,6 +96,8 @@ impl Action {
             Self::Delete(_) => "Deleting cluster and volumes…",
             Self::Export { .. } => "Saving kubeconfig…",
             Self::Logs { .. } => "Loading logs…",
+            Self::LocalImages => "Loading local images…",
+            Self::ImportImage { .. } => "Sending image to Kubernetes…",
         }
     }
 }
@@ -100,6 +110,10 @@ pub enum Output {
     },
     Changed,
     Logs(String),
+    LocalImages(Vec<crate::container_run::Image>),
+    ImageImported {
+        tags: Vec<String>,
+    },
 }
 
 pub fn cluster_name(name: &str) -> Result<(), String> {
@@ -335,6 +349,51 @@ fn parse_resources(bytes: &[u8]) -> Result<(Vec<Workload>, Vec<Resource>), Strin
 pub fn execute(runtime: &Runtime, action: &Action, cancel: &AtomicBool) -> Result<Output, String> {
     let mut timeout = Duration::from_secs(60);
     let argv = match action {
+        Action::LocalImages => {
+            check_image_engine(cancel)?;
+            return crate::container_run::images(cancel).map(Output::LocalImages);
+        }
+        Action::ImportImage { name, image_id } => {
+            cluster_name(name)?;
+            check_image_engine(cancel)?;
+            let directory = tempfile::tempdir().map_err(|e| e.to_string())?;
+            let archive = directory.path().join("image.tar");
+            let plan = crate::image_archive::review(
+                &crate::image_archive::Request::Export {
+                    image_id: image_id.clone(),
+                    path: archive.clone(),
+                },
+                cancel,
+            )?;
+            if plan.tags.is_empty() {
+                return Err(
+                    "Give this image a tag in Images before sending it to Kubernetes.".into(),
+                );
+            }
+            let progress = crate::command_progress::Progress::new(|| {});
+            crate::image_archive::apply(&plan, &progress, cancel)?;
+            let mut command = runtime.command_args(args(&["kubernetes", "import-images", name]))?;
+            command
+                .arg(&archive)
+                .arg("--cancellation-stdin")
+                .env_remove("SMOLVM")
+                .env_remove("SMOLVM_BOOT_BINARY");
+            crate::runtime::capture_cooperative(
+                &mut command,
+                Duration::from_secs(1810),
+                256 * 1024,
+                cancel,
+            )
+            .map_err(|error| {
+                if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                    "Image import stopped; content already imported may remain in the cluster."
+                        .into()
+                } else {
+                    error
+                }
+            })?;
+            return Ok(Output::ImageImported { tags: plan.tags });
+        }
         Action::Refresh { selected } => {
             let mut clusters: Vec<Cluster> = decode(&run(
                 runtime,
@@ -440,6 +499,18 @@ pub fn execute(runtime: &Runtime, action: &Action, cancel: &AtomicBool) -> Resul
     };
     run(runtime, argv, timeout, cancel)?;
     Ok(Output::Changed)
+}
+
+fn check_image_engine(cancel: &AtomicBool) -> Result<(), String> {
+    let connection = crate::docker_connection::check(cancel);
+    if connection.state != crate::docker_connection::State::Ready {
+        return Err(format!(
+            "{}: {}",
+            connection.title(),
+            connection.description()
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

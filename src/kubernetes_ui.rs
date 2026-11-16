@@ -34,6 +34,13 @@ struct Form {
     memory_mib: u32,
     storage_gib: u64,
 }
+
+struct ImageForm {
+    cluster: String,
+    images: Arc<[smol_studio::container_run::Image]>,
+    selected: Option<String>,
+    query: String,
+}
 impl Default for Form {
     fn default() -> Self {
         Self {
@@ -48,8 +55,8 @@ impl Default for Form {
 #[derive(Default)]
 pub struct KubernetesView {
     runtime: Option<Runtime>,
-    clusters: Vec<Cluster>,
-    details: Option<Details>,
+    clusters: Arc<[Cluster]>,
+    details: Option<Arc<Details>>,
     selected: Option<String>,
     pending: Option<Pending>,
     last_refresh: Option<Instant>,
@@ -65,6 +72,8 @@ pub struct KubernetesView {
     picker: FilePicker,
     exporting: Option<String>,
     logs: Option<(String, String)>,
+    image_form: Option<ImageForm>,
+    image_notice: Option<(String, String)>,
 }
 
 impl KubernetesView {
@@ -72,7 +81,10 @@ impl KubernetesView {
         self.pending.as_ref().is_some_and(|p| p.action.mutating())
     }
     pub fn modal_open(&self) -> bool {
-        self.create.is_some() || self.delete.is_some() || self.picker.is_open()
+        self.create.is_some()
+            || self.delete.is_some()
+            || self.picker.is_open()
+            || self.image_form.is_some()
     }
     pub fn status(&self) -> &str {
         self.pending
@@ -123,7 +135,7 @@ impl KubernetesView {
         if self.runtime.as_ref() != Some(runtime) && !self.mutating() {
             self.pending = None;
             self.runtime = Some(runtime.clone());
-            self.clusters.clear();
+            self.clusters = Arc::default();
             self.details = None;
             self.selected = None;
             self.last_refresh = None;
@@ -131,6 +143,8 @@ impl KubernetesView {
             self.create = None;
             self.delete = None;
             self.logs = None;
+            self.image_form = None;
+            self.image_notice = None;
         }
         let completed = self
             .pending
@@ -147,10 +161,26 @@ impl KubernetesView {
             if pending.runtime == *runtime {
                 self.last_refresh = Some(Instant::now());
                 match result {
+                    Ok(Output::LocalImages(images)) => {
+                        if let Some(form) = &mut self.image_form {
+                            form.images = images.into();
+                        }
+                        self.activity = "Local images loaded".into();
+                    }
+                    Ok(Output::ImageImported { tags }) => {
+                        if let Some(form) = self.image_form.take() {
+                            self.image_notice = Some((
+                                form.cluster,
+                                format!("Image available: {}", tags.join(", ")),
+                            ));
+                        }
+                        self.activity = "Image available in Kubernetes".into();
+                        self.last_refresh = None;
+                    }
                     Ok(Output::Snapshot { clusters, details }) => {
                         self.selected = details.as_ref().map(|d| d.cluster.name.clone());
-                        self.clusters = clusters;
-                        self.details = details;
+                        self.clusters = clusters.into();
+                        self.details = details.map(Arc::new);
                         self.valid = true;
                         self.activity = "Clusters up to date".into();
                     }
@@ -421,8 +451,30 @@ impl KubernetesView {
                 self.confirmation.clear();
                 self.error = None;
             }
+            if ui
+                .add_enabled(
+                    enabled && cluster.ready(),
+                    egui::Button::new("Use local image…"),
+                )
+                .clicked()
+            {
+                self.image_form = Some(ImageForm {
+                    cluster: cluster.name.clone(),
+                    images: Arc::default(),
+                    selected: None,
+                    query: String::new(),
+                });
+                self.submit(&ctx, runtime, Action::LocalImages);
+            }
         });
         ui.add_space(16.0);
+        if let Some((name, message)) = &self.image_notice
+            && name == &cluster.name
+        {
+            ui.colored_label(design::palette(ui).green, message);
+            ui.label("Use imagePullPolicy: IfNotPresent or Never; send the image again after rebuilding.");
+            ui.add_space(12.0);
+        }
         if cluster.ready() {
             if let Some(address) = cluster.endpoints.get("http") {
                 ui.horizontal_wrapped(|ui| {
@@ -582,6 +634,69 @@ impl KubernetesView {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context, runtime: &Runtime) {
+        if let Some(mut form) = self.image_form.take() {
+            let mut close = false;
+            let mut action = None;
+            let busy = self.pending.is_some();
+            egui::Modal::new(egui::Id::unique("kubernetes-local-image"))
+                .frame(design::card(ctx).inner_margin(20))
+                .show(ctx, |ui| {
+                    ui.set_width((ctx.content_rect().width() - 80.0).clamp(280.0, 480.0));
+                    ui.label(design::heading("Use a local image", 20.0));
+                    ui.label(format!("Send a Smol image and its tags to {} without pushing to a registry.", form.cluster));
+                    ui.add_space(12.0);
+                    design::workspace_search(ui, &mut form.query, "Search images…");
+                    ui.add_space(8.0);
+                    let query = form.query.to_lowercase();
+                    egui::ScrollArea::vertical()
+                        .id_salt("kubernetes-image-picker")
+                        .max_height((ctx.content_rect().height() - 400.0).clamp(80.0, 220.0))
+                        .show(ui, |ui| {
+                        let mut matches = 0;
+                        for image in form.images.iter().filter(|image| image.label.to_lowercase().contains(&query)) {
+                            matches += 1;
+                            let button = egui::Button::selectable(form.selected.as_ref() == Some(&image.id), &image.label)
+                                .truncate()
+                                .min_size(egui::vec2(ui.available_width(), 32.0));
+                            if ui.add_enabled(!busy && !image.label.starts_with("Untagged ·"), button)
+                                .on_hover_text(&image.label).clicked() {
+                                form.selected = Some(image.id.clone());
+                            }
+                        }
+                        if form.images.is_empty() && !busy {
+                            ui.label("No local images. Build or pull an image using the Smol Docker context first.");
+                        } else if matches == 0 && !busy {
+                            ui.label("No images match your search.");
+                        }
+                    });
+                    ui.add_space(12.0);
+                    ui.label("Existing pods keep running. Use imagePullPolicy: IfNotPresent or Never, and send the image again after rebuilding.");
+                    if let Some(error) = &self.error {
+                        egui::ScrollArea::vertical().id_salt("kubernetes-image-error").max_height(64.0).show(ui, |ui| {
+                            ui.colored_label(design::palette(ui).red, error);
+                        });
+                    }
+                    if busy { ui.horizontal(|ui| { ui.spinner(); ui.label(self.status()); }); }
+                    ui.add_space(16.0);
+                    ui.horizontal(|ui| {
+                        if ui.add_enabled(!busy && form.selected.is_some(), design::primary(ui,"Send to cluster")).clicked() {
+                            action = Some(Action::ImportImage { name: form.cluster.clone(), image_id: form.selected.clone().unwrap() });
+                        }
+                        if ui.add_enabled(!busy,egui::Button::new("Close")).clicked() { close = true; self.last_refresh = None; }
+                        if let Some(pending) = &self.pending
+                            && matches!(pending.action, Action::ImportImage { .. })
+                            && ui.add_enabled(!pending.cancel.load(Ordering::Acquire),egui::Button::new("Stop import")).clicked() {
+                            pending.cancel.store(true,Ordering::Release);
+                        }
+                    });
+                });
+            if !close {
+                self.image_form = Some(form);
+            }
+            if let Some(action) = action {
+                self.submit(ctx, runtime, action);
+            }
+        }
         if let Some(mut form) = self.create.take() {
             let mut close = false;
             let mut action = None;

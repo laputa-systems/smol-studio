@@ -474,10 +474,38 @@ pub(crate) fn capture_process(
     limit: u64,
     shutdown: &AtomicBool,
 ) -> Result<Captured, String> {
+    capture_controlled(command, timeout, limit, shutdown, false)
+}
+
+/// The public CLI watches stdin EOF to cancel its nested operation cleanly.
+pub(crate) fn capture_cooperative(
+    command: &mut Command,
+    timeout: Duration,
+    limit: u64,
+    shutdown: &AtomicBool,
+) -> Result<Vec<u8>, String> {
+    let output = capture_controlled(command, timeout, limit, shutdown, true)?;
+    if !output.success {
+        return Err(runtime_error(&output.stderr, output.code));
+    }
+    Ok(output.stdout)
+}
+
+fn capture_controlled(
+    command: &mut Command,
+    timeout: Duration,
+    limit: u64,
+    shutdown: &AtomicBool,
+    cooperative: bool,
+) -> Result<Captured, String> {
     let mut stdout = tempfile::tempfile().map_err(|e| e.to_string())?;
     let mut stderr = tempfile::tempfile().map_err(|e| e.to_string())?;
     command
-        .stdin(Stdio::null())
+        .stdin(if cooperative {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(stdout.try_clone().map_err(|e| e.to_string())?)
         .stderr(stderr.try_clone().map_err(|e| e.to_string())?);
     let mut child = command.spawn().map_err(|e| {
@@ -486,6 +514,8 @@ pub(crate) fn capture_process(
             command.get_program().to_string_lossy()
         )
     })?;
+    let mut control = child.stdin.take();
+    let mut stopping = None;
     let start = Instant::now();
     let outcome = loop {
         let reason = if shutdown.load(Ordering::Relaxed) {
@@ -507,12 +537,28 @@ pub(crate) fn capture_process(
             None
         };
         if let Some(reason) = reason {
-            let _ = child.kill();
-            let _ = child.wait();
-            break Err(reason.to_string());
+            let (_, since) = stopping.get_or_insert((reason, Instant::now()));
+            control = None;
+            if !cooperative
+                || since.elapsed() >= Duration::from_secs(5)
+                || stdout.metadata().map(|m| m.len() > limit).unwrap_or(true)
+                || stderr
+                    .metadata()
+                    .map(|m| m.len() > ERROR_LIMIT)
+                    .unwrap_or(true)
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(reason.to_string());
+            }
         }
         match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
+            Ok(Some(status)) => {
+                break match stopping {
+                    Some((reason, _)) => Err(reason.to_string()),
+                    None => Ok(status),
+                };
+            }
             Ok(None) => thread::sleep(Duration::from_millis(20)),
             Err(e) => {
                 let _ = child.kill();
@@ -521,6 +567,7 @@ pub(crate) fn capture_process(
             }
         }
     }?;
+    drop(control);
     Ok(Captured {
         stdout: read_limited(&mut stdout, limit)?,
         stderr: read_limited(&mut stderr, ERROR_LIMIT)?,
@@ -719,6 +766,40 @@ impl Drop for Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn cooperative_cancellation_waits_for_the_cli_to_release_its_operation() {
+        let directory = tempfile::tempdir().unwrap();
+        let ready = directory.path().join("ready");
+        let stopped = directory.path().join("stopped");
+        let cancelled = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let observer = scope.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !ready.exists() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                assert!(ready.exists(), "control pipe process did not start");
+                cancelled.store(true, Ordering::Release);
+            });
+            let mut command = Command::new("sh");
+            command
+                .args([
+                    "-c",
+                    "touch \"$1\"; cat >/dev/null; printf cleaned > \"$2\"",
+                    "control-test",
+                ])
+                .arg(&ready)
+                .arg(&stopped);
+            assert!(
+                capture_cooperative(&mut command, Duration::from_secs(10), 1024, &cancelled)
+                    .is_err()
+            );
+            observer.join().unwrap();
+        });
+        assert_eq!(std::fs::read_to_string(stopped).unwrap(), "cleaned");
+    }
     use crate::model::NewMachine;
 
     #[test]
