@@ -495,6 +495,7 @@ fn live_owned_move(interrupt: bool) {
     verified.unwrap();
 }
 
+mod live;
 mod ports;
 mod recovery;
 
