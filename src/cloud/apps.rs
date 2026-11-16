@@ -1,6 +1,7 @@
 use super::*;
 use crate::app_routes::{Request as AppRequest, Resource};
 
+mod maintenance;
 #[cfg(all(test, unix))]
 mod tests;
 
@@ -38,9 +39,36 @@ impl Backend {
         let ports = apps.ports(&destination);
         drop(apps);
         if !ports.is_empty() {
+            let identity: Identity =
+                decode(&self.request(Method::GET, "/v1/me", Some(&record.plan.account), None)?)?;
+            if identity.tenant_id.as_deref() != Some(record.plan.account.as_str())
+                || !identity.allows("machine:read")
+                || !identity.allows("machine:exec")
+            {
+                self.suspend_cloud_apps()?;
+                return Err(
+                    "The destination account cannot open the transferred app addresses.".into(),
+                );
+            }
+            // The transfer verified this account; don't retain routes from a
+            // previously selected account while activating its destination.
+            if self.app_account.as_deref() != Some(record.plan.account.as_str()) {
+                self.reset_cloud_apps()?;
+                self.app_tenant = Some(record.plan.account.clone());
+                self.app_account = Some(record.plan.account.clone());
+            }
             let client = self.transfer_client(&record.plan)?;
             for port in ports {
-                self.apps()?.cloud(&destination, port, &client)?;
+                let url = self.apps()?.cloud(&destination, port, &client)?;
+                let Resource::Cloud { id, .. } = &destination else {
+                    unreachable!()
+                };
+                let request = AppRequest::Cloud {
+                    tenant: self.app_tenant.clone(),
+                    id: id.clone(),
+                    guest: port,
+                };
+                self.remember_cloud_app(request, url);
             }
         }
         Ok(())
@@ -97,7 +125,7 @@ impl Backend {
     }
     pub(super) fn select_app_account(&mut self, tenant: Option<&str>) -> Result<()> {
         if self.app_tenant.as_deref() != tenant {
-            self.suspend_cloud_apps()?;
+            self.reset_cloud_apps()?;
             self.app_tenant = tenant.map(str::to_owned);
         }
         Ok(())
@@ -197,10 +225,13 @@ impl Backend {
                 }
                 let resource = Resource::Cloud {
                     endpoint: self.endpoint.clone(),
-                    account,
+                    account: account.clone(),
                     id: id.clone(),
                 };
-                self.apps()?.cloud(&resource, *guest, &client)?
+                let url = self.apps()?.cloud(&resource, *guest, &client)?;
+                self.app_account = Some(account);
+                self.remember_cloud_app(request.clone(), url.clone());
+                url
             }
         };
         Ok(url)

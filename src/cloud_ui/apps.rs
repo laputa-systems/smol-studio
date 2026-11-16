@@ -64,12 +64,15 @@ impl CloudView {
                                 .clicked() { selected = Some((request.clone(), false)); }
                         });
                     });
-                    if let Some((_, url)) = self.app_links.iter().find(|(key, _)| key == request) {
+                    let background = self.cloud_app_status.iter().find(|status| &status.request == request);
+                    if let Some(url) = background.map(|status| &status.url).or_else(|| self.app_links.iter().find(|(key, _)| key == request).map(|(_, url)| url)) {
                         ui.add(egui::Label::new(RichText::new(url).monospace().size(11.5)).truncate()).on_hover_text(url);
                     } else {
                         ui.label(RichText::new("A private address is saved when you open or copy it.").size(11.5).color(design::palette(ui).muted));
                     }
                     if let Some((key, error)) = &self.app_error && key == request {
+                        ui.colored_label(design::palette(ui).red, error);
+                    } else if let Some(error) = background.and_then(|status| status.error.as_ref()) {
                         ui.colored_label(design::palette(ui).red, error);
                     }
                 });

@@ -23,6 +23,7 @@ enum Tab {
 }
 
 pub struct CloudView {
+    cloud_app_status: Vec<smol_studio::app_routes::Status>,
     app_links: Vec<(smol_studio::app_routes::Request, String)>,
     app_error: Option<(smol_studio::app_routes::Request, String)>,
     opening_app: Option<smol_studio::app_routes::Request>,
@@ -57,6 +58,7 @@ impl CloudView {
     pub fn new(ctx: &egui::Context) -> Self {
         let ctx = ctx.clone();
         Self {
+            cloud_app_status: Vec::new(),
             app_links: Vec::new(),
             app_error: None,
             opening_app: None,
@@ -203,6 +205,10 @@ impl CloudView {
     }
     pub fn logic(&mut self, ctx: &egui::Context, active: bool) {
         while let Ok(event) = self.worker.events.try_recv() {
+            if let Event::CloudApps(status) = event {
+                self.cloud_app_status = status;
+                continue;
+            }
             if let Event::ReturnProgress(stage) = event {
                 self.returning.stage = stage;
                 continue;
@@ -233,7 +239,9 @@ impl CloudView {
                         ctx.open_url(egui::OpenUrl::new_tab(url));
                     }
                 }
-                Event::ReturnProgress(_) | Event::MoveProgress(_) => unreachable!(),
+                Event::ReturnProgress(_) | Event::MoveProgress(_) | Event::CloudApps(_) => {
+                    unreachable!()
+                }
                 Event::ReturnPrepared(plan) => {
                     self.returning.plan = Some(*plan);
                     self.returning.stage.clear();

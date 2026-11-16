@@ -30,6 +30,20 @@ pub enum Request {
     },
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Status {
+    pub request: Request,
+    pub url: String,
+    pub error: Option<String>,
+}
+
+pub(crate) struct SavedApp {
+    pub resource: Resource,
+    pub guest: u16,
+    pub url: String,
+    pub held: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "location", rename_all = "snake_case")]
 pub enum Resource {
@@ -426,6 +440,22 @@ impl Registry {
             .filter(|row| &row.resource == resource)
             .map(|row| row.guest)
             .collect()
+    }
+
+    pub(crate) fn saved_apps(&self) -> Vec<SavedApp> {
+        self.saved
+            .iter()
+            .map(|row| SavedApp {
+                resource: row.resource.clone(),
+                guest: row.guest,
+                url: format!("http://smol-{}.localhost:{}/", row.id, row.port),
+                held: row.hold.is_some(),
+            })
+            .collect()
+    }
+
+    pub(crate) fn suspend_app(&mut self, resource: &Resource, guest: u16) -> Result<()> {
+        self.suspend_matching(|row, _| &row.resource == resource && row.guest == guest)
     }
 
     fn suspend_matching(&mut self, matches: impl Fn(&Saved, &Active) -> bool) -> Result<()> {

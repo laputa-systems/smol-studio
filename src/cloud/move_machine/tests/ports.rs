@@ -37,13 +37,23 @@ fn move_preserves_guest_ports_and_records_a_browser_url_after_readiness() {
         (204, String::new()),
         (200, app("started", &[8080])),
         (200, app("started", &[8080])),
+        (200, json!({"subject":"test","tenantId":"t-team","tenantStatus":"active","scopes":["machine:read","machine:exec"]}).to_string()),
     ]);
     let plan = with_ports(root.path(), &url);
     let mut b = backend(&url);
     b.transfer_root = root.path().join("journal");
     let saved = b.transfer_root.clone();
+    let source = crate::app_routes::Resource::local(&plan.runtime, "dev", 42).unwrap();
+    let private_url = b.apps().unwrap().local(&source, 8080, 18080, 17).unwrap();
+    let apps = b.apps.clone();
+    let addresses = b.transfer_root.with_file_name("app-routes.json");
     let record = finished(
         b.move_machine(plan, &mut |stage| {
+            if stage == "Uploading saved execution" || stage == "Starting cloud machine" {
+                let mut routes = apps.load(addresses.clone()).unwrap();
+                assert!(routes.saved_apps()[0].held);
+                assert!(routes.local(&source, 8080, 18080, 17).is_err());
+            }
             if stage == "Publishing app ports" {
                 assert_eq!(journal(&saved).machine_id.as_deref(), Some("mach-owned"));
             }
@@ -54,6 +64,19 @@ fn move_preserves_guest_ports_and_records_a_browser_url_after_readiness() {
     assert!(record.ports_configured);
     assert_eq!(record.app_url.as_deref(), Some("https://app.example.test/"));
     assert_eq!(journal(&saved).app_url, record.app_url);
+    let routes = b.apps().unwrap().saved_apps();
+    assert_eq!(routes.len(), 1);
+    assert_eq!(routes[0].url, private_url);
+    assert!(!routes[0].held);
+    assert!(
+        matches!(&routes[0].resource, crate::app_routes::Resource::Cloud { account, id, .. }
+        if account == "t-team" && id == "mach-owned")
+    );
+    assert_eq!(b.app_status[0].url, private_url);
+    assert!(
+        b.app_check.is_some(),
+        "transferred app must also renew in the background"
+    );
     join.join().unwrap();
     object_join.join().unwrap();
     let rows: Vec<_> = requests.try_iter().collect();

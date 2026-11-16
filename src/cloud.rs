@@ -143,6 +143,7 @@ pub enum OutputKind {
 }
 
 pub enum Event {
+    CloudApps(Vec<crate::app_routes::Status>),
     AppOpened {
         request: crate::app_routes::Request,
         url: String,
@@ -392,6 +393,10 @@ fn segment(id: &str) -> Result<&str> {
 struct Backend {
     apps: crate::app_routes::Shared,
     app_tenant: Option<String>,
+    app_account: Option<String>,
+    app_check: Option<Instant>,
+    app_status: Vec<crate::app_routes::Status>,
+    app_sent: Vec<crate::app_routes::Status>,
     http: Client,
     endpoint: String,
     issuer: String,
@@ -401,12 +406,24 @@ struct Backend {
     login: Option<PendingLogin>,
     remember_preferences: bool,
     transfer_root: std::path::PathBuf,
+    #[cfg(test)]
+    _test_root: tempfile::TempDir,
 }
 impl Backend {
     fn new(store: Box<dyn SessionStore>) -> Result<Self> {
+        #[cfg(test)]
+        let test_root = tempfile::tempdir().map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        let transfer_root = test_root.path().join("transfers");
+        #[cfg(not(test))]
+        let transfer_root = crate::preferences::directory()?.join("transfers");
         Ok(Self {
             apps: crate::app_routes::Shared::default(),
             app_tenant: None,
+            app_account: None,
+            app_check: None,
+            app_status: Vec::new(),
+            app_sent: Vec::new(),
             http: http_client()?,
             endpoint: DEFAULT_BASE_URL.into(),
             issuer: DEFAULT_ISSUER.into(),
@@ -415,7 +432,9 @@ impl Backend {
             cli: None,
             login: None,
             remember_preferences: true,
-            transfer_root: crate::preferences::directory()?.join("transfers"),
+            transfer_root,
+            #[cfg(test)]
+            _test_root: test_root,
         })
     }
     fn token(&mut self, rejected: bool) -> Result<String> {
@@ -543,6 +562,10 @@ impl Backend {
                 Err(e) => snapshot.warnings.push(format!("Account usage: {e}")),
             }
         }
+        if let Err(error) = self.observe_cloud_apps(&identity, &snapshot.machines) {
+            self.fail_cloud_apps(&error);
+            snapshot.warnings.push(format!("App access: {error}"));
+        }
         Ok(Event::Snapshot {
             tenant,
             snapshot: Box::new(snapshot),
@@ -583,7 +606,7 @@ impl Backend {
                 Err("Transfer must run on the cloud worker.".into())
             }
             Action::Restore => {
-                self.suspend_cloud_apps()?;
+                self.reset_cloud_apps()?;
                 if crate::preferences::Preferences::load()?.use_cli_session {
                     return self.act(Action::UseCli);
                 }
@@ -595,7 +618,7 @@ impl Backend {
                 }
             }
             Action::UseCli => {
-                self.suspend_cloud_apps()?;
+                self.reset_cloud_apps()?;
                 // Resolve renewal at the CLI's own endpoint, never retarget a stored token.
                 let cli = Credentials::resolve(None, None)
                     .map_err(|_| "No usable CLI sign-in. Use Sign in instead.".to_string())?;
@@ -657,7 +680,7 @@ impl Backend {
                 Ok(Event::Completed)
             }
             Action::Logout => {
-                self.suspend_cloud_apps()?;
+                self.reset_cloud_apps()?;
                 self.login = None;
                 self.session = None;
                 self.cli = None;
@@ -768,7 +791,7 @@ impl Backend {
         let (status, bytes) = body(response)?;
         if status == 200 {
             let session = decode::<Tokens>(&bytes)?.session(None)?;
-            self.suspend_cloud_apps()?;
+            self.reset_cloud_apps()?;
             self.store.save(&session)?;
             if self.remember_preferences {
                 crate::preferences::Preferences::remember_cli(false)?;
@@ -805,12 +828,18 @@ pub struct CloudWorker {
 }
 impl CloudWorker {
     pub fn new(wake: impl Fn() + Send + 'static) -> Self {
+        Self::with_backend(wake, || Backend::new(Box::new(Keychain)))
+    }
+    fn with_backend(
+        wake: impl Fn() + Send + 'static,
+        create: impl FnOnce() -> Result<Backend> + Send + 'static,
+    ) -> Self {
         let apps = crate::app_routes::Shared::default();
         let worker_apps = apps.clone();
         let (sender, requests) = mpsc::sync_channel(2);
         let (responses, events) = mpsc::channel();
         thread::spawn(move || {
-            let mut backend = match Backend::new(Box::new(Keychain)) {
+            let mut backend = match create() {
                 Ok(b) => b,
                 Err(e) => {
                     let _ = responses.send(Event::Error(e));
@@ -824,7 +853,13 @@ impl CloudWorker {
                     .login
                     .as_ref()
                     .map(|p| p.next.saturating_duration_since(Instant::now()))
-                    .unwrap_or(Duration::from_secs(86_400));
+                    .unwrap_or(Duration::from_secs(86_400))
+                    .min(
+                        backend
+                            .app_check
+                            .map(|next| next.saturating_duration_since(Instant::now()))
+                            .unwrap_or(Duration::from_secs(86_400)),
+                    );
                 let result = match requests.recv_timeout(wait) {
                     Ok((Action::Return(plan), cancel)) => backend
                         .return_machine(
@@ -863,7 +898,17 @@ impl CloudWorker {
                         )
                         .map(Some),
                     Ok((action, _)) => backend.act(action).map(Some),
-                    Err(mpsc::RecvTimeoutError::Timeout) => backend.poll_login(),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if backend
+                            .login
+                            .as_ref()
+                            .is_some_and(|login| Instant::now() >= login.next)
+                        {
+                            backend.poll_login()
+                        } else {
+                            Ok(None)
+                        }
+                    }
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 };
                 match result {
@@ -881,6 +926,19 @@ impl CloudWorker {
                         }
                         wake();
                     }
+                }
+                if backend.app_check.is_some_and(|next| Instant::now() >= next) {
+                    backend.maintain_cloud_apps();
+                }
+                if backend.app_status != backend.app_sent {
+                    backend.app_sent = backend.app_status.clone();
+                    if responses
+                        .send(Event::CloudApps(backend.app_status.clone()))
+                        .is_err()
+                    {
+                        break;
+                    }
+                    wake();
                 }
             }
         });
