@@ -72,6 +72,8 @@ pub enum Action {
     Move(Box<crate::machine_transfer::Plan>),
     InspectMove(String),
     ContinueMove(String),
+    ListMoves(usize),
+    LoadMove(String),
     Restore,
     UseCli,
     Login,
@@ -127,6 +129,8 @@ pub enum Event {
     MoveProgress(String),
     MoveFinished(Box<crate::machine_transfer::Record>),
     MoveInspected(Box<crate::machine_transfer::Recovery>),
+    MovesListed(crate::machine_transfer::History),
+    MoveLoaded(Box<crate::machine_transfer::Record>),
     SignedOut,
     Device {
         code: String,
@@ -520,6 +524,14 @@ impl Backend {
                 tenant,
             } => self.prepare_move(runtime, name, tenant),
             Action::InspectMove(id) => self.inspect_move(&id),
+            Action::ListMoves(offset) => {
+                crate::machine_transfer::history_in(&self.transfer_root, offset)
+                    .map(Event::MovesListed)
+            }
+            Action::LoadMove(id) => {
+                crate::machine_transfer::Journal::load(self.transfer_root.clone(), &id)
+                    .map(|(_, record)| Event::MoveLoaded(Box::new(record)))
+            }
             Action::Move(_) | Action::ContinueMove(_) => {
                 Err("Transfer must run on the cloud worker.".into())
             }

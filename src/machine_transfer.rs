@@ -1,4 +1,8 @@
 //! Local-to-cloud transfer identity and durable, credential-free progress.
+mod history;
+pub(crate) use history::history_in;
+pub use history::{History, HistoryEntry};
+
 use crate::{
     model::Operation,
     runtime::{Runtime, capture},

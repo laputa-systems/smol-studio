@@ -1,6 +1,6 @@
 use super::*;
 use smol_studio::{
-    machine_transfer::{self, Plan, Record, Recovery},
+    machine_transfer::{self, History, Plan, Record, Recovery},
     runtime::Runtime,
 };
 
@@ -13,6 +13,8 @@ pub(super) struct View {
     pub recovery: Option<Recovery>,
     pub stage: String,
     pub error: Option<String>,
+    pub history_open: bool,
+    pub history: Option<History>,
 }
 impl View {
     pub fn restore() -> Self {
@@ -47,9 +49,19 @@ impl CloudView {
         });
     }
     pub fn transfer_status_button(&mut self, ui: &mut egui::Ui) {
-        if self.transfer.record.is_some() && ui.button("Last transfer").clicked() {
+        if ui
+            .add_enabled(!self.pending, egui::Button::new("Transfers"))
+            .clicked()
+        {
             self.transfer.open = true;
+            self.show_transfer_history(0);
         }
+    }
+    fn show_transfer_history(&mut self, offset: usize) {
+        self.transfer.history_open = true;
+        self.transfer.error = None;
+        self.transfer.stage = "Loading saved transfers…".into();
+        self.send(Action::ListMoves(offset));
     }
     pub(super) fn transfer_dialog(&mut self, ctx: &egui::Context) {
         if !self.transfer.open {
@@ -60,27 +72,52 @@ impl CloudView {
         let mut begin = false;
         let mut close = false;
         let mut recovery_action = None;
-        let mut window = egui::Window::new("Move to cloud")
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .default_width(480.0)
-            .resizable(false)
-            .collapsible(false);
+        let mut history_page = None;
+        let mut window = egui::Window::new(if view.history_open {
+            "Transfers"
+        } else {
+            "Move to cloud"
+        })
+        .id(egui::Id::unique("machine-transfer"))
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .default_width(480.0)
+        .resizable(false)
+        .collapsible(false);
         if !view.busy {
             window = window.open(&mut open);
         }
         window.show(ctx, |ui| {
             ui.add_space(8.0);
             egui::ScrollArea::vertical()
-                .id_salt("transfer-review")
+                .id_salt((
+                    "transfer-review",
+                    view.history_open,
+                    view.history.as_ref().map(|h| h.offset),
+                    view.record.as_ref().map(|r| r.id.clone()),
+                ))
                 .max_height((ctx.content_rect().height() - 260.0).max(180.0))
                 .show(ui, |ui| {
-                    let has_record = view.record.is_some();
-                    if let Some(plan) = view
-                        .plan
-                        .as_mut()
-                        .or_else(|| view.record.as_mut().map(|r| &mut r.plan))
-                    {
-                        draw_plan(ui, plan, has_record, view.busy);
+                    if view.history_open {
+                        if let Some(history) = &view.history
+                            && let Some(id) = draw_history(ui, history, !self.pending)
+                        {
+                            recovery_action = Some(Action::LoadMove(id));
+                        }
+                    } else {
+                        let has_record = view.record.is_some();
+                        if let Some(plan) = view
+                            .plan
+                            .as_mut()
+                            .or_else(|| view.record.as_mut().map(|r| &mut r.plan))
+                        {
+                            draw_plan(ui, plan, has_record, view.busy);
+                        }
+                        if let Some(record) = &view.record {
+                            draw_record(ui, record);
+                        }
+                        if let Some(recovery) = &view.recovery {
+                            draw_recovery(ui, recovery);
+                        }
                     }
                     if view.busy {
                         ui.add_space(12.0);
@@ -89,17 +126,15 @@ impl CloudView {
                             ui.label(&view.stage);
                         });
                     }
-                    if let Some(record) = &view.record {
-                        draw_record(ui, record);
-                    }
-                    if let Some(recovery) = &view.recovery {
-                        draw_recovery(ui, recovery);
-                    }
                     if let Some(error) = &view.error {
                         ui.push_id("transfer-request-error", |ui| {
                             design::error_notice(
                                 ui,
-                                "Cannot complete this transfer request.",
+                                if view.history_open {
+                                    "Cannot load saved transfers."
+                                } else {
+                                    "Cannot complete this transfer request."
+                                },
                                 error,
                             )
                         });
@@ -109,7 +144,47 @@ impl CloudView {
             ui.separator();
             ui.add_space(8.0);
             ui.horizontal(|ui| {
+                if !view.history_open
+                    && view.plan.is_none()
+                    && ui
+                        .add_enabled(!self.pending, egui::Button::new("All transfers"))
+                        .clicked()
+                {
+                    history_page = Some(0);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if view.history_open {
+                        close = ui
+                            .add_enabled(!view.busy, egui::Button::new("Done"))
+                            .clicked();
+                        if ui
+                            .add_enabled(!self.pending, egui::Button::new("Refresh"))
+                            .clicked()
+                        {
+                            history_page = Some(0);
+                        }
+                        if let Some(history) = &view.history {
+                            if ui
+                                .add_enabled(
+                                    !self.pending && history.next().is_some(),
+                                    egui::Button::new("Next"),
+                                )
+                                .clicked()
+                            {
+                                history_page = history.next();
+                            }
+                            if ui
+                                .add_enabled(
+                                    !self.pending && history.previous().is_some(),
+                                    egui::Button::new("Previous"),
+                                )
+                                .clicked()
+                            {
+                                history_page = history.previous();
+                            }
+                        }
+                        return;
+                    }
                     if view.record.is_none() && view.plan.is_some() {
                         let valid = view.plan.as_ref().is_some_and(|p| {
                             machine_transfer::validate_name(&p.cloud_name).is_ok()
@@ -158,7 +233,9 @@ impl CloudView {
         });
         view.open = open && !close;
         self.transfer = view;
-        if let Some(action) = recovery_action {
+        if let Some(offset) = history_page {
+            self.show_transfer_history(offset);
+        } else if let Some(action) = recovery_action {
             self.transfer.error = None;
             self.transfer.stage = "Checking the saved transfer…".into();
             self.send(action);
@@ -168,6 +245,86 @@ impl CloudView {
             self.send(Action::Move(Box::new(plan)));
         }
     }
+}
+
+fn draw_history(ui: &mut egui::Ui, history: &History, enabled: bool) -> Option<String> {
+    let mut selected = None;
+    if history.total == 0 {
+        ui.label(design::heading("No transfers yet", 15.0));
+        ui.label("Move a local machine to the cloud from its Overview tab. Saved transfers will appear here.");
+        return None;
+    }
+    ui.label(format!(
+        "{}–{} of {} transfers · Most recently updated first",
+        history.offset + 1,
+        history.offset + history.entries.len(),
+        history.total
+    ));
+    ui.label(
+        RichText::new(
+            "Saved history from this computer. Check status to see where work is running now.",
+        )
+        .size(12.0)
+        .color(design::palette(ui).muted),
+    );
+    ui.add_space(8.0);
+    for entry in &history.entries {
+        ui.push_id(&entry.id, |ui| {
+            design::card(ui.ctx()).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                match &entry.record {
+                    Ok(record) => {
+                        ui.horizontal(|ui| {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ui.add_enabled(enabled, egui::Button::new("Open")).clicked()
+                                    {
+                                        selected = Some(entry.id.clone());
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::left_to_right(egui::Align::Center),
+                                        |ui| {
+                                            ui.add(
+                                                egui::Label::new(design::heading(
+                                                    &record.plan.source.name,
+                                                    14.0,
+                                                ))
+                                                .wrap(),
+                                            );
+                                        },
+                                    );
+                                },
+                            );
+                        });
+                        ui.label(format!(
+                            "{} · {}",
+                            record.plan.account_label, record.plan.cloud_name
+                        ));
+                        ui.label(if record.complete {
+                            "Move completed"
+                        } else {
+                            "Needs attention"
+                        });
+                        if !record.complete {
+                            ui.label(format!("Last saved step: {}", record.stage));
+                        }
+                        ui.label(
+                            RichText::new(&entry.id)
+                                .size(11.0)
+                                .color(design::palette(ui).muted),
+                        );
+                    }
+                    Err(error) => {
+                        ui.label(&entry.id);
+                        design::error_notice(ui, "This transfer record could not be read.", error);
+                    }
+                }
+            });
+        });
+        ui.add_space(8.0);
+    }
+    selected
 }
 
 fn draw_plan(ui: &mut egui::Ui, plan: &mut Plan, recorded: bool, busy: bool) {

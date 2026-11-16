@@ -220,3 +220,45 @@ fn recovery_loads_legacy_identity_and_refuses_path_or_record_mismatch() {
     fs::write(&path, value.to_string()).unwrap();
     assert!(Journal::load(b.transfer_root, &record.id).is_err());
 }
+
+#[test]
+fn history_and_open_work_signed_out_and_reload_the_selected_record() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut b, original) = owned(
+        root.path(),
+        "http://127.0.0.1:9",
+        "Starting cloud machine",
+        true,
+    );
+    let mut newer = Record::new(original.plan.clone());
+    newer.plan.account = "another-account".into();
+    Journal::create_in(b.transfer_root.clone(), &mut newer).unwrap();
+    let commands_before = fs::read(root.path().join("commands")).unwrap();
+    b.session = None;
+    b.cli = None;
+    let history = match b.act(Action::ListMoves(0)).unwrap() {
+        Event::MovesListed(h) => h,
+        _ => panic!("history missing"),
+    };
+    assert_eq!(history.total, 2);
+    assert!(history.entries.iter().any(|e| e.id == original.id));
+    // Opening a row must load the current journal, not the list's cached record.
+    let (journal, mut changed) = Journal::load(b.transfer_root.clone(), &original.id).unwrap();
+    changed.error = Some("Changed after history was read".into());
+    journal.save(&changed).unwrap();
+    let loaded = match b.act(Action::LoadMove(original.id.clone())).unwrap() {
+        Event::MoveLoaded(r) => r,
+        _ => panic!("selected transfer missing"),
+    };
+    assert_eq!(loaded.id, original.id);
+    assert_eq!(loaded.plan.account, "t-team");
+    assert_eq!(
+        loaded.error.as_deref(),
+        Some("Changed after history was read")
+    );
+    assert_eq!(
+        fs::read(root.path().join("commands")).unwrap(),
+        commands_before
+    );
+    assert_eq!(super::journal(&b.transfer_root).id, newer.id);
+}

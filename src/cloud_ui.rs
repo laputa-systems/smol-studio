@@ -115,6 +115,8 @@ impl CloudView {
                 | Action::Move(_)
                 | Action::InspectMove(_)
                 | Action::ContinueMove(_)
+                | Action::ListMoves(_)
+                | Action::LoadMove(_)
         );
         let recovering = matches!(action, Action::InspectMove(_) | Action::ContinueMove(_));
         let creating = matches!(action, Action::Create { .. });
@@ -179,6 +181,18 @@ impl CloudView {
                 Event::MoveProgress(_) => unreachable!(),
                 Event::MovePrepared(plan) => {
                     self.transfer.plan = Some(*plan);
+                    self.transfer.stage.clear();
+                }
+                Event::MovesListed(history) => {
+                    self.transfer.history = Some(history);
+                    self.transfer.stage.clear();
+                }
+                Event::MoveLoaded(record) => {
+                    self.transfer.record = Some(*record);
+                    self.transfer.plan = None;
+                    self.transfer.recovery = None;
+                    self.transfer.history_open = false;
+                    self.transfer.error = None;
                     self.transfer.stage.clear();
                 }
                 Event::MoveInspected(recovery) => {
