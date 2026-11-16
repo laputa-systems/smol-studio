@@ -128,6 +128,7 @@ fn interrupted(root: &Path, url: &str, configured: bool) -> (Backend, Record) {
     record.checkpoint_file = Some(root.join("saved.checkpoint"));
     record.checkpoint_id = Some("ckpt-owned".into());
     record.machine_id = Some("mach-owned".into());
+    record.restore_request_id = Some("restore-owned".into());
     record.ports_configured = configured;
     let mut b = backend(url);
     b.transfer_root = root.join("journal");
@@ -140,6 +141,7 @@ fn lost_port_update_reply_is_reconciled_without_republishing() {
     let root = tempfile::tempdir().unwrap();
     let (url, requests, join) = server(vec![
         (200, identity("t-team")),
+        (200, super::recovery::receipt(Some("ckpt-owned"))),
         (200, app("stopped", &[8080])),
         (200, checkpoint().to_string()),
         (200, app("stopped", &[8080])),
@@ -168,6 +170,7 @@ fn recovery_does_not_overwrite_removed_or_edited_ports() {
         let root = tempfile::tempdir().unwrap();
         let (url, requests, join) = server(vec![
             (200, identity("t-team")),
+            (200, super::recovery::receipt(Some("ckpt-owned"))),
             (200, app("stopped", &[8080])),
             (200, checkpoint().to_string()),
             (200, app("stopped", &ports)),
@@ -186,6 +189,7 @@ fn inspection_disables_continuation_when_the_cloud_ports_changed() {
     let root = tempfile::tempdir().unwrap();
     let (url, requests, join) = server(vec![
         (200, identity("t-team")),
+        (200, super::recovery::receipt(Some("ckpt-owned"))),
         (200, app("stopped", &[9090])),
         (200, checkpoint().to_string()),
     ]);

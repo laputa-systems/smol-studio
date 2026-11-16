@@ -8,7 +8,7 @@ impl Backend {
             .map(|state| Event::MoveInspected(Box::new(state)))
     }
 
-    fn inspect_move_record(&mut self, record: Record) -> Result<Recovery> {
+    fn inspect_move_record(&mut self, mut record: Record) -> Result<Recovery> {
         if record.kept_local {
             return Ok(Recovery {
                 local: "Kept locally; check the machine in Machines".into(),
@@ -35,6 +35,37 @@ impl Backend {
             .ok_or_else(|| "No local checkpoint path was recorded; inspect the local machine before continuing.".to_string())
             .and_then(|path| transfer::ensure_paused(&record.plan, path));
         let client = self.transfer_client(&record.plan)?;
+        let receipt = if !record.complete
+            && let (Some(checkpoint), Some(key)) =
+                (&record.checkpoint_id, &record.restore_request_id)
+        {
+            match client.checkpoint_restore(checkpoint, key) {
+                Ok(receipt) => {
+                    if record
+                        .machine_id
+                        .as_ref()
+                        .is_some_and(|id| *id != receipt.machine_id)
+                    {
+                        return Err(
+                            "The restore receipt identifies a different cloud machine.".into()
+                        );
+                    }
+                    if record.machine_id.is_none() {
+                        record.machine_id = Some(receipt.machine_id.clone());
+                        // Persist the recovered identity before presenting or performing
+                        // any continuation; a later crash must not lose ownership again.
+                        Journal::load(self.transfer_root.clone(), &record.id)?
+                            .0
+                            .save(&record)?;
+                    }
+                    Some(receipt)
+                }
+                Err(e) if e.status() == Some(404) => None,
+                Err(e) => return Err(cloud_error(e)),
+            }
+        } else {
+            None
+        };
         let machine = if let Some(id) = &record.machine_id {
             match client.machine(id) {
                 Ok(machine) if machine.id == *id => Some(machine),
@@ -64,7 +95,9 @@ impl Backend {
             (None, "This transfer already completed; use the machine's normal controls for later lifecycle changes.".to_string())
         } else if let Some(machine) = &machine {
             match machine.state.as_str() {
-                "stopped" => (Some(Continuation::Start), "Continue by starting the recorded cloud machine; no second machine will be created.".into()),
+                "stopped" if receipt.as_ref().is_some_and(|r| r.pending_checkpoint_id == record.checkpoint_id) => (Some(Continuation::Start), "Continue by starting the restored cloud machine from its saved execution; no second machine will be created.".into()),
+                "stopped" => (None, "Cloud has not confirmed that this stopped machine still holds the saved execution. It will not be started as a fresh machine; check again or inspect it in Machines.".into()),
+                _ if record.restore_request_id.is_some() && receipt.is_none() => (None, "Cloud has not confirmed the restore receipt yet. Check again; recovery will not create another machine or resume the local source.".into()),
                 "started" | "starting" => (Some(Continuation::Observe), "Continue by checking readiness of the recorded cloud machine; its start request will not be repeated.".into()),
                 _ => (None, "The cloud machine is changing state or needs a different lifecycle action; check again or inspect it in Machines.".into()),
             }
@@ -77,7 +110,11 @@ impl Backend {
         {
             (Some(Continuation::Restore), "The checkpoint is available and no restore was attempted; continue by creating and starting the cloud machine.".into())
         } else if record.stage == "Restoring in cloud" {
-            (None, "The restore reply was lost before its machine ID was saved; check cloud inventory before any new restore, because the first request may still finish.".into())
+            (None, if record.restore_request_id.is_some() {
+                "Cloud has not confirmed the restore receipt yet. Check again; the original request may still finish, so recovery will not create another machine or resume the local source."
+            } else {
+                "The restore reply was lost before its machine ID was saved, and this older transfer has no recovery key. Recovery cannot safely identify its machine."
+            }.into())
         } else {
             (None, "The upload or pause did not reach a recoverable step; the saved IDs remain available for inspection and cleanup.".into())
         };
@@ -186,7 +223,7 @@ impl Backend {
                     "A cloud machine now uses this name; inspect it before continuing.".into(),
                 );
             }
-            stage(record, journal, report, "Restoring in cloud")?;
+            stage_restore(record, journal, report)?;
             let checkpoint = record
                 .checkpoint_id
                 .as_deref()
@@ -204,7 +241,15 @@ impl Backend {
                 cidrs: vec![],
             };
             let machine = client
-                .restore_checkpoint_with_network(checkpoint, &record.plan.cloud_name, &network)
+                .restore_checkpoint_tracked(
+                    checkpoint,
+                    &record.plan.cloud_name,
+                    &network,
+                    record
+                        .restore_request_id
+                        .as_deref()
+                        .ok_or("Missing restore recovery key.")?,
+                )
                 .map_err(cloud_error)?;
             record.machine_id = Some(machine.id);
         }

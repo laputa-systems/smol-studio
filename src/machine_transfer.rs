@@ -67,6 +67,9 @@ pub struct Record {
     pub checkpoint_file: Option<PathBuf>,
     pub checkpoint_id: Option<String>,
     pub machine_id: Option<String>,
+    /// Persisted before restore submission; absent on older transfer journals.
+    #[serde(default)]
+    pub restore_request_id: Option<String>,
     pub complete: bool,
     #[serde(default)]
     pub stopped: bool,
@@ -91,6 +94,7 @@ impl Record {
             checkpoint_file: None,
             checkpoint_id: None,
             machine_id: None,
+            restore_request_id: None,
             complete: false,
             stopped: false,
             upload_removed: false,

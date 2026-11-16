@@ -141,7 +141,7 @@ impl Backend {
         if stop_requested(record, journal, cancel)? {
             return Ok(());
         }
-        stage(record, journal, report, "Restoring in cloud")?;
+        stage_restore(record, journal, report)?;
         let network = smol_cloud::types::Network {
             mode: Some(
                 if record.plan.outbound {
@@ -156,10 +156,14 @@ impl Backend {
         };
         let machine = self
             .transfer_client(&record.plan)?
-            .restore_checkpoint_with_network(
+            .restore_checkpoint_tracked(
                 &upload.checkpoint.id,
                 &record.plan.cloud_name,
                 &network,
+                record
+                    .restore_request_id
+                    .as_deref()
+                    .ok_or("Missing restore recovery key.")?,
             )
             .map_err(cloud_error)?;
         record.machine_id = Some(machine.id.clone());
@@ -192,6 +196,19 @@ impl Backend {
         Ok(())
     }
 }
+fn stage_restore(
+    record: &mut Record,
+    journal: &Journal,
+    report: &mut dyn FnMut(String),
+) -> Result<()> {
+    if record.restore_request_id.is_none() {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).map_err(|_| "Cannot allocate a restore recovery key.")?;
+        record.restore_request_id = Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect());
+    }
+    stage(record, journal, report, "Restoring in cloud")
+}
+
 fn stop_requested(
     record: &mut Record,
     journal: &Journal,
