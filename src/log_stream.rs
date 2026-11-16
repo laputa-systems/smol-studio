@@ -415,8 +415,48 @@ impl Drop for LogStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
     use std::time::{Duration, Instant};
+
+    #[cfg(windows)]
+    fn windows_command(script: &str) -> Command {
+        let mut command = Command::new("powershell.exe");
+        command.args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            script,
+        ]);
+        command
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_process_wait_drains_output_and_retains_exit_status() {
+        let command = windows_command(
+            "[Console]::Out.Write('final-output'); [Console]::Error.Write('final-error'); exit 7",
+        );
+        let stream = LogStream::spawn(command, || {}).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut revision = 0;
+        loop {
+            if let Some(snapshot) = stream.snapshot_after(revision) {
+                revision = snapshot.revision;
+                match snapshot.status {
+                    Status::Finished(code) => {
+                        assert_eq!(code, 7);
+                        assert!(snapshot.text.contains("final-output"));
+                        assert!(snapshot.text.contains("final-error"));
+                        break;
+                    }
+                    Status::Failed(error) => panic!("Windows process wait failed: {error}"),
+                    Status::Following => {}
+                }
+            }
+            assert!(Instant::now() < deadline, "Windows reader did not complete");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
 
     #[test]
     fn project_reader_pins_identity_without_loading_files_or_inheriting_overrides() {
@@ -589,15 +629,21 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     #[test]
     fn dropping_a_live_reader_kills_and_reaps_its_process() {
-        let mut command = Command::new("sh");
-        command.args(["-c", "echo ready; sleep 60"]);
+        #[cfg(unix)]
+        let command = {
+            let mut command = Command::new("sh");
+            command.args(["-c", "echo ready; sleep 60"]);
+            command
+        };
+        #[cfg(windows)]
+        let command =
+            windows_command("[Console]::Out.Write('ready'); [Threading.Thread]::Sleep(60000)");
         let stream = LogStream::spawn(command, || {}).unwrap();
         let child = stream.child.clone();
         let state = stream.state.clone();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(15);
         while state.lock().unwrap().bytes.is_empty() {
             assert!(Instant::now() < deadline);
             thread::sleep(Duration::from_millis(10));
