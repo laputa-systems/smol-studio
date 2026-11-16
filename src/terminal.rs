@@ -110,11 +110,11 @@ impl Terminal {
     }
     pub fn container(id: &str, wake: impl Fn() + Send + Sync + 'static) -> Result<Self, String> {
         crate::docker::validate_container_id(id)?;
-        let mut command = CommandBuilder::new(crate::runtime::find_tool(if cfg!(windows) {
-            "docker.exe"
-        } else {
-            "docker"
-        }));
+        let cli = crate::docker_cli::executable();
+        let mut command = CommandBuilder::new(&cli);
+        if let Some(path) = crate::docker_cli::helper_path(&cli) {
+            command.env("PATH", path);
+        }
         command.args([
             "--context",
             "smol",

@@ -48,11 +48,7 @@ pub struct Poll {
 }
 
 fn event_command() -> Command {
-    let mut command = Command::new(crate::runtime::find_tool(if cfg!(windows) {
-        "docker.exe"
-    } else {
-        "docker"
-    }));
+    let mut command = crate::docker_cli::command();
     let since = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

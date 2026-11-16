@@ -98,11 +98,7 @@ impl LogStream {
 
     pub fn container(id: &str, wake: impl Fn() + Send + Sync + 'static) -> Result<Self, String> {
         crate::docker::validate_container_id(id)?;
-        let mut command = Command::new(crate::runtime::find_tool(if cfg!(windows) {
-            "docker.exe"
-        } else {
-            "docker"
-        }));
+        let mut command = crate::docker_cli::command();
         command.args([
             "--context",
             "smol",

@@ -414,11 +414,7 @@ fn execute_with_progress(
         }
         command.arg("engine");
     } else {
-        command = Command::new(crate::runtime::find_tool(if cfg!(windows) {
-            "docker.exe"
-        } else {
-            "docker"
-        }));
+        command = crate::docker_cli::command();
         command.args(docker_args(action)?);
         // Docker's explicit context wins; remove environment ambiguity as well.
         command
@@ -664,23 +660,9 @@ fn project_action(
 }
 
 pub(crate) fn docker_command() -> Command {
-    let mut command = Command::new(crate::runtime::find_tool(if cfg!(windows) {
-        "docker.exe"
-    } else {
-        "docker"
-    }));
-    command
-        .env_remove("DOCKER_HOST")
-        .env_remove("DOCKER_CONTEXT")
-        .env("NO_COLOR", "1")
-        .env("RUST_LOG", "error");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    command
+    crate::docker_cli::command()
 }
+
 pub struct DockerWorker {
     sender: Option<mpsc::SyncSender<Work>>,
     pub events: mpsc::Receiver<Completion>,

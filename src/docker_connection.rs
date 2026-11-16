@@ -1,5 +1,5 @@
 //! Bounded, read-only checks against the explicitly selected Smol Docker context.
-use crate::runtime::{capture, find_tool};
+use crate::runtime::capture;
 use serde::Deserialize;
 use std::{path::Path, process::Command, sync::atomic::AtomicBool, time::Duration};
 
@@ -88,27 +88,11 @@ fn server(report: &mut Connection, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 fn command(cli: &Path) -> Command {
-    let mut command = Command::new(cli);
-    command
-        .env_remove("DOCKER_HOST")
-        .env_remove("DOCKER_CONTEXT")
-        .env("NO_COLOR", "1");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    command
+    crate::docker_cli::with_executable(cli)
 }
+
 pub fn check(shutdown: &AtomicBool) -> Connection {
-    check_with(
-        &find_tool(if cfg!(windows) {
-            "docker.exe"
-        } else {
-            "docker"
-        }),
-        shutdown,
-    )
+    check_with(&crate::docker_cli::executable(), shutdown)
 }
 fn check_with(cli: &Path, shutdown: &AtomicBool) -> Connection {
     let mut report = Connection {
