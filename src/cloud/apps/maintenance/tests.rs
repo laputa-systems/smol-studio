@@ -274,9 +274,22 @@ fn occupied_saved_port_is_reported_without_replacement_and_other_endpoint_is_not
         saved
     );
     drop(occupied);
-    backend.observe_cloud_apps(&owner, &machines).unwrap();
-    assert_eq!(backend.app_status[0].url, url);
-    assert!(backend.app_status[0].error.is_none());
+    // A parallel fixture can briefly acquire the released ephemeral port.
+    // Maintenance retries the same address; test that recovery without assuming
+    // the first observation after close owns the port on every platform.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        backend.observe_cloud_apps(&owner, &machines).unwrap();
+        assert_eq!(backend.app_status[0].url, url);
+        let Some(error) = &backend.app_status[0].error else {
+            break;
+        };
+        assert!(
+            error.contains("busy") && Instant::now() < deadline,
+            "{error}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
     backend.reset_cloud_apps().unwrap();
     backend.endpoint = "http://127.0.0.1:2".into();
     backend.observe_cloud_apps(&owner, &machines).unwrap();

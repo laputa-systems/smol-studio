@@ -7,6 +7,27 @@ use super::*;
 use crate::machine_transfer::{self as transfer, Journal, Plan, Record};
 
 impl Backend {
+    fn start_move_execution(&mut self, record: &Record) -> Result<()> {
+        let checkpoint = record
+            .checkpoint_id
+            .as_deref()
+            .ok_or("Missing checkpoint ID.")?;
+        let request = record.restore_request_id.as_deref().ok_or("This older transfer has no restore recovery key; it cannot be started safely by recovery.")?;
+        let id = record
+            .machine_id
+            .as_deref()
+            .ok_or("Missing cloud machine ID.")?;
+        let machine = self
+            .transfer_client(&record.plan)?
+            .start_checkpoint_restore(checkpoint, request)
+            .map_err(cloud_error)?;
+        if machine.id != id {
+            return Err(
+                "Cloud returned a different machine after starting the saved execution.".into(),
+            );
+        }
+        Ok(())
+    }
     pub(super) fn transfer_client(&mut self, plan: &Plan) -> Result<smol_cloud::blocking::Client> {
         if self.endpoint != plan.endpoint {
             return Err("The cloud endpoint changed. Review the move again.".into());
@@ -178,9 +199,7 @@ impl Backend {
             return Ok(());
         }
         transfer::ensure_paused(&record.plan, &path)?;
-        self.transfer_client(&record.plan)?
-            .start_ready(&machine.id)
-            .map_err(cloud_error)?;
+        self.start_move_execution(record)?;
         self.transfer_client(&record.plan)?
             .wait_until_ready(
                 &machine.id,

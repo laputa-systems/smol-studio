@@ -95,8 +95,8 @@ impl Backend {
             (None, "This transfer already completed; use the machine's normal controls for later lifecycle changes.".to_string())
         } else if let Some(machine) = &machine {
             match machine.state.as_str() {
-                "stopped" if receipt.as_ref().is_some_and(|r| r.pending_checkpoint_id == record.checkpoint_id) => (Some(Continuation::Start), "Continue by starting the restored cloud machine from its saved execution; no second machine will be created.".into()),
-                "stopped" => (None, "Cloud has not confirmed that this stopped machine still holds the saved execution. It will not be started as a fresh machine; check again or inspect it in Machines.".into()),
+                "stopped" | "error" if receipt.as_ref().is_some_and(|r| r.pending_checkpoint_id == record.checkpoint_id) => (Some(Continuation::Start), "Continue by starting the restored cloud machine from its saved execution; no second machine will be created.".into()),
+                "stopped" | "error" => (None, "Cloud has not confirmed that this machine still holds the saved execution. It will not be started as a fresh machine; check again or inspect it in Machines.".into()),
                 _ if record.restore_request_id.is_some() && receipt.is_none() => (None, "Cloud has not confirmed the restore receipt yet. Check again; recovery will not create another machine or resume the local source.".into()),
                 "started" | "starting" => (Some(Continuation::Observe), "Continue by checking readiness of the recorded cloud machine; its start request will not be repeated.".into()),
                 _ => (None, "The cloud machine is changing state or needs a different lifecycle action; check again or inspect it in Machines.".into()),
@@ -262,9 +262,7 @@ impl Backend {
         if continuation != Continuation::Observe {
             stage(record, journal, report, "Starting cloud machine")?;
             transfer::ensure_paused(&record.plan, &path)?;
-            self.transfer_client(&record.plan)?
-                .start_ready(&id)
-                .map_err(cloud_error)?;
+            self.start_move_execution(record)?;
         }
         stage(record, journal, report, "Checking cloud readiness")?;
         self.transfer_client(&record.plan)?

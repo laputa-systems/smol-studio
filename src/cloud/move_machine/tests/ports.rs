@@ -34,7 +34,7 @@ fn move_preserves_guest_ports_and_records_a_browser_url_after_readiness() {
         (201, app("stopped", &[])),
         (200, app("stopped", &[])),
         (200, app("stopped", &[8080])),
-        (204, String::new()),
+        (200, app("started", &[8080])),
         (200, app("started", &[8080])),
         (200, app("started", &[8080])),
         (200, json!({"subject":"test","tenantId":"t-team","tenantStatus":"active","scopes":["machine:read","machine:exec"]}).to_string()),
@@ -86,7 +86,14 @@ fn move_preserves_guest_ports_and_records_a_browser_url_after_readiness() {
         serde_json::from_str::<Value>(rows[6].split("\r\n\r\n").nth(1).unwrap()).unwrap(),
         json!({"ports":[{"port":8080}]})
     );
-    assert!(rows[7].starts_with("POST /v1/machines/mach-owned/start?"));
+    assert!(rows[7].starts_with("POST /v1/checkpoints/ckpt-owned/restores/"));
+    assert!(
+        rows[7]
+            .split("\r\n")
+            .next()
+            .unwrap()
+            .ends_with("/start HTTP/1.1")
+    );
 }
 
 #[test]
@@ -117,7 +124,7 @@ fn failed_port_publication_retains_ownership_without_starting() {
     transfer::ensure_paused(&record.plan, record.checkpoint_file.as_deref().unwrap()).unwrap();
     join.join().unwrap();
     object_join.join().unwrap();
-    assert!(!requests.try_iter().any(|row| row.contains("/start?")));
+    assert!(!requests.try_iter().any(|row| row.contains("/start ")));
 }
 
 fn interrupted(root: &Path, url: &str, configured: bool) -> (Backend, Record) {
@@ -145,7 +152,7 @@ fn lost_port_update_reply_is_reconciled_without_republishing() {
         (200, app("stopped", &[8080])),
         (200, checkpoint().to_string()),
         (200, app("stopped", &[8080])),
-        (204, String::new()),
+        (200, app("started", &[8080])),
         (200, app("started", &[8080])),
         (200, app("started", &[8080])),
     ]);

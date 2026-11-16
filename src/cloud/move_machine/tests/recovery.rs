@@ -36,27 +36,31 @@ fn inspected(event: Event) -> transfer::Recovery {
 
 #[test]
 fn interrupted_start_uses_the_owned_machine_and_saves_completion() {
-    let root = tempfile::tempdir().unwrap();
-    let (url, requests, join) = server(vec![
-        (200, identity("t-team")),
-        (200, receipt(Some("ckpt-owned"))),
-        (200, machine("stopped")),
-        (200, checkpoint().to_string()),
-        (204, String::new()),
-        (200, machine("started")),
-    ]);
-    let (mut b, saved) = owned(root.path(), &url, "Starting cloud machine", true);
-    let saved = tracked(&b, &saved);
-    let record = finished(b.continue_move(&saved.id, &mut |_| {}).unwrap());
-    assert!(record.complete);
-    assert!(record.error.is_none());
-    assert_eq!(record.machine_id, saved.machine_id);
-    assert!(journal(&b.transfer_root).complete);
-    join.join().unwrap();
-    let rows: Vec<_> = requests.try_iter().collect();
-    requests_scoped(&rows);
-    assert_eq!(rows.iter().filter(|r| r.starts_with("POST ")).count(), 1);
-    assert!(rows[4].starts_with("POST /v1/machines/mach-owned/start?"));
+    for state in ["stopped", "error"] {
+        let root = tempfile::tempdir().unwrap();
+        let (url, requests, join) = server(vec![
+            (200, identity("t-team")),
+            (200, receipt(Some("ckpt-owned"))),
+            (200, machine(state)),
+            (200, checkpoint().to_string()),
+            (200, machine("started")),
+            (200, machine("started")),
+        ]);
+        let (mut b, saved) = owned(root.path(), &url, "Starting cloud machine", true);
+        let saved = tracked(&b, &saved);
+        let record = finished(b.continue_move(&saved.id, &mut |_| {}).unwrap());
+        assert!(record.complete);
+        assert!(record.error.is_none());
+        assert_eq!(record.machine_id, saved.machine_id);
+        assert!(journal(&b.transfer_root).complete);
+        join.join().unwrap();
+        let rows: Vec<_> = requests.try_iter().collect();
+        requests_scoped(&rows);
+        assert_eq!(rows.iter().filter(|r| r.starts_with("POST ")).count(), 1);
+        assert!(
+            rows[4].starts_with("POST /v1/checkpoints/ckpt-owned/restores/restore-owned/start ")
+        );
+    }
 }
 
 #[test]
@@ -103,7 +107,7 @@ fn lost_restore_reply_recovers_the_committed_identity_before_starting() {
         (200, receipt(Some("ckpt-owned"))),
         (200, machine("stopped")),
         (200, checkpoint().to_string()),
-        (204, String::new()),
+        (200, machine("started")),
         (200, machine("started")),
     ]);
     let (mut b, record) = owned(root.path(), &url, "Restoring in cloud", false);
@@ -129,7 +133,9 @@ fn lost_restore_reply_recovers_the_committed_identity_before_starting() {
     assert!(rows[1].starts_with("GET /v1/checkpoints/ckpt-owned/restores/restore-owned "));
     let mutations: Vec<_> = rows.iter().filter(|r| !r.starts_with("GET ")).collect();
     assert_eq!(mutations.len(), 1);
-    assert!(mutations[0].starts_with("POST /v1/machines/mach-owned/start?"));
+    assert!(
+        mutations[0].starts_with("POST /v1/checkpoints/ckpt-owned/restores/restore-owned/start ")
+    );
 }
 
 #[test]
@@ -232,6 +238,45 @@ fn a_receipt_cannot_replace_a_previously_recorded_machine() {
 }
 
 #[test]
+fn guarded_start_refusal_or_wrong_identity_never_falls_back_or_releases_the_source() {
+    for status in [200, 404, 409, 503] {
+        let root = tempfile::tempdir().unwrap();
+        let (url, requests, join) = server(vec![
+            (200, identity("t-team")),
+            (200, receipt(Some("ckpt-owned"))),
+            (200, machine("stopped")),
+            (200, checkpoint().to_string()),
+            (
+                status,
+                machine("started").replace("mach-owned", "mach-other"),
+            ),
+        ]);
+        let (mut b, record) = owned(root.path(), &url, "Starting cloud machine", true);
+        let record = tracked(&b, &record);
+        let result = finished(b.continue_move(&record.id, &mut |_| {}).unwrap());
+        assert!(!result.complete);
+        assert!(result.error.is_some());
+        assert_eq!(
+            journal(&b.transfer_root).machine_id.as_deref(),
+            Some("mach-owned")
+        );
+        transfer::ensure_paused(&record.plan, record.checkpoint_file.as_deref().unwrap()).unwrap();
+        join.join().unwrap();
+        let rows: Vec<_> = requests.try_iter().collect();
+        assert_eq!(rows.len(), 5);
+        assert!(
+            rows[4].starts_with("POST /v1/checkpoints/ckpt-owned/restores/restore-owned/start ")
+        );
+        assert!(!rows.iter().any(|r| r.starts_with("POST /v1/machines/")));
+        assert!(
+            !fs::read_to_string(root.path().join("commands"))
+                .unwrap()
+                .contains("resume")
+        );
+    }
+}
+
+#[test]
 fn validated_checkpoint_continues_once_and_records_new_machine_before_start() {
     let root = tempfile::tempdir().unwrap();
     let (url, requests, join) = server(vec![
@@ -239,7 +284,7 @@ fn validated_checkpoint_continues_once_and_records_new_machine_before_start() {
         (200, checkpoint().to_string()),
         (200, "[]".into()),
         (201, machine("stopped")),
-        (204, String::new()),
+        (200, machine("started")),
         (200, machine("started")),
     ]);
     let (mut b, record) = owned(root.path(), &url, "Validating cloud checkpoint", false);
@@ -321,7 +366,7 @@ fn local_resume_during_cloud_start_is_reported_without_destroying_either_copy() 
         (200, receipt(Some("ckpt-owned"))),
         (200, machine("stopped")),
         (200, checkpoint().to_string()),
-        (204, String::new()),
+        (200, machine("started")),
         (200, machine("started")),
     ]);
     let (mut b, record) = owned(root.path(), &url, "Starting cloud machine", true);

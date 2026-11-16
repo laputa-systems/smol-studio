@@ -114,7 +114,10 @@ fn reviewed_move_scopes_requests_and_records_ids_before_upload_and_start() {
             201,
             json!({"id":"mach-owned","state":"stopped"}).to_string(),
         ),
-        (204, String::new()),
+        (
+            200,
+            json!({"id":"mach-owned","state":"started","ready":true}).to_string(),
+        ),
         (
             200,
             json!({"id":"mach-owned","state":"started","ready":true}).to_string(),
@@ -134,6 +137,11 @@ fn reviewed_move_scopes_requests_and_records_ids_before_upload_and_start() {
                 if stage == "Starting cloud machine" {
                     assert_eq!(r.machine_id.as_deref(), Some("mach-owned"));
                 }
+                if stage == "Restoring in cloud" {
+                    let key = r.restore_request_id.as_deref().unwrap();
+                    assert_eq!(key.len(), 32);
+                    assert!(key.bytes().all(|b| b.is_ascii_hexdigit()));
+                }
             })
             .unwrap(),
     );
@@ -151,6 +159,11 @@ fn reviewed_move_scopes_requests_and_records_ids_before_upload_and_start() {
     assert_eq!(rows.len(), 7);
     requests_scoped(&rows);
     assert!(rows[4].contains("\"mode\":\"blocked\""));
+    let key = record.restore_request_id.as_deref().unwrap();
+    assert!(rows[4].contains(&format!("\"requestId\":\"{key}\"")));
+    assert!(rows[5].starts_with(&format!(
+        "POST /v1/checkpoints/ckpt-owned/restores/{key}/start "
+    )));
     let r = object_requests.recv().unwrap().to_lowercase();
     assert!(!r.contains("authorization:"));
     assert!(!r.contains("smol-tenant:"));
