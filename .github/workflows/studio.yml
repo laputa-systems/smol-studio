@@ -68,14 +68,31 @@ jobs:
             target/debug/smol-studio
             target/debug/smol-studio.exe
           if-no-files-found: error
+      - name: Locate native window test executable
+        if: runner.os == 'macOS'
+        run: |
+          python - <<'PY'
+          import json, os, pathlib, shutil, subprocess
+          output = subprocess.check_output([
+              'cargo', 'test', '--locked', '--test', 'desktop_menu',
+              '--no-run', '--message-format=json'], text=True)
+          artifacts = [json.loads(line) for line in output.splitlines()]
+          executables = [item['executable'] for item in artifacts
+              if item.get('reason') == 'compiler-artifact'
+              and item.get('target', {}).get('name') == 'desktop_menu'
+              and item.get('executable')]
+          if len(executables) != 1:
+              raise RuntimeError('Cargo did not report exactly one native menu test executable')
+          destination = pathlib.Path(os.environ['RUNNER_TEMP']) / 'studio-native-window-tests'
+          destination.mkdir()
+          shutil.copy2(executables[0], destination / 'desktop-menu')
+          PY
       - name: Preserve native window test executable
         if: runner.os == 'macOS'
         uses: actions/upload-artifact@v4
         with:
           name: studio-native-window-tests-${{ runner.arch }}
-          path: |
-            target/debug/deps/desktop_menu-*
-            !target/debug/deps/*.d
+          path: ${{ runner.temp }}/studio-native-window-tests/desktop-menu
           if-no-files-found: error
   linux-credentials-arm:
     runs-on: ubuntu-24.04-arm
