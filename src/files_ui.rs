@@ -608,7 +608,7 @@ impl FilesView {
                 } else if transfer.upload {
                     if self.container { "Copy a file from your computer into this container." } else { "Copy a file from your computer into this machine." }
                 } else if transfer.folder {
-                    "Save this container folder and its contents to your computer."
+                    "Save this folder and its contents to your computer."
                 } else {
                     "Save a copy of this file to your computer."
                 }).size(12.0).color(design::palette(ui).muted));
