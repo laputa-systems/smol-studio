@@ -310,6 +310,9 @@ impl DockerView {
             Some(Action::Files(smol_studio::files::Request::SaveFolder { .. })) => {
                 "Saving container folder…"
             }
+            Some(Action::Files(smol_studio::files::Request::UploadFolder { .. })) => {
+                "Uploading folder…"
+            }
             Some(Action::Files(_)) => "Transferring file…",
             Some(Action::Rename { .. }) => "Renaming container…",
             Some(Action::Logs(_)) => "Loading logs…",
@@ -388,7 +391,14 @@ impl DockerView {
                 Ok(Output::FileTransferred { id, local, upload }) => {
                     self.files.transferred(&id, upload, &local);
                     self.activity = if upload {
-                        "File uploaded."
+                        if matches!(
+                            done.action,
+                            Action::Files(smol_studio::files::Request::UploadFolder { .. })
+                        ) {
+                            "Folder uploaded."
+                        } else {
+                            "File uploaded."
+                        }
                     } else {
                         "Saved to your computer."
                     }
@@ -719,10 +729,7 @@ impl DockerView {
                     }
                     if let Action::Files(request) = &done.action {
                         if done.cancelled && request.mutates() {
-                            let upload = matches!(
-                                request,
-                                smol_studio::files::Request::Transfer { upload: true, .. }
-                            );
+                            let upload = request.uploads();
                             self.files.transfer_stopped(request.target(), upload);
                             self.activity = "Transfer stopped.".into();
                         } else {
