@@ -38,6 +38,39 @@ class Response(io.BytesIO):
 
 
 class ToolsTests(unittest.TestCase):
+    def test_linux_credential_helper_is_built_and_sealed_with_the_bundle(self):
+        artifacts = self.fixture()
+        artifacts[-1] = {'name': 'credentials', 'version': '0.1.0', 'format': 'rust',
+                         'package': 'smol-docker-credential-secretservice',
+                         'destination': 'bin/docker-credential-secretservice'}
+        self.save()
+        helper = self.root / 'helper'
+        helper.write_bytes(executable('linux', 'x86_64'))
+        calls = []
+
+        def build(system, architecture):
+            calls.append((system, architecture))
+            return helper
+
+        manifest = bundle(self.output, self.cache, 'linux', 'x86_64', lock_path=self.lock,
+                          opener=self.open, credential_builder=build)
+        self.assertEqual(calls, [('linux', 'x86_64')])
+        record = next(item for item in manifest['artifacts'] if item['name'] == 'credentials')
+        self.assertEqual(record['installed_sha256'], hashlib.sha256(helper.read_bytes()).hexdigest())
+        self.assertEqual((self.output / record['destination']).read_bytes(), helper.read_bytes())
+        self.assertFalse(any(url.endswith('/credentials') for url in self.fetches))
+
+    def test_wrong_architecture_local_helper_is_not_published(self):
+        artifacts = self.fixture()
+        artifacts[-1].update(format='rust', package='smol-docker-credential-secretservice')
+        self.save()
+        helper = self.root / 'helper'
+        helper.write_bytes(executable('linux', 'arm64'))
+        with self.assertRaises(ValueError):
+            bundle(self.output, self.cache, 'linux', 'x86_64', lock_path=self.lock,
+                   opener=self.open, credential_builder=lambda *_: helper)
+        self.assertFalse(self.output.exists())
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
