@@ -482,6 +482,9 @@ impl TerminalWindow {
                     }
                     _ if exited => None,
                     egui::Event::Copy => Some(vec![3]),
+                    // Command-X is a desktop edit action; terminal output is
+                    // not editable. A real Control-X arrives as a key event.
+                    egui::Event::Cut if cfg!(target_os = "macos") => None,
                     egui::Event::Cut => Some(vec![24]),
                     egui::Event::Text(text) => Some(text.into_bytes()),
                     egui::Event::Paste(text) => Some(if paste_mode {
@@ -588,49 +591,128 @@ fn history_key(key: egui::Key, modifiers: egui::Modifiers, rows: u16) -> Option<
 }
 fn key_bytes(key: egui::Key, modifiers: egui::Modifiers, application: bool) -> Option<Vec<u8>> {
     use egui::Key;
-    if modifiers.ctrl {
-        let code = match key {
-            Key::A => 1,
-            Key::B => 2,
-            Key::C => 3,
-            Key::D => 4,
-            Key::E => 5,
-            Key::F => 6,
-            Key::H => 8,
-            Key::K => 11,
-            Key::L => 12,
-            Key::N => 14,
-            Key::P => 16,
-            Key::R => 18,
-            Key::U => 21,
-            Key::W => 23,
-            Key::Z => 26,
-            _ => return None,
-        };
-        return Some(vec![code]);
+    // Command belongs to the macOS application, not to the guest terminal.
+    if modifiers.mac_cmd {
+        return None;
     }
-    let arrow = match key {
+    if modifiers.ctrl {
+        let control = match key {
+            Key::A => Some(1),
+            Key::B => Some(2),
+            Key::C => Some(3),
+            Key::D => Some(4),
+            Key::E => Some(5),
+            Key::F => Some(6),
+            Key::G => Some(7),
+            Key::H => Some(8),
+            Key::I => Some(9),
+            Key::J => Some(10),
+            Key::K => Some(11),
+            Key::L => Some(12),
+            Key::M => Some(13),
+            Key::N => Some(14),
+            Key::O => Some(15),
+            Key::P => Some(16),
+            Key::Q => Some(17),
+            Key::R => Some(18),
+            Key::S => Some(19),
+            Key::T => Some(20),
+            Key::U => Some(21),
+            Key::V => Some(22),
+            Key::W => Some(23),
+            Key::X => Some(24),
+            Key::Y => Some(25),
+            Key::Z => Some(26),
+            Key::Space | Key::Num2 => Some(0),
+            Key::OpenBracket => Some(27),
+            Key::Backslash | Key::Pipe => Some(28),
+            Key::CloseBracket => Some(29),
+            Key::Num6 => Some(30),
+            Key::Minus => Some(31),
+            _ => None,
+        };
+        if let Some(control) = control {
+            return Some(if modifiers.alt {
+                vec![27, control]
+            } else {
+                vec![control]
+            });
+        }
+    }
+    // xterm PC-style modifiers: 1 + Shift + 2*Alt + 4*Control.
+    // https://www.xfree86.org/current/ctlseqs.html#PC-Style%20Function%20Keys
+    let modifier =
+        1 + u8::from(modifiers.shift) + 2 * u8::from(modifiers.alt) + 4 * u8::from(modifiers.ctrl);
+    let cursor = match key {
         Key::ArrowUp => Some('A'),
         Key::ArrowDown => Some('B'),
         Key::ArrowRight => Some('C'),
         Key::ArrowLeft => Some('D'),
+        Key::Home => Some('H'),
+        Key::End => Some('F'),
         _ => None,
     };
-    if let Some(arrow) = arrow {
-        return Some(format!("\x1b{}{arrow}", if application { 'O' } else { '[' }).into_bytes());
+    let function = match key {
+        Key::F1 => Some('P'),
+        Key::F2 => Some('Q'),
+        Key::F3 => Some('R'),
+        Key::F4 => Some('S'),
+        _ => None,
+    };
+    if let Some(final_byte) = cursor.or(function) {
+        return Some(if modifier > 1 {
+            format!("\x1b[1;{modifier}{final_byte}").into_bytes()
+        } else {
+            format!(
+                "\x1b{}{final_byte}",
+                if application || function.is_some() {
+                    'O'
+                } else {
+                    '['
+                }
+            )
+            .into_bytes()
+        });
     }
-    Some(match key {
-        Key::Enter => b"\r".to_vec(),
-        Key::Backspace => vec![127],
-        Key::Tab => b"\t".to_vec(),
+    let numbered = match key {
+        Key::Insert => Some(2),
+        Key::Delete => Some(3),
+        Key::PageUp => Some(5),
+        Key::PageDown => Some(6),
+        Key::F5 => Some(15),
+        Key::F6 => Some(17),
+        Key::F7 => Some(18),
+        Key::F8 => Some(19),
+        Key::F9 => Some(20),
+        Key::F10 => Some(21),
+        Key::F11 => Some(23),
+        Key::F12 => Some(24),
+        _ => None,
+    };
+    if let Some(number) = numbered {
+        return Some(if modifier > 1 {
+            format!("\x1b[{number};{modifier}~").into_bytes()
+        } else {
+            format!("\x1b[{number}~").into_bytes()
+        });
+    }
+    let mut bytes = match key {
+        Key::Enter => vec![13],
+        Key::Backspace => vec![if modifiers.ctrl { 8 } else { 127 }],
+        Key::Tab if !modifiers.ctrl && !modifiers.alt => {
+            if modifiers.shift {
+                b"\x1b[Z".to_vec()
+            } else {
+                vec![9]
+            }
+        }
         Key::Escape => vec![27],
-        Key::Home => b"\x1b[H".to_vec(),
-        Key::End => b"\x1b[F".to_vec(),
-        Key::Delete => b"\x1b[3~".to_vec(),
-        Key::PageUp => b"\x1b[5~".to_vec(),
-        Key::PageDown => b"\x1b[6~".to_vec(),
         _ => return None,
-    })
+    };
+    if modifiers.alt {
+        bytes.insert(0, 27);
+    }
+    Some(bytes)
 }
 fn color(c: vt100::Color, default: Color32) -> Color32 {
     match c {
@@ -672,6 +754,215 @@ fn color(c: vt100::Color, default: Color32) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    fn terminal_frame(
+        ctx: &egui::Context,
+        view: &mut TerminalWindow,
+        mut events: Vec<egui::Event>,
+        modifiers: egui::Modifiers,
+    ) -> egui::PlatformOutput {
+        events.insert(0, egui::Event::ModifiersChanged(modifiers));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(960.0, 640.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| view.contents(ui));
+            },
+        );
+        output.textures_delta.clear();
+        output.platform_output
+    }
+
+    #[test]
+    fn terminal_key_modifiers_preserve_shell_and_application_modes() {
+        use egui::{Key, Modifiers as M};
+        for (key, modifiers, application, expected) in [
+            (Key::G, M::CTRL, false, &b"\x07"[..]),
+            (Key::J, M::CTRL, false, &b"\n"[..]),
+            (Key::M, M::CTRL, false, &b"\r"[..]),
+            (Key::Y, M::CTRL, false, &b"\x19"[..]),
+            (Key::OpenBracket, M::CTRL, false, &b"\x1b"[..]),
+            (Key::Space, M::CTRL, false, &b"\0"[..]),
+            (Key::Home, M::NONE, false, &b"\x1b[H"[..]),
+            (Key::Home, M::NONE, true, &b"\x1bOH"[..]),
+            (Key::ArrowLeft, M::CTRL, true, &b"\x1b[1;5D"[..]),
+            (Key::ArrowRight, M::SHIFT | M::ALT, false, &b"\x1b[1;4C"[..]),
+            (Key::F5, M::SHIFT | M::CTRL, false, &b"\x1b[15;6~"[..]),
+            (Key::Tab, M::SHIFT, false, &b"\x1b[Z"[..]),
+            (Key::Backspace, M::ALT, false, &b"\x1b\x7f"[..]),
+            (Key::Backspace, M::CTRL, false, &b"\x08"[..]),
+        ] {
+            assert_eq!(
+                key_bytes(key, modifiers, application).as_deref(),
+                Some(expected),
+                "{key:?} {modifiers:?}"
+            );
+        }
+        for key in [Key::ArrowLeft, Key::Home, Key::Backspace, Key::A] {
+            assert_eq!(key_bytes(key, M::MAC_CMD | M::COMMAND, false), None);
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[ignore = "requires installed xterm-256color terminfo and a native PTY"]
+    fn terminal_keys_match_terminfo_through_a_real_pty() {
+        use egui::{Key, Modifiers as M};
+        use std::os::unix::fs::PermissionsExt;
+        let cases = [
+            (Key::F1, M::NONE, "kf1"),
+            (Key::F2, M::NONE, "kf2"),
+            (Key::F3, M::NONE, "kf3"),
+            (Key::F4, M::NONE, "kf4"),
+            (Key::F5, M::NONE, "kf5"),
+            (Key::F6, M::NONE, "kf6"),
+            (Key::F7, M::NONE, "kf7"),
+            (Key::F8, M::NONE, "kf8"),
+            (Key::F9, M::NONE, "kf9"),
+            (Key::F10, M::NONE, "kf10"),
+            (Key::F11, M::NONE, "kf11"),
+            (Key::F12, M::NONE, "kf12"),
+            (Key::F1, M::SHIFT, "kf13"),
+            (Key::F5, M::SHIFT, "kf17"),
+            (Key::F1, M::CTRL, "kf25"),
+            (Key::F5, M::CTRL, "kf29"),
+            (Key::F5, M::CTRL | M::SHIFT, "kf41"),
+            (Key::F1, M::ALT, "kf49"),
+            (Key::F5, M::ALT, "kf53"),
+            (Key::ArrowLeft, M::NONE, "kcub1"),
+            (Key::ArrowUp, M::NONE, "kcuu1"),
+            (Key::ArrowRight, M::SHIFT, "kRIT"),
+            (Key::ArrowLeft, M::SHIFT, "kLFT"),
+            (Key::Home, M::NONE, "khome"),
+            (Key::End, M::NONE, "kend"),
+            (Key::Insert, M::NONE, "kich1"),
+            (Key::Delete, M::NONE, "kdch1"),
+            (Key::Delete, M::SHIFT, "kDC"),
+            (Key::PageUp, M::NONE, "kpp"),
+            (Key::PageDown, M::NONE, "knp"),
+            (Key::PageUp, M::SHIFT, "kPRV"),
+            (Key::Tab, M::SHIFT, "kcbt"),
+        ];
+        let mut expected = Vec::new();
+        let mut events = Vec::new();
+        let event = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        for (key, modifiers, capability) in cases {
+            let reference = std::process::Command::new("tput")
+                .args(["-T", "xterm-256color", capability])
+                .output()
+                .unwrap();
+            assert!(
+                reference.status.success() && !reference.stdout.is_empty(),
+                "Missing {capability}"
+            );
+            expected.extend(reference.stdout);
+            events.push(event(key, modifiers));
+        }
+        for (index, key) in [
+            Key::A,
+            Key::B,
+            Key::C,
+            Key::D,
+            Key::E,
+            Key::F,
+            Key::G,
+            Key::H,
+            Key::I,
+            Key::J,
+            Key::K,
+            Key::L,
+            Key::M,
+            Key::N,
+            Key::O,
+            Key::P,
+            Key::Q,
+            Key::R,
+            Key::S,
+            Key::T,
+            Key::U,
+            Key::V,
+            Key::W,
+            Key::X,
+            Key::Y,
+            Key::Z,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            events.push(event(key, M::CTRL));
+            expected.push(index as u8 + 1);
+        }
+        let root = tempfile::tempdir().unwrap();
+        let cli = root.path().join("test-cli");
+        std::fs::write(&cli, format!("#!/bin/sh\ncd -- \"$(dirname -- \"$0\")\"\nstty raw -echo\nprintf '\\033[?1h\\033[?1049hready\\r\\n'\ndd bs=1 count={} of=input 2>/dev/null\nexec sleep 30\n", expected.len())).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let ctx = egui::Context::default();
+        let mut view = TerminalWindow::new(
+            &ctx,
+            Runtime {
+                executable: cli,
+                state_dir: None,
+            },
+            "terminfo fixture".into(),
+        );
+        wait_until(|| {
+            view.terminal
+                .state
+                .lock()
+                .unwrap()
+                .parser
+                .screen()
+                .contents()
+                .contains("ready")
+        });
+        terminal_frame(&ctx, &mut view, vec![], M::NONE);
+        terminal_frame(&ctx, &mut view, vec![], M::NONE);
+        if cfg!(target_os = "macos") {
+            let output = terminal_frame(
+                &ctx,
+                &mut view,
+                vec![egui::Event::Copy, egui::Event::Cut],
+                M::MAC_CMD | M::COMMAND,
+            );
+            assert!(output.commands.iter().any(|command| matches!(command,
+                egui::OutputCommand::CopyText(text) if text.contains("ready"))));
+        }
+        // Drain each key before the next to exercise the actual bounded input
+        // queue without turning this compatibility test into a burst stress test.
+        let mut received = 0;
+        for event in events {
+            let modifiers = match event {
+                egui::Event::Key { modifiers, .. } => modifiers,
+                _ => unreachable!(),
+            };
+            terminal_frame(&ctx, &mut view, vec![event], modifiers);
+            wait_until(|| {
+                std::fs::metadata(root.path().join("input")).is_ok_and(|m| m.len() > received)
+            });
+            received = std::fs::metadata(root.path().join("input")).unwrap().len();
+        }
+        wait_until(|| {
+            std::fs::metadata(root.path().join("input"))
+                .is_ok_and(|m| m.len() == expected.len() as u64)
+        });
+        assert_eq!(std::fs::read(root.path().join("input")).unwrap(), expected);
+        let state = view.terminal.state.clone();
+        drop(view);
+        wait_until(|| state.lock().unwrap().exited);
+    }
+
     #[test]
     #[cfg(unix)]
     fn accessible_terminal_can_return_to_controls_without_sending_the_shortcut() {
@@ -700,23 +991,8 @@ mod tests {
                 .contents()
                 .contains("ready")
         });
-        let frame = |view: &mut TerminalWindow, mut events: Vec<egui::Event>, modifiers| {
-            events.insert(0, egui::Event::ModifiersChanged(modifiers));
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(960.0, 640.0),
-                    )),
-                    events,
-                    ..Default::default()
-                },
-                |root| {
-                    egui::CentralPanel::default().show(root, |ui| view.contents(ui));
-                },
-            );
-            output.textures_delta.clear();
-            output.platform_output
+        let frame = |view: &mut TerminalWindow, events, modifiers| {
+            terminal_frame(&ctx, view, events, modifiers)
         };
         let key = |key, modifiers| egui::Event::Key {
             key,
