@@ -413,25 +413,48 @@ mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
-    #[cfg(windows)]
-    fn windows_command(script: &str) -> Command {
-        let mut command = Command::new("powershell.exe");
+    fn fixture_command(mode: &str) -> Command {
+        // Exercise process waiting and pipe draining without including a shell
+        // runtime's startup in the deadline on a busy CI worker.
+        let mut command = Command::new(std::env::current_exe().unwrap());
         command.args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            script,
+            "--exact",
+            "log_stream::tests::log_reader_fixture",
+            "--ignored",
+            "--nocapture",
         ]);
+        command.env("SMOL_STUDIO_LOG_TEST_CHILD", mode);
         command
     }
 
-    #[cfg(windows)]
     #[test]
-    fn windows_process_wait_drains_output_and_retains_exit_status() {
-        let command = windows_command(
-            "[Console]::Out.Write('final-output'); [Console]::Error.Write('final-error'); exit 7",
-        );
+    #[ignore = "child process fixture invoked by the log reader tests"]
+    fn log_reader_fixture() {
+        use std::io::Write;
+
+        match std::env::var("SMOL_STUDIO_LOG_TEST_CHILD")
+            .expect("fixture requires an explicit mode")
+            .as_str()
+        {
+            "exit" => {
+                std::io::stdout().write_all(b"final-output").unwrap();
+                std::io::stdout().flush().unwrap();
+                std::io::stderr().write_all(b"final-error").unwrap();
+                std::io::stderr().flush().unwrap();
+                std::process::exit(7);
+            }
+            "follow" => {
+                std::io::stdout().write_all(b"fixture-ready").unwrap();
+                std::io::stdout().flush().unwrap();
+                thread::sleep(Duration::from_secs(60));
+            }
+            mode => panic!("Unknown log reader fixture mode: {mode}"),
+        }
+    }
+
+    #[test]
+    fn process_wait_drains_output_and_retains_exit_status() {
+        let command = fixture_command("exit");
         let stream = LogStream::spawn(command, || {}).unwrap();
         let deadline = Instant::now() + Duration::from_secs(15);
         let mut revision = 0;
@@ -445,11 +468,11 @@ mod tests {
                         assert!(snapshot.text.contains("final-error"));
                         break;
                     }
-                    Status::Failed(error) => panic!("Windows process wait failed: {error}"),
+                    Status::Failed(error) => panic!("Process wait failed: {error}"),
                     Status::Following => {}
                 }
             }
-            assert!(Instant::now() < deadline, "Windows reader did not complete");
+            assert!(Instant::now() < deadline, "Log reader did not complete");
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -628,19 +651,23 @@ mod tests {
     #[test]
     fn dropping_a_live_reader_kills_and_reaps_its_process() {
         #[cfg(unix)]
-        let command = {
+        {
             let mut command = Command::new("sh");
-            command.args(["-c", "echo ready; sleep 60"]);
-            command
-        };
-        #[cfg(windows)]
-        let command =
-            windows_command("[Console]::Out.Write('ready'); [Threading.Thread]::Sleep(60000)");
+            command.args(["-c", "echo fixture-ready; sleep 60"]);
+            assert_reader_cancelled(command);
+        }
+        assert_reader_cancelled(fixture_command("follow"));
+    }
+
+    fn assert_reader_cancelled(command: Command) {
         let stream = LogStream::spawn(command, || {}).unwrap();
         let child = stream.child.clone();
         let state = stream.state.clone();
         let deadline = Instant::now() + Duration::from_secs(15);
-        while state.lock().unwrap().bytes.is_empty() {
+        while !stream
+            .snapshot_after(0)
+            .is_some_and(|snapshot| snapshot.text.contains("fixture-ready"))
+        {
             assert!(Instant::now() < deadline);
             thread::sleep(Duration::from_millis(10));
         }
