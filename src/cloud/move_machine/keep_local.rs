@@ -66,7 +66,7 @@ impl Backend {
 
 /// A retry observes a successful resume whose reply was lost. Never substitute
 /// a cold start or a machine that merely reuses the original name.
-fn local_state(record: &mut Record) -> Result<bool> {
+pub(super) fn local_state(record: &mut Record) -> Result<bool> {
     let bytes = capture(
         &mut record
             .plan

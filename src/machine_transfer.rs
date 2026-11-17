@@ -110,6 +110,17 @@ impl Record {
     }
 }
 impl Record {
+    /// Abandonment is terminal for cloud recovery. Otherwise only stages
+    /// before cloud allocation can be inspected without cloud access.
+    pub fn can_inspect_locally(&self) -> bool {
+        self.kept_local
+            || (!self.complete
+                && self.machine_id.is_none()
+                && self.restore_request_id.is_none()
+                && self.checkpoint_id.is_none()
+                && matches!(self.stage.as_str(), "Preparing" | "Pausing local execution"))
+    }
+
     pub fn can_keep_local(&self) -> bool {
         !self.complete
             && self.machine_id.is_none()

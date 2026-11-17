@@ -36,6 +36,127 @@ fn inspected(event: Event) -> transfer::Recovery {
 }
 
 #[test]
+fn local_only_status_is_fresh_read_only_and_available_without_cloud_sign_in() {
+    for kept_local in [false, true] {
+        for state in ["running", "paused", "stopped", "replaced"] {
+            let root = tempfile::tempdir().unwrap();
+            let plan = fixture(root.path(), "http://127.0.0.1:9");
+            let mut record = Record::new(plan);
+            record.stage = if kept_local {
+                "Resuming locally"
+            } else {
+                "Pausing local execution"
+            }
+            .into();
+            record.kept_local = kept_local;
+            record.error = Some("Original pause or resume failed".into());
+            let mut b = backend("http://127.0.0.1:9");
+            b.session = None;
+            b.cli = None;
+            b.transfer_root = root.path().join("journal");
+            Journal::create_in(b.transfer_root.clone(), &mut record).unwrap();
+            let before = serde_json::to_value(journal(&b.transfer_root)).unwrap();
+            let mut status: Value =
+                serde_json::from_slice(&fs::read(root.path().join("status.json")).unwrap())
+                    .unwrap();
+            match state {
+                "paused" => {
+                    status =
+                        serde_json::from_slice(&fs::read(root.path().join("paused.json")).unwrap())
+                            .unwrap();
+                }
+                "stopped" => {
+                    status["state"] = json!("stopped");
+                    status["running"] = json!(false);
+                    status["pid"] = Value::Null;
+                }
+                "replaced" => {
+                    status["created_at"] = json!(99);
+                }
+                _ => {}
+            }
+            fs::write(root.path().join("status.json"), status.to_string()).unwrap();
+            fs::write(root.path().join("commands"), b"").unwrap();
+            let recovery = inspected(b.inspect_move(&record.id).unwrap());
+            assert_eq!(
+                recovery.local,
+                match state {
+                    "running" => "Running locally",
+                    "paused" => "Paused locally",
+                    _ => "Needs inspection",
+                }
+            );
+            assert_eq!(recovery.cloud, "Restore was not attempted");
+            assert!(recovery.continuation.is_none());
+            assert_eq!(
+                fs::read_to_string(root.path().join("commands")).unwrap(),
+                "status\n"
+            );
+            assert_eq!(
+                serde_json::to_value(journal(&b.transfer_root)).unwrap(),
+                before
+            );
+            assert_eq!(recovery.record.error, record.error);
+        }
+    }
+}
+
+#[test]
+fn cloud_owned_or_ambiguous_steps_do_not_use_local_only_inspection() {
+    for case in [
+        "allocated",
+        "restoring",
+        "restore-id",
+        "machine-id",
+        "complete",
+        "unknown",
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let plan = fixture(root.path(), "http://127.0.0.1:9");
+        let mut record = Record::new(plan);
+        record.stage = "Pausing local execution".into();
+        match case {
+            "allocated" => record.checkpoint_id = Some("ckpt-owned".into()),
+            "restoring" => record.stage = "Restoring in cloud".into(),
+            "restore-id" => record.restore_request_id = Some("restore-owned".into()),
+            "machine-id" => record.machine_id = Some("machine-owned".into()),
+            "complete" => record.complete = true,
+            "unknown" => record.stage = "A future stage".into(),
+            _ => unreachable!(),
+        }
+        assert!(!record.can_inspect_locally(), "{case}");
+        let mut b = backend("http://127.0.0.1:9");
+        b.session = None;
+        b.cli = None;
+        b.transfer_root = root.path().join("journal");
+        Journal::create_in(b.transfer_root.clone(), &mut record).unwrap();
+        fs::write(root.path().join("commands"), b"").unwrap();
+        assert!(
+            b.inspect_move(&record.id)
+                .err()
+                .unwrap()
+                .contains("Sign in")
+        );
+        assert!(fs::read(root.path().join("commands")).unwrap().is_empty());
+        if matches!(case, "restore-id" | "machine-id" | "complete") {
+            record.kept_local = true;
+            Journal::load(b.transfer_root.clone(), &record.id)
+                .unwrap()
+                .0
+                .save(&record)
+                .unwrap();
+            assert!(
+                b.continue_move(&record.id, &mut |_| {})
+                    .err()
+                    .unwrap()
+                    .contains("cannot continue automatically")
+            );
+            assert!(fs::read(root.path().join("commands")).unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
 fn interrupted_start_uses_the_owned_machine_and_saves_completion() {
     for state in ["stopped", "error"] {
         let root = tempfile::tempdir().unwrap();

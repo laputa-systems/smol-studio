@@ -10,11 +10,7 @@ fn rejected_pause_preserves_the_http_bookmark_across_studio_restart() {
         (200, "after-restart".into()),
     ]);
     let host = reqwest::Url::parse(&upstream).unwrap().port().unwrap();
-    let (url, requests, join) = server(vec![
-        (200, identity("t-team")),
-        (200, "[]".into()),
-        (200, identity("t-team")),
-    ]);
+    let (url, requests, join) = server(vec![(200, identity("t-team")), (200, "[]".into())]);
     let mut plan = fixture(root.path(), &url);
     let mut profile: Value =
         serde_json::from_slice(&fs::read(root.path().join("status.json")).unwrap()).unwrap();
@@ -80,7 +76,7 @@ fn rejected_pause_preserves_the_http_bookmark_across_studio_restart() {
     assert_eq!(app_requests.try_iter().count(), 2);
     join.join().unwrap();
     let requests: Vec<_> = requests.try_iter().collect();
-    assert_eq!(requests.len(), 3);
+    assert_eq!(requests.len(), 2);
     assert!(requests.iter().all(|r| r.starts_with("GET ")));
     let commands = fs::read_to_string(root.path().join("commands")).unwrap();
     assert!(

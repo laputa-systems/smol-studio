@@ -123,13 +123,13 @@ impl CloudView {
                         }
                     } else {
                         let has_record = view.record.is_some();
-                        let kept_local = view.record.as_ref().is_some_and(|r| r.kept_local);
+                        let explanation = plan_explanation(view.record.as_ref());
                         if let Some(plan) = view
                             .plan
                             .as_mut()
                             .or_else(|| view.record.as_mut().map(|r| &mut r.plan))
                         {
-                            draw_plan(ui, plan, has_record, view.busy, kept_local);
+                            draw_plan(ui, plan, has_record, view.busy, explanation);
                         }
                         if let Some(record) = &view.record {
                             draw_record(ui, record);
@@ -190,7 +190,7 @@ impl CloudView {
             ui.separator();
             ui.add_space(8.0);
             if !view.history_open && !view.busy && let Some(record) = &view.record {
-                let keep_local = record.can_keep_local() && !(record.kept_local && record.stage == "Running locally" && record.error.is_none());
+                let keep_local = record.can_keep_local() && !recovered_locally(record);
                 let continue_cloud = view.recovery.as_ref().is_some_and(|r| r.continuation.is_some());
                 if keep_local || continue_cloud {
                     ui.horizontal(|ui| {
@@ -265,17 +265,11 @@ impl CloudView {
                             )
                             .clicked();
                     }
-                    if let Some(record) = &view.record {
-                        let enabled = !self.pending && self.signed_in() && !record.id.is_empty();
-                        if ui
-                            .add_enabled(enabled, egui::Button::new("Check status"))
-                            .on_disabled_hover_text(
-                                "Connect a cloud account in Machines, then reopen this transfer.",
-                            )
+                    if let Some(record) = &view.record
+                        && check_status_button(ui, record, self.pending, self.signed_in())
                             .clicked()
-                        {
-                            recovery_action = Some(Action::InspectMove(record.id.clone()));
-                        }
+                    {
+                        recovery_action = Some(Action::InspectMove(record.id.clone()));
                     }
                     close = ui
                         .add_enabled(
@@ -308,6 +302,19 @@ impl CloudView {
             self.send(Action::Move(Box::new(plan)));
         }
     }
+}
+
+fn check_status_button(
+    ui: &mut egui::Ui,
+    record: &Record,
+    pending: bool,
+    signed_in: bool,
+) -> egui::Response {
+    ui.add_enabled(
+        !pending && (signed_in || record.can_inspect_locally()) && !record.id.is_empty(),
+        egui::Button::new("Check status"),
+    )
+    .on_disabled_hover_text("Connect a cloud account in Machines, then reopen this transfer.")
 }
 
 fn draw_history(ui: &mut egui::Ui, history: &History, enabled: bool) -> Option<String> {
@@ -376,7 +383,10 @@ fn draw_history(ui: &mut egui::Ui, history: &History, enabled: bool) -> Option<S
                         });
                         ui.label(format!("{direction} · {destination}"));
                         ui.label(match record {
-                            TransferRecord::ToCloud(r) if r.kept_local => "Kept locally",
+                            TransferRecord::ToCloud(r) if recovered_locally(r) => "Kept locally",
+                            TransferRecord::ToCloud(r) if r.kept_local => {
+                                "Local recovery incomplete"
+                            }
                             TransferRecord::ToCloud(r) if r.upload_removed => {
                                 "Cloud upload removed"
                             }
@@ -406,7 +416,26 @@ fn draw_history(ui: &mut egui::Ui, history: &History, enabled: bool) -> Option<S
     selected
 }
 
-fn draw_plan(ui: &mut egui::Ui, plan: &mut Plan, recorded: bool, busy: bool, kept_local: bool) {
+fn recovered_locally(record: &Record) -> bool {
+    record.kept_local && record.stage == "Running locally" && record.error.is_none()
+}
+
+fn plan_explanation(record: Option<&Record>) -> &'static str {
+    match record {
+        Some(record) if record.kept_local => {
+            "This move was abandoned and cannot start a cloud machine."
+        }
+        Some(record) if record.can_inspect_locally() => {
+            "This move did not reach cloud execution. Check status to see whether the local machine is running or paused."
+        }
+        Some(_) => "Keep the local copy paused during cloud work.",
+        None => {
+            "The local machine pauses with its execution saved. Work continues in the cloud; the local copy stays paused."
+        }
+    }
+}
+
+fn draw_plan(ui: &mut egui::Ui, plan: &mut Plan, recorded: bool, busy: bool, explanation: &str) {
     design::card(ui.ctx()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         design::property(ui, "From", &format!("{} · This computer", plan.source.name));
@@ -415,21 +444,26 @@ fn draw_plan(ui: &mut egui::Ui, plan: &mut Plan, recorded: bool, busy: bool, kep
             design::property(ui, "When cloud idles", "Save memory and pause");
         }
         let cpu = if plan.source.cpus == 1 { "CPU" } else { "CPUs" };
-        design::property(ui, "Resources", &format!("{} {cpu} · {}", plan.source.cpus, design::memory(plan.source.memory_mib)));
+        design::property(
+            ui,
+            "Resources",
+            &format!(
+                "{} {cpu} · {}",
+                plan.source.cpus,
+                design::memory(plan.source.memory_mib)
+            ),
+        );
         if let Ok(ports) = plan.source.cloud_ports()
             && !ports.is_empty()
         {
-            let ports = ports.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
+            let ports = ports
+                .iter()
+                .map(u16::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
             design::property(ui, "App ports", &format!("{ports} · TCP"));
         }
         ui.add_space(8.0);
-        let explanation = if kept_local {
-            "This move will not create or start a cloud machine."
-        } else if recorded {
-            "Keep the local copy paused during cloud work."
-        } else {
-            "The local machine pauses with its execution saved. Work continues in the cloud; the local copy stays paused."
-        };
         ui.add(egui::Label::new(explanation).wrap());
     });
     if !recorded {
@@ -452,8 +486,10 @@ fn draw_plan(ui: &mut egui::Ui, plan: &mut Plan, recorded: bool, busy: bool, kep
 fn draw_record(ui: &mut egui::Ui, record: &Record) {
     ui.add_space(12.0);
     ui.label(design::heading(
-        if record.kept_local {
+        if recovered_locally(record) {
             "Kept locally"
+        } else if record.kept_local {
+            "Local recovery incomplete"
         } else if record.upload_removed {
             "Cloud upload removed"
         } else if record.complete {
@@ -469,9 +505,11 @@ fn draw_record(ui: &mut egui::Ui, record: &Record) {
         ui.label(format!("Last saved step: {}", record.stage));
     }
     if record.kept_local {
-        ui.label(
-            "This cloud move was abandoned. The original machine and its app addresses stay local.",
-        );
+        ui.label(if recovered_locally(record) {
+            "Local recovery completed. Check status for the machine's current state."
+        } else {
+            "The cloud move was abandoned, but local recovery did not finish. Check status, then retry Keep running locally."
+        });
         if record.checkpoint_id.is_some() && !record.upload_removed {
             ui.label("The saved cloud upload remains available for removal.");
         }
@@ -533,4 +571,95 @@ fn draw_recovery(ui: &mut egui::Ui, recovery: &Recovery) {
         ui.add_space(8.0);
         ui.label(&recovery.detail);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signed_out_local_status_is_clickable_and_failed_recovery_is_not_shown_as_complete() {
+        let mut record: Record = serde_json::from_value(serde_json::json!({
+            "id":"move-owned", "plan": {
+                "runtime":{"executable":"unused-cli","state_dir":null},
+                "source":{"name":"dev","created_at":42,"pid":17,"state":"running","cpus":1,"memory_mib":512,"branchable":false,"mounts":0,"image":null},
+                "account":"team","account_label":"Team","endpoint":"https://unused.invalid",
+                "cloud_name":"dev","outbound":false
+            },
+            "stage":"Resuming locally","checkpoint_file":null,"checkpoint_id":null,
+            "machine_id":null,"complete":false,"kept_local":true,"error":"Resume failed"
+        })).unwrap();
+        let ctx = egui::Context::default();
+        let frame = |record: &Record, pending, events| {
+            let mut button = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(960.0, 640.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        ui.set_max_width(480.0);
+                        let mut plan = record.plan.clone();
+                        draw_plan(ui, &mut plan, true, false, plan_explanation(Some(record)));
+                        draw_record(ui, record);
+                        button = Some(check_status_button(ui, record, pending, false));
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            (output, button.unwrap())
+        };
+        let (output, button) = frame(&record, false, vec![]);
+        assert!(button.enabled());
+        assert!(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 640.0))
+                .contains_rect(button.rect)
+        );
+        fn text(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(s) => out.push(s.galley.job.text.clone()),
+                egui::Shape::Vec(shapes) => {
+                    for s in shapes {
+                        text(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut labels = vec![];
+        for shape in &output.shapes {
+            text(&shape.shape, &mut labels);
+        }
+        assert!(labels.iter().any(|s| s == "Local recovery incomplete"));
+        assert!(!labels.iter().any(|s| s == "Kept locally"));
+        let pos = button.rect.center();
+        let events = vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        assert!(frame(&record, false, events).1.clicked());
+        assert!(!frame(&record, true, vec![]).1.enabled());
+        record.kept_local = false;
+        record.stage = "Pausing local execution".into();
+        assert!(frame(&record, false, vec![]).1.enabled());
+        assert!(!plan_explanation(Some(&record)).contains("Keep the local copy paused"));
+        record.stage = "Restoring in cloud".into();
+        assert!(!frame(&record, false, vec![]).1.enabled());
+    }
 }
