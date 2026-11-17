@@ -15,6 +15,10 @@ impl Studio {
         if !self.settings {
             self.runtime_path = self.runtime.executable.to_string_lossy().into_owned();
             self.settings_error = None;
+            #[cfg(target_os = "macos")]
+            {
+                self.settings_menu_error = None;
+            }
             self.settings_feedback = None;
             self.settings_scroll_error = false;
             self.settings = true;
@@ -148,28 +152,6 @@ impl Studio {
                 return;
             }
             ui.add_space(8.0);
-            #[cfg(target_os = "macos")]
-            {
-                let mut visible = self.desktop_menu.status_visible();
-                if ui
-                    .checkbox(&mut visible, "Show Smol Studio in the menu bar")
-                    .changed()
-                {
-                    let result = (|| {
-                        let mut preferences = smol_studio::preferences::Preferences::load()?;
-                        preferences.hide_menu_bar = !visible;
-                        preferences.save()
-                    })();
-                    match result {
-                        Ok(()) => self.desktop_menu.set_status_visible(visible),
-                        Err(error) => {
-                            self.settings_error = Some(error);
-                            self.settings_scroll_error = true;
-                        }
-                    }
-                }
-                ui.add_space(16.0);
-            }
             ui.label(design::heading("Local runtime", 18.0));
             ui.label(
                 RichText::new("Studio uses the Smol CLI to manage your local machines.")
@@ -182,6 +164,34 @@ impl Studio {
                 .max_height((ctx.content_rect().height() - 360.0).clamp(160.0, 300.0))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    #[cfg(target_os = "macos")]
+                    {
+                        let mut visible = self.desktop_menu.status_visible();
+                        if ui
+                            .checkbox(&mut visible, "Show Smol Studio in the menu bar")
+                            .changed()
+                        {
+                            let result = (|| {
+                                let mut preferences =
+                                    smol_studio::preferences::Preferences::load()?;
+                                preferences.hide_menu_bar = !visible;
+                                preferences.save()
+                            })();
+                            match result {
+                                Ok(()) => {
+                                    self.desktop_menu.set_status_visible(visible);
+                                    self.settings_menu_error = None;
+                                }
+                                Err(error) => {
+                                    self.settings_menu_error = Some(error);
+                                }
+                            }
+                        }
+                        if let Some(error) = &self.settings_menu_error {
+                            design::error_notice(ui, "Could not save the menu-bar setting.", error);
+                        }
+                        ui.add_space(16.0);
+                    }
                     design::card(ui.ctx()).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         let status = if self.inventory_valid {
