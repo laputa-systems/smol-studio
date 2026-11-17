@@ -17,6 +17,23 @@ const INVENTORY_LIMIT: u64 = 4 * 1024 * 1024;
 const LOG_LIMIT: u64 = 256 * 1024;
 const ERROR_LIMIT: u64 = 64 * 1024;
 
+// The selected CLI/engine supplies its matching assets. A Studio launched from
+// a development shell must not combine that installation with another engine's
+// boot binary, libraries or guest filesystem. Data/config and SSH settings stay.
+pub(crate) const ENGINE_ASSET_OVERRIDES: &[&str] = &[
+    "SMOLVM",
+    "SMOLVM_BOOT_BINARY",
+    "SMOLVM_LIB_DIR",
+    "SMOLVM_AGENT_ROOTFS",
+    "SMOLVM_AGENT_ROOTFS_TAR",
+];
+
+pub(crate) fn clear_engine_overrides(command: &mut Command) {
+    for key in ENGINE_ASSET_OVERRIDES {
+        command.env_remove(key);
+    }
+}
+
 #[cfg(test)]
 mod checkpoint_import_tests;
 mod file_download;
@@ -302,6 +319,7 @@ impl Runtime {
             return Err("Choose smol.exe; script launchers are not supported.".into());
         }
         let mut command = Command::new(&self.executable);
+        clear_engine_overrides(&mut command);
         if let Some(path) = &self.state_dir {
             command.env("SMOLVM_DATA_DIR", path);
             // Released 1.35 CLIs predate the data-root entry-point fix.
@@ -805,6 +823,225 @@ impl Drop for Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires SMOL_STUDIO_BUNDLE_CLI and a working local hypervisor"]
+    fn selected_bundle_boots_with_unrelated_inherited_engine_assets() {
+        const CHILD: &str = "SMOL_STUDIO_BUNDLE_ENV_TEST";
+        let Some(root) = std::env::var_os(CHILD) else {
+            let root = tempfile::Builder::new()
+                .prefix("sse-")
+                .tempdir_in("/tmp")
+                .unwrap();
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "runtime::tests::selected_bundle_boots_with_unrelated_inherited_engine_assets",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(CHILD, root.path())
+                .env("SMOLVM_CONFIG", root.path().join("config.toml"));
+            for key in [
+                "SMOLVM",
+                "SMOLVM_BOOT_BINARY",
+                "SMOLVM_LIB_DIR",
+                "SMOLVM_AGENT_ROOTFS",
+                "SMOLVM_AGENT_ROOTFS_TAR",
+            ] {
+                child.env(key, "/another-installation/fixture");
+            }
+            let output = child.output().unwrap();
+            if !output.status.success() {
+                let preserved = root.keep();
+                panic!(
+                    "Owned test state preserved at {}: {}\n{}",
+                    preserved.display(),
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        };
+        let runtime = Runtime {
+            executable: std::env::var_os("SMOL_STUDIO_BUNDLE_CLI")
+                .expect("SMOL_STUDIO_BUNDLE_CLI")
+                .into(),
+            state_dir: Some(PathBuf::from(root).join("state")),
+        };
+        let stop = AtomicBool::new(false);
+        let name = "studio-env-owned".to_owned();
+        assert!(
+            matches!(runtime.execute(&Operation::Refresh, &stop).unwrap(), Payload::Machines(ref m) if m.is_empty())
+        );
+        let result = (|| -> Result<(), String> {
+            runtime.execute(
+                &Operation::Create(NewMachine {
+                    name: name.clone(),
+                    cpus: 1,
+                    memory_mib: 256,
+                    ..Default::default()
+                }),
+                &stop,
+            )?;
+            runtime.execute(&Operation::Start(name.clone()), &stop)?;
+            let output = runtime.execute(
+                &Operation::Exec {
+                    name: name.clone(),
+                    command: "printf selected-engine".into(),
+                },
+                &stop,
+            )?;
+            if !matches!(output, Payload::Output { ref text, .. } if text.contains("selected-engine"))
+            {
+                return Err("Selected bundle did not execute the command.".into());
+            }
+            let terminal = crate::terminal::Terminal::start(runtime.clone(), name.clone(), || {});
+            // Interactive startup flushes queued host input when switching to
+            // raw mode. Wait for the bare guest's prompt before typing.
+            let ready_deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                let state = terminal.state.lock().unwrap();
+                if state.exited {
+                    return Err(format!("Selected bundle terminal failed: {}", state.status));
+                }
+                if state.parser.screen().contents().trim_end().ends_with('#') {
+                    break;
+                }
+                if Instant::now() >= ready_deadline {
+                    return Err(format!(
+                        "Selected bundle terminal not ready: {}",
+                        state.status
+                    ));
+                }
+                drop(state);
+                thread::sleep(Duration::from_millis(10));
+            }
+            terminal.input(b"printf 'selected-pty\\n'; exit\r".to_vec())?;
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                let state = terminal.state.lock().unwrap();
+                if state.exited && state.status != "Shell exited (0)" {
+                    return Err(format!("Selected bundle terminal failed: {}", state.status));
+                }
+                // The child can be reaped before the PTY reader drains its output.
+                // Require a separate output line, not the echoed input command.
+                if state.exited
+                    && state
+                        .parser
+                        .screen()
+                        .contents()
+                        .lines()
+                        .any(|line| line.trim() == "selected-pty")
+                {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    return Err(format!(
+                        "Selected bundle terminal timed out: {}; screen: {:?}",
+                        state.status,
+                        state.parser.screen().contents()
+                    ));
+                }
+                drop(state);
+                thread::sleep(Duration::from_millis(10));
+            }
+            runtime.execute(&Operation::Stop(name.clone()), &stop)?;
+            Ok(())
+        })();
+        // Clean up the owned record even when boot/exec/terminal validation fails.
+        if let Payload::Machines(machines) = runtime.execute(&Operation::Refresh, &stop).unwrap() {
+            for machine in machines {
+                assert_eq!(machine.name, name);
+                runtime
+                    .execute(&Operation::Delete(name.clone()), &stop)
+                    .unwrap();
+            }
+        }
+        assert!(
+            matches!(runtime.execute(&Operation::Refresh, &stop).unwrap(), Payload::Machines(ref m) if m.is_empty())
+        );
+        result.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn selected_runtime_and_terminal_ignore_inherited_engine_assets() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "SMOL_STUDIO_RUNTIME_ENV_TEST";
+        let Some(root) = std::env::var_os(CHILD) else {
+            let root = tempfile::tempdir().unwrap();
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "runtime::tests::selected_runtime_and_terminal_ignore_inherited_engine_assets",
+                    "--nocapture",
+                ])
+                .env(CHILD, root.path())
+                .env("SMOLVM_CONFIG", root.path().join("chosen-config"))
+                .env("SSH_AUTH_SOCK", root.path().join("chosen-agent"));
+            for key in [
+                "SMOLVM",
+                "SMOLVM_BOOT_BINARY",
+                "SMOLVM_LIB_DIR",
+                "SMOLVM_AGENT_ROOTFS",
+                "SMOLVM_AGENT_ROOTFS_TAR",
+            ] {
+                child.env(key, "/another-installation/fixture");
+            }
+            let output = child.output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        };
+        let root = PathBuf::from(root);
+        let executable = root.join("chosen smol");
+        std::fs::write(&executable, r#"#!/bin/sh
+if [ -n "${SMOLVM+x}${SMOLVM_BOOT_BINARY+x}${SMOLVM_LIB_DIR+x}${SMOLVM_AGENT_ROOTFS+x}${SMOLVM_AGENT_ROOTFS_TAR+x}" ]; then
+  echo 'runtime override leaked' >&2; exit 7
+fi
+[ "$SMOLVM_DATA_DIR" = "$SMOL_STUDIO_RUNTIME_ENV_TEST/state" ] || exit 8
+[ "$SMOLVM_CONFIG" = "$SMOL_STUDIO_RUNTIME_ENV_TEST/chosen-config" ] || exit 9
+[ "$SSH_AUTH_SOCK" = "$SMOL_STUDIO_RUNTIME_ENV_TEST/chosen-agent" ] || exit 10
+case "$*" in
+  'machine ls --local --json') printf '[]\n' ;;
+  'machine exec --local --name env-fixture -it -- /bin/sh -l') printf 'selected terminal\n' ;;
+  *) exit 11 ;;
+esac
+"#).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let runtime = Runtime {
+            executable,
+            state_dir: Some(root.join("state")),
+        };
+        let inventory = runtime.execute(&Operation::Refresh, &AtomicBool::new(false));
+        let terminal = crate::terminal::Terminal::start(runtime, "env-fixture".into(), || {});
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let terminal_ok = loop {
+            let state = terminal.state.lock().unwrap();
+            if state.exited {
+                break state
+                    .parser
+                    .screen()
+                    .contents()
+                    .contains("selected terminal");
+            }
+            drop(state);
+            assert!(Instant::now() < deadline, "fixture terminal did not exit");
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert!(
+            matches!(inventory, Ok(Payload::Machines(ref m)) if m.is_empty()) && terminal_ok,
+            "selected runtime: {inventory:?}; selected terminal succeeded: {terminal_ok}"
+        );
+    }
 
     #[cfg(unix)]
     #[test]

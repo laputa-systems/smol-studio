@@ -469,6 +469,7 @@ fn execute_with_progress(
         } else {
             "smolvm"
         }));
+        crate::runtime::clear_engine_overrides(&mut command);
         command.args(["--error-format", "json"]);
         if let Some(path) = &runtime.state_dir {
             command.arg("--state-dir").arg(path);
