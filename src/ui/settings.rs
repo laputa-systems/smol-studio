@@ -148,6 +148,28 @@ impl Studio {
                 return;
             }
             ui.add_space(8.0);
+            #[cfg(target_os = "macos")]
+            {
+                let mut visible = self.desktop_menu.status_visible();
+                if ui
+                    .checkbox(&mut visible, "Show Smol Studio in the menu bar")
+                    .changed()
+                {
+                    let result = (|| {
+                        let mut preferences = smol_studio::preferences::Preferences::load()?;
+                        preferences.hide_menu_bar = !visible;
+                        preferences.save()
+                    })();
+                    match result {
+                        Ok(()) => self.desktop_menu.set_status_visible(visible),
+                        Err(error) => {
+                            self.settings_error = Some(error);
+                            self.settings_scroll_error = true;
+                        }
+                    }
+                }
+                ui.add_space(16.0);
+            }
             ui.label(design::heading("Local runtime", 18.0));
             ui.label(
                 RichText::new("Studio uses the Smol CLI to manage your local machines.")

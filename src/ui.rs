@@ -94,6 +94,19 @@ pub struct Studio {
 mod visibility_tests;
 
 impl Studio {
+    fn update_desktop_menu(&self, ctx: &egui::Context) {
+        self.desktop_menu.update(
+            !self.modal_open() && !self.terminals.focused(ctx),
+            !self.docker.navigating(),
+            !self.modal_open()
+                && !self.pending.as_ref().is_some_and(Operation::is_mutation)
+                && !self.cloud.mutating()
+                && !self.docker.mutating()
+                && !self.kubernetes.mutating()
+                && !self.installation_mutating(),
+        );
+    }
+
     pub fn new(cc: &eframe::CreationContext<'_>, runtime: Runtime) -> Self {
         let ctx = cc.egui_ctx.clone();
         theme(&ctx);
@@ -1160,6 +1173,8 @@ impl eframe::App for Studio {
         if active && self.workspace == Workspace::Machines {
             ctx.request_repaint_after(REFRESH_INTERVAL);
         }
+        // Native menus must track completed work even while the window is hidden.
+        self.update_desktop_menu(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -1346,14 +1361,6 @@ impl eframe::App for Studio {
             &ctx,
             !self.modal_open() && !self.terminals.focused(&ctx) && !egui::Popup::is_any_open(&ctx),
         );
-        self.desktop_menu.update(
-            !self.modal_open() && !self.terminals.focused(&ctx),
-            !self.docker.navigating(),
-            !self.modal_open()
-                && !self.pending.as_ref().is_some_and(Operation::is_mutation)
-                && !self.cloud.mutating()
-                && !self.docker.mutating()
-                && !self.kubernetes.mutating(),
-        );
+        self.update_desktop_menu(&ctx);
     }
 }

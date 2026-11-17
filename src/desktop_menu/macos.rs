@@ -4,7 +4,7 @@ use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
 use objc2::{DefinedClass, Encode, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationTerminateReply, NSEventModifierFlags, NSMenu, NSMenuItem,
-    NSPasteboard, NSPasteboardTypeString,
+    NSPasteboard, NSPasteboardTypeString, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
 };
 use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSString};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -102,6 +102,8 @@ fn install_quit_guard(app: &NSApplication, ctx: &egui::Context) -> Rc<QuitGuard>
 
 #[derive(Clone, Copy)]
 enum Command {
+    Show,
+    Settings,
     Key(Key, bool),
     Copy,
     Cut,
@@ -130,6 +132,16 @@ define_class!(
         fn activate(&self, item: &NSMenuItem) {
             if !item.isEnabled() { return; }
             let Some(command) = self.ivars().commands.get(item.tag() as usize).copied() else { return; };
+            if matches!(command, Command::Show | Command::Settings) {
+                let app = NSApplication::sharedApplication(self.mtm());
+                app.unhide(None);
+                // Keep macOS 13 support; activate() was introduced in macOS 14.
+                #[allow(deprecated)]
+                app.activateIgnoringOtherApps(true);
+                self.ivars().ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                self.ivars().ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                self.ivars().ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
             // Native sheets own their text editing. Try the responder chain before
             // sending editing events to egui's custom view, which has no Cocoa editor.
             let native = match command {
@@ -156,6 +168,7 @@ define_class!(
 );
 
 pub struct DesktopMenu {
+    pub(crate) status_item: Retained<NSStatusItem>,
     // NSMenuItem.target is weak, so retain the receiver as long as Studio is alive.
     _target: Retained<StudioMenuTarget>,
     quit_guard: Rc<QuitGuard>,
@@ -163,6 +176,7 @@ pub struct DesktopMenu {
     navigation: Vec<Retained<NSMenuItem>>,
     docker: Vec<Retained<NSMenuItem>>,
     close: Vec<Retained<NSMenuItem>>,
+    enabled: Cell<Option<(bool, bool, bool)>>,
 }
 
 fn item(
@@ -267,6 +281,25 @@ impl DesktopMenu {
         window.addItem(&zoom);
         window.setAutoenablesItems(true);
         app.setWindowsMenu(Some(&window));
+        let status_menu = NSMenu::new(mtm);
+        status_menu.setTitle(&NSString::from_str("Smol Studio"));
+        status_menu.setAutoenablesItems(false);
+        add(&status_menu, "Open Smol Studio", "", Command::Show);
+        navigation.push(add(&status_menu, "Settings…", "", Command::Settings));
+        status_menu.addItem(&NSMenuItem::separatorItem(mtm));
+        close.push(add(&status_menu, "Quit Smol Studio", "", Command::Close));
+        let status_item =
+            NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
+        if let Some(button) = status_item.button(mtm) {
+            button.setTitle(&NSString::from_str("smol"));
+            button.setToolTip(Some(&NSString::from_str("Smol Studio")));
+        }
+        status_item.setMenu(Some(&status_menu));
+        status_item.setVisible(
+            !smol_studio::preferences::Preferences::load()
+                .unwrap_or_default()
+                .hide_menu_bar,
+        );
         // Quit must use Studio's close guard, not NSApplication.terminate, which
         // exits the event loop before an in-flight operation can finish.
         for index in 0..app_menu.numberOfItems() {
@@ -293,19 +326,27 @@ impl DesktopMenu {
         }
         // Standard app commands retain AppKit validation; custom entries use Studio guards.
         Self {
+            status_item,
             _target: target,
             quit_guard,
             receiver,
             navigation,
             docker,
             close,
+            enabled: Cell::new(None),
         }
     }
 
     pub fn input(&self, raw: &mut egui::RawInput) -> bool {
         let mut close = self.quit_guard.attempted.replace(false);
         for command in self.receiver.try_iter() {
+            let command = match command {
+                Command::Show => continue,
+                Command::Settings => Command::Key(Key::Comma, false),
+                command => command,
+            };
             let event = match command {
+                Command::Show | Command::Settings => unreachable!(),
                 Command::Key(key, shift) => Event::Key {
                     key,
                     physical_key: None,
@@ -348,7 +389,20 @@ impl DesktopMenu {
         close
     }
 
+    pub fn status_visible(&self) -> bool {
+        self.status_item.isVisible()
+    }
+
+    pub fn set_status_visible(&self, visible: bool) {
+        self.status_item.setVisible(visible);
+    }
+
     pub fn update(&self, navigation: bool, docker: bool, close: bool) {
+        if self.enabled.replace(Some((navigation, docker, close)))
+            == Some((navigation, docker, close))
+        {
+            return;
+        }
         self.quit_guard.allowed.set(close);
         for entry in &self.navigation {
             entry.setEnabled(navigation);
@@ -359,5 +413,11 @@ impl DesktopMenu {
         for entry in &self.close {
             entry.setEnabled(close);
         }
+    }
+}
+
+impl Drop for DesktopMenu {
+    fn drop(&mut self) {
+        NSStatusBar::systemStatusBar().removeStatusItem(&self.status_item);
     }
 }
