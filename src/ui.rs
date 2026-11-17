@@ -78,6 +78,8 @@ pub struct Studio {
     #[cfg(target_os = "linux")]
     installation: crate::installation_ui::View,
     settings_error: Option<String>,
+    #[cfg(target_os = "macos")]
+    settings_menu_error: Option<String>,
     settings_feedback: Option<String>,
     settings_scroll_error: bool,
     settings_candidate: Option<Runtime>,
@@ -158,6 +160,8 @@ impl Studio {
             #[cfg(target_os = "linux")]
             installation: crate::installation_ui::View::default(),
             settings_error: None,
+            #[cfg(target_os = "macos")]
+            settings_menu_error: None,
             settings_feedback: None,
             settings_scroll_error: false,
             settings_candidate: None,
