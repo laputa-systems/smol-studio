@@ -61,6 +61,7 @@ pub struct DockerView {
     rename_container: Option<rename_container::Form>,
     run_warning: Option<(String, String)>,
     resource_input: String,
+    resource_platform: smol_studio::storage::ImagePlatform,
     resource_error: Option<String>,
     pending: Option<Action>,
     error: Option<String>,
@@ -190,6 +191,7 @@ impl DockerView {
             rename_container: None,
             run_warning: None,
             resource_input: String::new(),
+            resource_platform: smol_studio::storage::ImagePlatform::Default,
             resource_error: None,
             pending: None,
             error: None,
@@ -271,7 +273,8 @@ impl DockerView {
             || self.tag_image.is_some()
             || self.archive_image.as_ref().is_some_and(|f| !f.transferring)
             || self.confirm.is_some()
-            || (self.new_resource.is_some() && !matches!(self.pending, Some(Action::PullImage(_))))
+            || (self.new_resource.is_some()
+                && !matches!(self.pending, Some(Action::PullImage { .. })))
             || self.file_picker.is_open()
             || self.files.modal_open()
     }
@@ -318,7 +321,7 @@ impl DockerView {
             Some(Action::Logs(_)) => "Loading logs…",
             Some(Action::ReviewImageTag { .. }) => "Checking image tag…",
             Some(Action::TagImage(_)) => "Tagging image…",
-            Some(Action::PullImage(_)) => "Pulling image…",
+            Some(Action::PullImage { .. }) => "Pulling image…",
             Some(Action::ReviewImageArchive(_)) => "Reviewing image archive…",
             Some(Action::TransferImageArchive(plan)) => {
                 if plan.importing() {
@@ -665,7 +668,10 @@ impl DockerView {
                         self.query.clear();
                         self.resource_tab = resources::Tab::Overview;
                     }
-                    if matches!(done.action, Action::PullImage(_) | Action::CreateVolume(_)) {
+                    if matches!(
+                        done.action,
+                        Action::PullImage { .. } | Action::CreateVolume(_)
+                    ) {
                         self.new_resource = None;
                         self.resource_error = None;
                     }
@@ -678,7 +684,7 @@ impl DockerView {
                     }
                     self.activity = match done.action {
                         Action::TagImage(_) => "Image tag updated.",
-                        Action::PullImage(_) => "Image pulled.",
+                        Action::PullImage { .. } => "Image pulled.",
                         Action::CreateVolume(_) => "Volume created.",
                         Action::StorageRemove {
                             kind: Kind::Images, ..
@@ -818,7 +824,10 @@ impl DockerView {
                         self.connection_error = Some(e.clone());
                         self.connection_open = true;
                     }
-                    if matches!(done.action, Action::PullImage(_) | Action::CreateVolume(_)) {
+                    if matches!(
+                        done.action,
+                        Action::PullImage { .. } | Action::CreateVolume(_)
+                    ) {
                         self.resource_error = Some(e.clone());
                     }
                     if matches!(
@@ -899,7 +908,7 @@ impl DockerView {
         self.terminal_request.take()
     }
     fn resource_dialog(&mut self, ctx: &egui::Context, runtime: &Runtime) {
-        if matches!(self.pending, Some(Action::PullImage(_))) {
+        if matches!(self.pending, Some(Action::PullImage { .. })) {
             return;
         }
         let Some(kind) = self.new_resource else {
@@ -965,6 +974,36 @@ impl DockerView {
                 });
             });
             let valid = if pulling {
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new("Architecture")
+                        .size(12.0)
+                        .color(design::palette(ui).muted),
+                );
+                ui.add_enabled_ui(!busy, |ui| {
+                    use smol_studio::storage::ImagePlatform;
+                    egui::ComboBox::from_id_salt("pull-image-platform")
+                        .selected_text(self.resource_platform.label())
+                        .width(ui.available_width())
+                        .show_ui(ui, |ui| {
+                            for platform in [
+                                ImagePlatform::Default,
+                                ImagePlatform::Arm64,
+                                ImagePlatform::Amd64,
+                            ] {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.resource_platform,
+                                        platform,
+                                        platform.label(),
+                                    )
+                                    .changed()
+                                {
+                                    self.resource_error = None;
+                                }
+                            }
+                        });
+                });
                 smol_studio::storage::validate_reference(self.resource_input.trim())
             } else {
                 smol_studio::storage::validate_volume(self.resource_input.trim())
@@ -997,7 +1036,7 @@ impl DockerView {
                 if busy {
                     ui.spinner();
                     ui.label(match self.pending {
-                        Some(Action::PullImage(_)) => "Pulling image…",
+                        Some(Action::PullImage { .. }) => "Pulling image…",
                         Some(Action::CreateVolume(_)) => "Creating volume…",
                         _ => "Refreshing…",
                     });
@@ -1026,7 +1065,10 @@ impl DockerView {
             self.submit(
                 runtime,
                 if pulling {
-                    Action::PullImage(input)
+                    Action::PullImage {
+                        reference: input,
+                        platform: self.resource_platform,
+                    }
                 } else {
                     Action::CreateVolume(input)
                 },
@@ -1643,6 +1685,7 @@ impl DockerView {
                                 .clicked()
                         {
                             self.resource_input.clear();
+                            self.resource_platform = smol_studio::storage::ImagePlatform::Default;
                             self.resource_error = None;
                             self.new_resource = Some(self.kind);
                         }
