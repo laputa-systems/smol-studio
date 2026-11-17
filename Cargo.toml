@@ -9,6 +9,8 @@ description = "Native desktop companion for Smol Machines"
 repository = "https://github.com/smol-machines/smol-studio"
 
 [workspace]
+members = ["crates/docker-credential-secretservice"]
+default-members = ["."]
 
 [dependencies]
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "links", "default_fonts", "system_fonts", "wgpu", "wayland", "x11"] }

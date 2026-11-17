@@ -75,6 +75,8 @@ pub struct Studio {
     settings_request: Option<String>,
     delete: Option<String>,
     settings: bool,
+    #[cfg(target_os = "linux")]
+    installation: crate::installation_ui::View,
     settings_error: Option<String>,
     settings_feedback: Option<String>,
     settings_scroll_error: bool,
@@ -140,6 +142,8 @@ impl Studio {
             settings_request: None,
             delete: None,
             settings: false,
+            #[cfg(target_os = "linux")]
+            installation: crate::installation_ui::View::default(),
             settings_error: None,
             settings_feedback: None,
             settings_scroll_error: false,
@@ -249,6 +253,12 @@ impl Studio {
                     {
                         self.files.transferred(name, *upload, local);
                     }
+                    if let Operation::SaveFolder { name, local, .. } = &done.operation {
+                        self.files.transferred(name, false, local);
+                    }
+                    if let Operation::UploadFolder { name, local, .. } = &done.operation {
+                        self.files.transferred(name, true, local);
+                    }
                     if matches!(done.operation, Operation::UpdateSettings { .. }) {
                         self.editing = None;
                     }
@@ -278,6 +288,22 @@ impl Studio {
                         self.activity = "Transfer stopped.".into();
                         continue;
                     }
+                    if done.cancelled
+                        && let Operation::SaveFolder { name, .. } = &done.operation
+                    {
+                        self.files.transfer_stopped(name, false);
+                        self.error = None;
+                        self.activity = "Transfer stopped.".into();
+                        continue;
+                    }
+                    if done.cancelled
+                        && let Operation::UploadFolder { name, .. } = &done.operation
+                    {
+                        self.files.transfer_stopped(name, true);
+                        self.error = None;
+                        self.activity = "Transfer stopped.".into();
+                        continue;
+                    }
                     let mut shown_in_editor = false;
                     if matches!(done.operation, Operation::Create(_))
                         && let Some(editor) = &mut self.create
@@ -286,7 +312,9 @@ impl Studio {
                         shown_in_editor = true;
                     }
                     if let Operation::ListFiles { name, .. }
-                    | Operation::TransferFile { name, .. } = &done.operation
+                    | Operation::TransferFile { name, .. }
+                    | Operation::UploadFolder { name, .. }
+                    | Operation::SaveFolder { name, .. } = &done.operation
                     {
                         self.files.failed(name, e.clone());
                         shown_in_editor = true;
@@ -464,20 +492,13 @@ impl Studio {
                     self.workspace = Workspace::Kubernetes;
                 }
                 ui.add_enabled_ui(!self.docker.navigating(), |ui| {
-                    for (destination, icon, label) in [
-                        (
-                            Some(Kind::Containers),
-                            Icon::Containers,
-                            "Docker containers",
-                        ),
-                        (None, Icon::Project, "Projects"),
-                    ] {
-                        let selected = self.workspace == Workspace::Containers
-                            && self.docker.destination() == destination;
-                        if design::nav(ui, selected, icon, label).clicked() && !selected {
-                            self.workspace = Workspace::Containers;
-                            self.docker.navigate(&self.runtime, destination);
-                        }
+                    let selected = self.workspace == Workspace::Containers
+                        && self.docker.destination() == Kind::Containers;
+                    if design::nav(ui, selected, Icon::Containers, "Containers").clicked()
+                        && !selected
+                    {
+                        self.workspace = Workspace::Containers;
+                        self.docker.navigate(&self.runtime, Kind::Containers);
                     }
                     ui.add_space(12.0);
                     design::nav_group(ui, "Resources");
@@ -487,10 +508,10 @@ impl Studio {
                         (Kind::Networks, Icon::Network, "Networks"),
                     ] {
                         let selected = self.workspace == Workspace::Containers
-                            && self.docker.destination() == Some(kind);
+                            && self.docker.destination() == kind;
                         if design::nav(ui, selected, icon, label).clicked() && !selected {
                             self.workspace = Workspace::Containers;
-                            self.docker.navigate(&self.runtime, Some(kind));
+                            self.docker.navigate(&self.runtime, kind);
                         }
                     }
                 });
@@ -961,6 +982,7 @@ impl Studio {
             && !self.files.modal_open()
             && !self.settings_picker.is_open()
             && self.settings_candidate.is_none()
+            && !self.installation_mutating()
             && !self.editing.as_ref().is_some_and(|e| e.picking())
             && !self.create.as_ref().is_some_and(|e| e.picking())
             && !self.pending.as_ref().is_some_and(Operation::is_mutation)
@@ -1084,7 +1106,8 @@ impl eframe::App for Studio {
             && (self.pending.as_ref().is_some_and(Operation::is_mutation)
                 || self.cloud.mutating()
                 || self.docker.mutating()
-                || self.kubernetes.mutating())
+                || self.kubernetes.mutating()
+                || self.installation_mutating())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_notice = true;

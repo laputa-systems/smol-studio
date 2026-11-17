@@ -132,11 +132,7 @@ pub struct SharedFolder {
     pub guest: String,
     pub read_only: bool,
 }
-#[derive(Clone, Debug)]
-pub struct PublishedPort {
-    pub host: u16,
-    pub guest: u16,
-}
+pub use crate::machine_settings::Port as PublishedPort;
 #[derive(Clone, Debug)]
 pub struct NewMachine {
     pub name: String,
@@ -163,6 +159,11 @@ impl Default for NewMachine {
 }
 
 impl NewMachine {
+    pub fn validate_local(&self) -> Result<(), String> {
+        self.validate()?;
+        PublishedPort::validate_mappings(&self.ports)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         let name = self.name.as_bytes();
         if name.is_empty()
@@ -217,6 +218,16 @@ pub enum Operation {
         local: std::path::PathBuf,
         upload: bool,
     },
+    SaveFolder {
+        name: String,
+        guest: String,
+        local: std::path::PathBuf,
+    },
+    UploadFolder {
+        name: String,
+        guest: String,
+        local: std::path::PathBuf,
+    },
     UpdateSettings {
         original: Box<crate::machine_settings::Settings>,
         updated: Box<crate::machine_settings::Settings>,
@@ -263,6 +274,8 @@ impl Operation {
                 "Downloading file"
             }
             .into(),
+            Self::SaveFolder { .. } => "Downloading folder".into(),
+            Self::UploadFolder { .. } => "Uploading folder".into(),
             Self::ReadSettings(name) => format!("Reading settings for {name}"),
             Self::UpdateSettings { original, .. } => format!("Updating {}", original.name),
             Self::Logs(n) => format!("Reading logs for {n}"),

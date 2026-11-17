@@ -25,12 +25,20 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libvulkan-dev libfontconfig1-dev libsecret-1-0 dbus-daemon gnome-keyring fish zsh
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libvulkan-dev libfontconfig1-dev libsecret-1-0 dbus-daemon gnome-keyring fish zsh desktop-file-utils libglib2.0-bin
       - run: cargo fmt --all -- --check
       - name: Runtime bundle permissions
         run: python -m unittest discover -s packaging -p "test_*.py"
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: Check Linux credential helper
+        if: runner.os == 'Linux'
+        run: |
+          cargo clippy --locked -p smol-docker-credential-secretservice --all-targets -- -D warnings
+          cargo test --locked -p smol-docker-credential-secretservice
+      - name: Verify Linux desktop installation
+        if: runner.os == 'Linux'
+        run: cargo test --locked --lib linux_install::tests::native_desktop_launcher_handles_quoted_paths_without_a_shell -- --ignored --exact
       - name: Verify bundled Docker tools
         env:
           SMOL_STUDIO_DOCKER_TOOLS: ${{ runner.temp }}/studio-docker-tools
@@ -49,7 +57,9 @@ jobs:
         if: runner.os == 'Linux'
         env:
           SMOL_STUDIO_DOCKER_TOOLS: ${{ runner.temp }}/studio-docker-tools
-        run: python tests/native_registry_linux.py
+        run: |
+          python tests/credential_helper_linux.py --helper "${{ runner.temp }}/studio-docker-tools/bin/docker-credential-secretservice" --docker "${{ runner.temp }}/studio-docker-tools/bin/docker" --reference-cache "${{ runner.temp }}/credential-reference"
+          python tests/native_registry_linux.py
       - run: cargo build --locked
       - uses: actions/upload-artifact@v4
         with:
@@ -58,3 +68,20 @@ jobs:
             target/debug/smol-studio
             target/debug/smol-studio.exe
           if-no-files-found: error
+  linux-credentials-arm:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Isolated keyring test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus-daemon gnome-keyring libglib2.0-bin libsecret-1-0
+      - run: cargo clippy --locked -p smol-docker-credential-secretservice --all-targets -- -D warnings
+      - run: cargo test --locked -p smol-docker-credential-secretservice
+      - name: Verify ARM package and Docker credential interoperability
+        run: |
+          python packaging/docker_tools.py --output "${{ runner.temp }}/studio-docker-tools" --cache "${{ runner.temp }}/studio-docker-downloads"
+          python tests/credential_helper_linux.py --helper "${{ runner.temp }}/studio-docker-tools/bin/docker-credential-secretservice" --docker "${{ runner.temp }}/studio-docker-tools/bin/docker" --reference-cache "${{ runner.temp }}/credential-reference"

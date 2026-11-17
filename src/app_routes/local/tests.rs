@@ -1,7 +1,22 @@
 use super::*;
 use crate::app_routes::tests::{App, fetch};
 use serde_json::json;
-use std::{os::unix::fs::PermissionsExt, path::Path, sync::mpsc, time::Instant};
+use std::{
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    sync::{Weak, mpsc},
+    time::Instant,
+};
+
+struct Fixture {
+    state: tempfile::TempDir,
+    cli: Arc<tempfile::TempDir>,
+}
+impl Fixture {
+    fn path(&self) -> &Path {
+        self.state.path()
+    }
+}
 
 fn profile(root: &Path, state: &str, pid: Option<u32>, created: u64, host: u16) {
     let value = json!({"name":"dev","state":state,"pid":pid,"created_at":created,
@@ -12,15 +27,23 @@ fn profile(root: &Path, state: &str, pid: Option<u32>, created: u64, host: u16) 
     fs::write(root.join("next.json"), value.to_string()).unwrap();
     fs::rename(root.join("next.json"), root.join("status.json")).unwrap();
 }
-fn fixture(host: u16) -> (tempfile::TempDir, Runtime, Resource, PathBuf) {
-    let root = tempfile::tempdir().unwrap();
-    let runtime = Runtime {
-        executable: root.path().join("smol"),
-        state_dir: Some(root.path().into()),
-    };
-    fs::write(
-        &runtime.executable,
-        r#"#!/bin/sh
+fn cli_fixture() -> Arc<tempfile::TempDir> {
+    // Fresh executable scripts can take seconds to launch concurrently on macOS.
+    // Initialize the mock CLIs before timing status reads, as we do for the HTTP
+    // server. State and synchronization files still belong to each test. A weak
+    // reference lets the last fixture remove the shared executables.
+    static CLI: Mutex<Weak<tempfile::TempDir>> = Mutex::new(Weak::new());
+    let mut cached = CLI.lock().unwrap();
+    if let Some(cli) = cached.upgrade() {
+        return cli;
+    }
+    let cli = Arc::new(tempfile::tempdir().unwrap());
+    for name in ["smol", "smol-upgraded"] {
+        let path = cli.path().join(name);
+        fs::write(
+            &path,
+            r#"#!/bin/sh
+[ "$1" = --fixture-ready ] && exit 0
 [ "$1" = machine ] || exit 90
 printf '%s\n' "$*" >> "$SMOLVM_DATA_DIR/calls"
 case "$2" in
@@ -37,9 +60,30 @@ stop)
 *) exit 92;;
 esac
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&runtime.executable, fs::Permissions::from_mode(0o700)).unwrap();
+        )
+        .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::runtime::capture(
+            std::process::Command::new(&path).arg("--fixture-ready"),
+            Duration::from_secs(10),
+            1024,
+            &AtomicBool::new(false),
+        )
+        .expect("mock CLI initialization failed");
+    }
+    *cached = Arc::downgrade(&cli);
+    cli
+}
+
+fn fixture(host: u16) -> (Fixture, Runtime, Resource, PathBuf) {
+    let root = Fixture {
+        state: tempfile::tempdir().unwrap(),
+        cli: cli_fixture(),
+    };
+    let runtime = Runtime {
+        executable: root.cli.path().join("smol"),
+        state_dir: Some(root.path().into()),
+    };
     profile(root.path(), "stopped", None, 17, host);
     fs::copy(
         root.path().join("status.json"),
@@ -335,10 +379,9 @@ fn upgrading_the_cli_preserves_urls_and_discards_the_previous_clis_observation()
     };
     let checked = read_status(&runtime, &resource, &AtomicBool::new(false));
     let upgraded = Runtime {
-        executable: root.path().join("smol-upgraded"),
+        executable: root.cli.path().join("smol-upgraded"),
         ..runtime
     };
-    fs::copy(&old.runtime.executable, &upgraded.executable).unwrap();
     shared.set_local_runtime(upgraded).unwrap();
     let mut observations = Observations::default();
     observations
@@ -349,8 +392,13 @@ fn upgrading_the_cli_preserves_urls_and_discards_the_previous_clis_observation()
     observations
         .step(&shared, &path, &AtomicBool::new(false))
         .unwrap();
-    assert_eq!(fetch(&url).unwrap(), "app");
     assert_eq!(observations.rows[0].1.url, url);
+    assert!(
+        observations.rows[0].1.error.is_none(),
+        "upgraded CLI did not restore the route: {:?}",
+        observations.rows[0].1.error
+    );
+    assert_eq!(fetch(&url).unwrap(), "app");
 }
 
 #[test]

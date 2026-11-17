@@ -9,6 +9,7 @@ import re
 import shutil
 import stat
 import struct
+import subprocess
 import tarfile
 import tempfile
 import urllib.parse
@@ -138,7 +139,25 @@ def verify_machine(path, system, architecture):
             raise ValueError(f'Executable is not a supported {system}-{architecture} binary: {path.name}')
 
 
-def bundle(output, cache, system=None, architecture=None, *, lock_path=LOCK, opener=urllib.request.urlopen):
+def build_credentials(system, architecture):
+    if (system, architecture) != target() or system != 'linux':
+        raise ValueError('Build the Linux credential helper on its target host.')
+    built = subprocess.run([
+        'cargo', 'build', '--release', '--locked', '--message-format=json',
+        '--manifest-path', str(LOCK.parent.parent / 'Cargo.toml'),
+        '-p', 'smol-docker-credential-secretservice',
+    ], check=True, stdout=subprocess.PIPE, text=True)
+    executables = [Path(item['executable']) for line in built.stdout.splitlines()
+                   if (item := json.loads(line)).get('reason') == 'compiler-artifact'
+                   and item.get('target', {}).get('name') == 'docker-credential-secretservice'
+                   and item.get('executable')]
+    if len(executables) != 1:
+        raise ValueError('Cargo must report exactly one credential helper executable.')
+    return executables[0]
+
+
+def bundle(output, cache, system=None, architecture=None, *, lock_path=LOCK, opener=urllib.request.urlopen,
+           credential_builder=build_credentials):
     system, architecture = target(system, architecture)
     lock = json.loads(lock_path.read_text())
     if lock.get('schema') != 1:
@@ -161,11 +180,15 @@ def bundle(output, cache, system=None, architecture=None, *, lock_path=LOCK, ope
         stage = Path(temporary) / 'tools'
         stage.mkdir()
         for item in entries:
-            downloaded = cached(item, cache, opener)
+            local = item.get('format') == 'rust'
+            if local and (system != 'linux' or item['name'] != 'credentials'
+                          or item.get('package') != 'smol-docker-credential-secretservice'):
+                raise ValueError('Only the Linux credential helper is built from Studio sources.')
+            downloaded = credential_builder(system, architecture) if local else cached(item, cache, opener)
             destination = stage.joinpath(*relative_path(item['destination']).parts)
             destination.parent.mkdir(parents=True, exist_ok=True)
             executable = item in artifacts
-            if executable and item['format'] != 'file':
+            if executable and item['format'] not in ('file', 'rust'):
                 copy_member(downloaded, item['format'], item['member'], destination)
                 license_path = stage / 'licenses/docker-LICENSE.txt'
                 license_path.parent.mkdir(exist_ok=True)

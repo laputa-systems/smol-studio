@@ -20,6 +20,9 @@ const ERROR_LIMIT: u64 = 64 * 1024;
 #[cfg(test)]
 mod checkpoint_import_tests;
 mod file_download;
+mod folder_download;
+#[cfg(all(test, unix))]
+mod folder_upload_live_tests;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Runtime {
@@ -48,6 +51,8 @@ impl Runtime {
                 | Operation::Stats(_)
                 | Operation::ListFiles { .. }
                 | Operation::TransferFile { .. }
+                | Operation::SaveFolder { .. }
+                | Operation::UploadFolder { .. }
         ) {
             args.push("_engine".into());
         }
@@ -84,6 +89,34 @@ impl Runtime {
                         local.as_os_str().to_owned(),
                     ]);
                 }
+            }
+            Operation::UploadFolder { name, guest, local } => {
+                crate::files::validate_path(guest)?;
+                if !local.is_absolute() || !local.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                    return Err("Choose an existing local folder; symbolic links are not supported as the source folder.".into());
+                }
+                args.extend([
+                    "files".into(),
+                    "--name".into(),
+                    name.into(),
+                    "upload-folder".into(),
+                    local.as_os_str().to_owned(),
+                    guest.into(),
+                ]);
+            }
+            Operation::SaveFolder { name, guest, local } => {
+                crate::files::validate_path(guest)?;
+                if !local.is_absolute() {
+                    return Err("Choose an absolute local folder path.".into());
+                }
+                args.extend([
+                    "files".into(),
+                    "--name".into(),
+                    name.into(),
+                    "archive".into(),
+                    guest.into(),
+                    local.as_os_str().to_owned(),
+                ]);
             }
             Operation::ReadSettings(name) => args.extend([
                 "status".into(),
@@ -218,7 +251,7 @@ impl Runtime {
                 // conflict with its captured execution.
             }
             Operation::Create(m) => {
-                m.validate()?;
+                m.validate_local()?;
                 args.extend([
                     "create".into(),
                     "--local".into(),
@@ -248,10 +281,7 @@ impl Runtime {
                     ]);
                 }
                 for port in &m.ports {
-                    args.extend([
-                        "--port".into(),
-                        format!("{}:{}", port.host, port.guest).into(),
-                    ]);
+                    args.extend(["--port".into(), port.argument().into()]);
                 }
             }
         }
@@ -327,6 +357,10 @@ impl Runtime {
         } else {
             Duration::from_secs(15)
         };
+        if let Operation::SaveFolder { name, guest, local } = op {
+            folder_download::download(self, name, guest, local, shutdown)?;
+            return Ok(Payload::Completed);
+        }
         if let Operation::TransferFile {
             name,
             guest,
@@ -722,7 +756,12 @@ impl Worker {
             return Err("The runtime is busy. Wait for the current operation.".into());
         }
         let interrupted = Arc::new(AtomicBool::new(false));
-        let transfer = matches!(operation, Operation::TransferFile { .. });
+        let transfer = matches!(
+            operation,
+            Operation::TransferFile { .. }
+                | Operation::SaveFolder { .. }
+                | Operation::UploadFolder { .. }
+        );
         self.requests
             .as_ref()
             .ok_or("Runtime worker is closed")?
@@ -1443,3 +1482,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "runtime/ports_tests.rs"]
+mod ports_tests;
