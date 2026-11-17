@@ -1,0 +1,49 @@
+[package]
+name = "smol-studio"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "Apache-2.0"
+publish = false
+description = "Native desktop companion for Smol Machines"
+repository = "https://github.com/smol-machines/smol-studio"
+
+[workspace]
+
+[dependencies]
+eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "system_fonts", "wgpu", "wayland", "x11"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tar = "0.4"
+sha2 = "0.10"
+smol-cloud = { git = "https://github.com/smol-machines/smol.git", rev = "b7120eacff96b660ccad386d6e25a6868802aa58", features = ["blocking"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust", "vendored"] }
+directories = "6"
+fs2 = "0.4"
+portable-pty = "0.9"
+vt100 = "0.18"
+rfd = "0.18"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.4"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSObject", "NSString"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSMenu", "NSMenuItem", "NSPasteboard", "NSResponder", "NSWindow"] }
+
+[[test]]
+name = "desktop_menu"
+harness = false
+
+[target.'cfg(target_os = "linux")'.dependencies]
+async-channel = "2.5"
+futures-lite = "2.6"
+zbus = "5.19"
