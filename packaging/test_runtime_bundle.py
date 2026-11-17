@@ -12,7 +12,7 @@ import tarfile
 import tempfile
 import unittest
 
-from runtime_bundle import archive_guest_rootfs, seal_runtime, validate_disk_templates, validate_matching_runtimes, extract_runtime_tar, verify_macos_archive
+from runtime_bundle import archive_guest_rootfs, seal_runtime, share_runtime_assets, validate_disk_templates, validate_matching_runtimes, extract_runtime_tar, verify_macos_archive
 
 
 @contextmanager
@@ -157,6 +157,70 @@ class RuntimeArchiveTests(unittest.TestCase):
                     result = subprocess.run(['codesign', '--verify', '--deep', '--strict',
                                              str(restored / parent.name / app.name)], capture_output=True)
                     self.assertNotEqual(result.returncode, 0)
+
+
+@unittest.skipUnless(os.name == 'posix', 'requires relative symlinks')
+class SharedRuntimeTests(unittest.TestCase):
+    def pair(self, root):
+        cli, engine = root / 'runtime', root / 'engine'
+        for directory in (cli, engine):
+            (directory / 'lib').mkdir(parents=True)
+            (directory / 'lib/vmm').write_bytes(b'VMM')
+            (directory / 'lib/alias').symlink_to('vmm')
+            (directory / 'agent-rootfs.tar.gz').write_bytes(b'guest')
+            (directory / 'storage-template.ext4.zst').write_bytes(b'seed')
+            (directory / 'build-provenance.json').write_bytes(b'provenance')
+        return cli, engine
+
+    def test_shared_assets_survive_sealing_and_relocation(self):
+        with tempfile.TemporaryDirectory() as temporary, writable_cleanup(temporary):
+            root = Path(temporary) / 'original'
+            cli, engine = self.pair(root)
+            seal_runtime(cli)
+            seal_runtime(engine)
+            saved = share_runtime_assets(cli, engine)
+            self.assertEqual(saved, len(b'VMMguestseed'))
+            seal_runtime(engine)
+            relocated = Path(temporary) / 'relocated'
+            root.rename(relocated)
+            for name, data in [('lib/vmm', b'VMM'), ('agent-rootfs.tar.gz', b'guest'),
+                               ('storage-template.ext4.zst', b'seed')]:
+                path = relocated / 'engine' / name
+                self.assertTrue(path.is_symlink())
+                self.assertFalse(os.path.isabs(os.readlink(path)))
+                self.assertEqual(path.read_bytes(), data)
+                self.assertFalse(path.stat().st_mode & 0o222)
+            self.assertEqual((relocated / 'engine/lib/alias').read_bytes(), b'VMM')
+            self.assertFalse((relocated / 'engine/build-provenance.json').is_symlink())
+            self.assertFalse((relocated / 'engine/lib').stat().st_mode & 0o222)
+
+    def test_different_bytes_modes_and_existing_links_are_not_replaced(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            cli, engine = self.pair(Path(temporary))
+            (engine / 'lib/vmm').write_bytes(b'other VMM')
+            (engine / 'agent-rootfs.tar.gz').chmod(0o400)
+            (engine / 'storage-template.ext4.zst').unlink()
+            (engine / 'storage-template.ext4.zst').symlink_to('../runtime/storage-template.ext4.zst')
+            self.assertEqual(share_runtime_assets(cli, engine), 0)
+            self.assertEqual((engine / 'lib/vmm').read_bytes(), b'other VMM')
+            self.assertFalse((engine / 'agent-rootfs.tar.gz').is_symlink())
+            self.assertEqual(os.readlink(engine / 'lib/alias'), 'vmm')
+            with self.assertRaises(ValueError):
+                share_runtime_assets(cli, cli)
+
+    def test_identical_guest_trees_produce_identical_archives(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            guest = root / 'runtime/agent-rootfs'
+            guest.mkdir(parents=True)
+            (guest / 'init').write_bytes(b'guest executable')
+            (guest / 'sh').symlink_to('/bin/busybox')
+            shutil.copytree(guest, root / 'engine/agent-rootfs', symlinks=True)
+            for directory in ('runtime', 'engine'):
+                archive_guest_rootfs(root / directory)
+            left = (root / 'runtime/agent-rootfs.tar.gz').read_bytes()
+            self.assertEqual(left[4:8], bytes(4), 'gzip must not encode packaging time')
+            self.assertEqual(left, (root / 'engine/agent-rootfs.tar.gz').read_bytes())
 
 
 class MatchingRuntimeTests(unittest.TestCase):

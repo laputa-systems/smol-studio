@@ -1,5 +1,6 @@
 """Keep signed macOS runtime resources immutable after first use."""
 import hashlib
+import gzip
 import os
 from pathlib import Path, PurePosixPath
 import shutil
@@ -157,8 +158,9 @@ def archive_guest_rootfs(root: Path):
             if member.name == '.' and member.isdir():
                 member.mode |= stat.S_IWUSR
             return member
-        with tarfile.open(archive, 'w:gz', dereference=False) as output:
-            output.add(guest, arcname='.', filter=cache_root)
+        with archive.open('wb') as raw, gzip.GzipFile(filename='', fileobj=raw, mode='wb', mtime=0) as compressed:
+            with tarfile.open(fileobj=compressed, mode='w', dereference=False) as output:
+                output.add(guest, arcname='.', filter=cache_root)
         archive.replace(root / 'agent-rootfs.tar.gz')
     # Input distributions may already be sealed. Make only these consumed
     # directories removable after archiving their original modes; never follow
@@ -167,6 +169,44 @@ def archive_guest_rootfs(root: Path):
         path = Path(directory)
         path.chmod(stat.S_IMODE(path.stat().st_mode) | stat.S_IWUSR)
     shutil.rmtree(guest)
+
+
+def share_runtime_assets(cli: Path, engine: Path):
+    """Replace identical immutable engine assets with relative links to the CLI copy.
+
+    Keep executable wrappers and build provenance in their original locations;
+    only guest archives, disk seeds and library files can be shared. Compare
+    bytes and permissions, never just a version label or file name.
+    """
+    if (cli.is_symlink() or engine.is_symlink() or cli.resolve() == engine.resolve() or
+            cli.resolve().parent != engine.resolve().parent):
+        raise ValueError('Shared runtimes must be real sibling directories.')
+    candidates = []
+    for name, entry in _asset_manifest(engine / 'lib').items():
+        if entry[0] == 'file':
+            candidates.append(Path('lib') / name)
+    candidates.extend(Path(name) for name in (
+        'agent-rootfs.tar.zst', 'agent-rootfs.tar.gz', 'agent-rootfs.tar',
+        'storage-template.ext4', 'storage-template.ext4.zst',
+        'overlay-template.ext4', 'overlay-template.ext4.zst'))
+    saved = 0
+    for relative in candidates:
+        source, destination = cli / relative, engine / relative
+        if (source.is_symlink() or destination.is_symlink() or
+                not source.is_file() or not destination.is_file()):
+            continue
+        if _asset_manifest(source) != _asset_manifest(destination):
+            continue
+        size = destination.stat().st_size
+        mode = stat.S_IMODE(destination.parent.stat().st_mode)
+        destination.parent.chmod(mode | stat.S_IWUSR)
+        try:
+            destination.unlink()
+            destination.symlink_to(os.path.relpath(source, destination.parent))
+        finally:
+            destination.parent.chmod(mode)
+        saved += size
+    return saved
 
 
 def seal_runtime(root: Path):
