@@ -4017,6 +4017,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "smol-docker-credential-secretservice"
+version = "0.1.0"
+dependencies = [
+ "dbus",
+ "dbus-secret-service",
+ "serde",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "smol-studio"
 version = "0.1.0"
 dependencies = [
