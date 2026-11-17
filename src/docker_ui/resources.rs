@@ -297,6 +297,7 @@ impl DockerView {
                         .clicked()
                 {
                     self.resource_input.clear();
+                    self.resource_platform = smol_studio::storage::ImagePlatform::Default;
                     self.resource_error = None;
                     self.new_resource = Some(self.kind);
                 }

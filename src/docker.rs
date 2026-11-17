@@ -82,7 +82,10 @@ pub enum Action {
     TagImage(crate::image_tag::Plan),
     ReviewImageArchive(crate::image_archive::Request),
     TransferImageArchive(crate::image_archive::Plan),
-    PullImage(String),
+    PullImage {
+        reference: String,
+        platform: crate::storage::ImagePlatform,
+    },
     CreateVolume(String),
     Projects,
     ContainerInventory,
@@ -110,7 +113,13 @@ impl Action {
                 source.name.as_deref().unwrap_or("Compose project")
             )),
             Self::ImportDesktop(_) => Some("Import from Docker Desktop".into()),
-            Self::PullImage(reference) => Some(format!("Pull {reference}")),
+            Self::PullImage {
+                reference,
+                platform,
+            } => Some(match platform.platform() {
+                Some(platform) => format!("Pull {reference} ({platform})"),
+                None => format!("Pull {reference}"),
+            }),
             Self::TransferImageArchive(plan) => Some(format!(
                 "{} {}",
                 if plan.importing() { "Import" } else { "Export" },
@@ -237,9 +246,16 @@ fn docker_args(action: &Action) -> Result<Vec<String>, String> {
                 id.clone(),
             ]);
         }
-        Action::PullImage(reference) => {
+        Action::PullImage {
+            reference,
+            platform,
+        } => {
             crate::storage::validate_reference(reference)?;
-            args.extend(["image".into(), "pull".into(), reference.clone()]);
+            args.extend(["image".into(), "pull".into()]);
+            if let Some(platform) = platform.platform() {
+                args.extend(["--platform".into(), platform.into()]);
+            }
+            args.push(reference.clone());
         }
         Action::CreateVolume(name) => {
             crate::storage::validate_volume(name)?;
@@ -491,7 +507,9 @@ fn execute_with_progress(
             String::from_utf8_lossy(&output.stderr)
         )));
     }
-    if matches!(action, Action::PullImage(_)) {
+    if matches!(action, Action::PullImage { .. }) {
+        // The dialog owns this choice, including the engine-default option.
+        command.env_remove("DOCKER_DEFAULT_PLATFORM");
         progress.capture(command, Duration::from_secs(600), shutdown)?;
         return Ok(Output::Completed);
     }
@@ -857,6 +875,39 @@ impl Drop for DockerWorker {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn image_pull_keeps_the_requested_platform_and_explicit_context() {
+        use crate::storage::ImagePlatform;
+        let reference = format!("registry.example:5000/app@sha256:{}", "a".repeat(64));
+        for (platform, wanted) in [
+            (ImagePlatform::Default, None),
+            (ImagePlatform::Arm64, Some("linux/arm64")),
+            (ImagePlatform::Amd64, Some("linux/amd64")),
+        ] {
+            let action = Action::PullImage {
+                reference: reference.clone(),
+                platform,
+            };
+            let mut expected = vec!["--context", "smol", "image", "pull"];
+            if let Some(platform) = wanted {
+                expected.extend(["--platform", platform]);
+            }
+            expected.push(&reference);
+            assert_eq!(docker_args(&action).unwrap(), expected);
+            if let Some(platform) = wanted {
+                assert!(action.progress_title().unwrap().contains(platform));
+            }
+            assert!(
+                docker_args(&Action::PullImage {
+                    reference: "--help".into(),
+                    platform,
+                })
+                .is_err()
+            );
+        }
+    }
+
     #[test]
     fn storage_commands_are_explicit_and_never_force_or_prune() {
         let id = format!("sha256:{}", "a".repeat(64));
@@ -876,7 +927,10 @@ mod tests {
                 created: "now".into(),
             },
             Action::CreateVolume("app-data".into()),
-            Action::PullImage("registry.example:5000/app:tag".into()),
+            Action::PullImage {
+                reference: "registry.example:5000/app:tag".into(),
+                platform: crate::storage::ImagePlatform::Default,
+            },
         ] {
             let args = docker_args(&action).unwrap();
             assert_eq!(&args[..2], ["--context", "smol"]);
@@ -908,7 +962,15 @@ mod tests {
         let image = std::env::var("SMOL_STUDIO_TEST_STORAGE_IMAGE").expect("fixture image");
         let name = "studio-storage-data";
         let shutdown = AtomicBool::new(false);
-        execute(&runtime, &Action::PullImage(image.clone()), &shutdown).unwrap();
+        execute(
+            &runtime,
+            &Action::PullImage {
+                reference: image.clone(),
+                platform: crate::storage::ImagePlatform::Default,
+            },
+            &shutdown,
+        )
+        .unwrap();
         let mut command = docker_command();
         command.args([
             "--context",
