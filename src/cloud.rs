@@ -410,6 +410,7 @@ struct Backend {
     issuer: String,
     store: Box<dyn SessionStore>,
     session: Option<Session>,
+    session_needs_save: bool,
     cli: Option<Credentials>,
     login: Option<PendingLogin>,
     remember_preferences: bool,
@@ -437,6 +438,7 @@ impl Backend {
             issuer: DEFAULT_ISSUER.into(),
             store,
             session: None,
+            session_needs_save: false,
             cli: None,
             login: None,
             remember_preferences: true,
@@ -445,7 +447,20 @@ impl Backend {
             _test_root: test_root,
         })
     }
+    fn save_pending_session(&mut self) -> Result<()> {
+        if self.session_needs_save {
+            let session = self
+                .session
+                .as_ref()
+                .ok_or("Sign in to Smol Cloud first.")?;
+            self.store.save(session)?;
+            self.session_needs_save = false;
+        }
+        Ok(())
+    }
     fn token(&mut self, rejected: bool) -> Result<String> {
+        // Retry a failed durable write before using or rotating the token again.
+        self.save_pending_session()?;
         if let Some(cli) = &self.cli {
             if rejected {
                 cli.renew_after_rejection(&cli.api_key())
@@ -482,7 +497,8 @@ impl Backend {
             let session = decode::<Tokens>(&bytes)?.session(Some(refresh))?;
             // Keep the rotated token in memory even if the credential store becomes locked.
             self.session = Some(session);
-            self.store.save(self.session.as_ref().unwrap())?;
+            self.session_needs_save = true;
+            self.save_pending_session()?;
         }
         Ok(self.session.as_ref().unwrap().access_token.clone())
     }
@@ -615,6 +631,7 @@ impl Backend {
                 Err("Transfer must run on the cloud worker.".into())
             }
             Action::Restore => {
+                self.save_pending_session()?;
                 self.reset_cloud_apps()?;
                 if crate::preferences::Preferences::load()?.use_cli_session {
                     return self.act(Action::UseCli);
@@ -627,6 +644,7 @@ impl Backend {
                 }
             }
             Action::UseCli => {
+                self.save_pending_session()?;
                 self.reset_cloud_apps()?;
                 // Resolve renewal at the CLI's own endpoint, never retarget a stored token.
                 let cli = Credentials::resolve(None, None)
@@ -643,6 +661,7 @@ impl Backend {
                 Ok(snapshot)
             }
             Action::Login => {
+                self.save_pending_session()?;
                 let (status, bytes) = body(
                     self.http
                         .post(format!("{}/oauth/device/code", self.issuer))
@@ -690,10 +709,11 @@ impl Backend {
             }
             Action::Logout => {
                 self.reset_cloud_apps()?;
+                self.store.clear()?;
                 self.login = None;
                 self.session = None;
+                self.session_needs_save = false;
                 self.cli = None;
-                self.store.clear()?;
                 if self.remember_preferences {
                     crate::preferences::Preferences::remember_cli(false)?;
                 }
@@ -787,13 +807,15 @@ impl Backend {
             self.login = None;
             return Err("Sign-in expired. Start sign-in again.".into());
         }
+        let device_code = pending.device.device_code.clone();
+        self.save_pending_session()?;
         let response = self
             .http
             .post(format!("{}/oauth/token", self.issuer))
             .form(&[
                 ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
                 ("client_id", CLIENT_ID),
-                ("device_code", &pending.device.device_code),
+                ("device_code", &device_code),
             ])
             .send()
             .map_err(network_error)?;
@@ -1356,6 +1378,91 @@ mod tests {
         assert!(rows[2].to_lowercase().contains("smol-tenant: t-team"));
         let saved = store.load().unwrap().unwrap();
         assert_eq!(saved.refresh_token.as_deref(), Some("new-refresh"));
+    }
+    #[derive(Clone, Default)]
+    struct LockableStore {
+        saved: MemoryStore,
+        locked: Arc<std::sync::atomic::AtomicBool>,
+    }
+    impl SessionStore for LockableStore {
+        fn load(&self) -> Result<Option<Session>> {
+            self.saved.load()
+        }
+        fn save(&self, session: &Session) -> Result<()> {
+            if self.locked.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("Credential store is locked.".into());
+            }
+            self.saved.save(session)
+        }
+        fn clear(&self) -> Result<()> {
+            if self.locked.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err("Credential store is locked.".into());
+            }
+            self.saved.clear()
+        }
+    }
+    #[test]
+    fn rotated_session_retries_persistence_before_use_and_survives_restart() {
+        let (url, requests, join) = server(vec![(
+            200,
+            json!({"access_token":"rotated", "refresh_token":"new-refresh", "expires_in":3600})
+                .to_string(),
+        )]);
+        let store = LockableStore::default();
+        let mut b = backend(&url);
+        b.issuer = url;
+        store.save(b.session.as_ref().unwrap()).unwrap();
+        b.store = Box::new(store.clone());
+        store
+            .locked
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(b.token(true).unwrap_err().contains("locked"));
+        join.join().unwrap();
+        assert_eq!(requests.try_iter().count(), 1);
+        assert_eq!(store.load().unwrap().unwrap().access_token, "test-access");
+        // A still-valid access token must not hide the failed durable write.
+        assert!(b.token(false).unwrap_err().contains("locked"));
+        assert!(b.token(true).unwrap_err().contains("locked"));
+        // Retrying Restore must not replace the newly rotated session with the old record.
+        assert!(b.act(Action::Restore).err().unwrap().contains("locked"));
+        assert!(b.act(Action::UseCli).err().unwrap().contains("locked"));
+        assert!(b.act(Action::Login).err().unwrap().contains("locked"));
+        assert!(b.act(Action::Logout).err().unwrap().contains("locked"));
+        store
+            .locked
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(b.token(false).unwrap(), "rotated");
+        assert_eq!(
+            store.load().unwrap().unwrap().refresh_token.as_deref(),
+            Some("new-refresh")
+        );
+        let mut restarted = backend("http://127.0.0.1:1");
+        restarted.session = store.load().unwrap();
+        assert_eq!(restarted.token(false).unwrap(), "rotated");
+        // Once saved, ordinary requests do not write to the store again.
+        store
+            .locked
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(b.token(false).unwrap(), "rotated");
+    }
+    #[test]
+    fn failed_logout_preserves_the_session_until_credentials_can_be_removed() {
+        let store = LockableStore::default();
+        let mut b = backend("http://127.0.0.1:1");
+        store.save(b.session.as_ref().unwrap()).unwrap();
+        b.store = Box::new(store.clone());
+        store
+            .locked
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(b.act(Action::Logout).err().unwrap().contains("locked"));
+        assert_eq!(b.token(false).unwrap(), "test-access");
+        assert!(store.load().unwrap().is_some());
+        store
+            .locked
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        b.act(Action::Logout).unwrap();
+        assert!(store.load().unwrap().is_none());
+        assert!(b.token(false).is_err());
     }
     #[test]
     fn mutation_is_not_retried_after_server_failure() {
