@@ -22,18 +22,22 @@ pub(super) struct View {
 impl View {
     pub fn restore() -> Self {
         match machine_transfer::latest() {
-            Ok(record) => Self {
-                open: record.as_ref().is_some_and(|r| {
-                    !r.complete && !(r.kept_local && r.stage == "Running locally")
-                }),
-                record,
-                ..Self::default()
-            },
+            Ok(record) => Self::from_saved(record),
             Err(error) => Self {
                 open: true,
                 error: Some(format!("Cannot read the last transfer: {error}")),
                 ..Self::default()
             },
+        }
+    }
+
+    fn from_saved(record: Option<Record>) -> Self {
+        Self {
+            open: record
+                .as_ref()
+                .is_some_and(|r| !r.complete && !recovered_locally(r)),
+            record,
+            ..Self::default()
         }
     }
 }
@@ -655,6 +659,11 @@ mod tests {
         ];
         assert!(frame(&record, false, events).1.clicked());
         assert!(!frame(&record, true, vec![]).1.enabled());
+        record.stage = "Running locally".into();
+        assert!(View::from_saved(Some(record.clone())).open);
+        assert!(!recovered_locally(&record));
+        record.error = None;
+        assert!(!View::from_saved(Some(record.clone())).open);
         record.kept_local = false;
         record.stage = "Pausing local execution".into();
         assert!(frame(&record, false, vec![]).1.enabled());
