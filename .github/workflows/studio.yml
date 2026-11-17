@@ -68,6 +68,15 @@ jobs:
             target/debug/smol-studio
             target/debug/smol-studio.exe
           if-no-files-found: error
+      - name: Preserve native window test executable
+        if: runner.os == 'macOS'
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio-native-window-tests-${{ runner.arch }}
+          path: |
+            target/debug/deps/desktop_menu-*
+            !target/debug/deps/*.d
+          if-no-files-found: error
   linux-credentials-arm:
     runs-on: ubuntu-24.04-arm
     steps:
