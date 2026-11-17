@@ -9,14 +9,38 @@ impl Backend {
     }
 
     fn inspect_move_record(&mut self, mut record: Record) -> Result<Recovery> {
-        if record.kept_local {
+        if record.can_inspect_locally() {
+            if record.machine_id.is_some() || record.restore_request_id.is_some() || record.complete
+            {
+                return Err("This abandoned transfer also records cloud execution. Inspect both copies; this move cannot continue automatically.".into());
+            }
+            // Read current local state even after a failed resume. A durable
+            // abandonment decision alone does not prove that the VM is running.
+            let (local, detail) = match super::keep_local::local_state(&mut record) {
+                Ok(running) => (
+                    if running { "Running locally" } else { "Paused locally" },
+                    if record.kept_local {
+                        "This cloud move was abandoned and cannot continue in cloud. Use Keep running locally if local recovery still needs attention."
+                    } else {
+                        "Cloud restore was not attempted. Keep running locally abandons this move and restores the original machine's app addresses."
+                    }.to_string(),
+                ),
+                Err(error) => ("Needs inspection", error),
+            };
             return Ok(Recovery {
-                local: "Kept locally; check the machine in Machines".into(),
+                local: local.into(),
                 cloud: "Restore was not attempted".into(),
-                checkpoint: if record.upload_removed { "Removed" } else { "Retained if allocated" }.into(),
+                checkpoint: if record.upload_removed {
+                    "Removed"
+                } else if record.checkpoint_id.is_some() {
+                    "Previously allocated; not checked offline"
+                } else {
+                    "Not allocated"
+                }
+                .into(),
                 record,
                 continuation: None,
-                detail: "This cloud move was abandoned. It cannot continue in cloud. Use Keep running locally to retry local recovery.".into(),
+                detail,
             });
         }
         if self.endpoint != record.plan.endpoint {
