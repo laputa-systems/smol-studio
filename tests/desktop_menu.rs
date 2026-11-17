@@ -61,6 +61,15 @@ fn main() {
     use objc2_app_kit::{NSApplication, NSApplicationTerminateReply, NSMenu, NSMenuItem};
     use objc2_foundation::{MainThreadMarker, ns_string};
 
+    if std::env::args().nth(1).as_deref() == Some("--winit-menu-probe") {
+        winit_menu_probe(
+            std::env::args()
+                .nth(2)
+                .expect("isolated probe directory")
+                .into(),
+        );
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--winit-quit-probe") {
         winit_quit_probe(
             std::env::args()
@@ -333,6 +342,172 @@ fn main() {
     }
     println!(
         "Native menu validation, navigation/edit events, guarded Close/Quit and native terminate veto/idle exit passed"
+    );
+}
+
+// Explicit live-window mode for hosts with a graphical session. The ordinary
+// menu tests also run on headless build hosts, so do not launch this implicitly.
+#[cfg(target_os = "macos")]
+fn winit_menu_probe(root: std::path::PathBuf) {
+    use objc2::rc::Retained;
+    use objc2_app_kit::{NSApplication, NSWindow};
+    use objc2_foundation::MainThreadMarker;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::Duration;
+
+    const TITLE: &str = "Smol Studio menu probe";
+    assert!(root.is_dir());
+    let finished = Arc::new(AtomicBool::new(false));
+    let watchdog_done = finished.clone();
+    let watchdog_root = root.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(30));
+        if !watchdog_done.load(Ordering::Acquire) {
+            let _ = std::fs::write(watchdog_root.join("timeout"), "Native menu probe timed out");
+            std::process::exit(2);
+        }
+    });
+    struct Probe {
+        menu: desktop_menu::DesktopMenu,
+        root: std::path::PathBuf,
+        window: Option<Retained<NSWindow>>,
+        phase: u8,
+        checks: Vec<&'static str>,
+        finished: Arc<AtomicBool>,
+    }
+    impl Probe {
+        fn checked(&mut self, label: &'static str) {
+            self.checks.push(label);
+            std::fs::write(
+                self.root.join("checks.json"),
+                serde_json::to_vec(&self.checks).unwrap(),
+            )
+            .unwrap();
+        }
+        fn action(&self, index: isize) {
+            self.menu
+                .status_item
+                .menu(MainThreadMarker::new().unwrap())
+                .unwrap()
+                .performActionForItemAtIndex(index);
+        }
+    }
+    impl eframe::App for Probe {
+        fn raw_input_hook(
+            &mut self,
+            ctx: &eframe::egui::Context,
+            raw: &mut eframe::egui::RawInput,
+        ) {
+            let close = self.menu.input(raw);
+            if self.phase == 5
+                && raw.events.iter().any(|e| {
+                    matches!(
+                        e,
+                        eframe::egui::Event::Key {
+                            key: eframe::egui::Key::Comma,
+                            pressed: true,
+                            ..
+                        }
+                    )
+                })
+            {
+                self.checked("settings shortcut received by native window");
+                self.phase = 6;
+            }
+            if close && self.phase == 7 {
+                self.checked("native quit veto preserved the window");
+                self.phase = 8;
+            } else if close && self.phase == 9 {
+                self.checked("menu quit entered the window close path");
+                self.finished.store(true, Ordering::Release);
+                ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close);
+            } else {
+                assert!(!close, "unexpected close request in phase {}", self.phase);
+            }
+        }
+        fn logic(&mut self, ctx: &eframe::egui::Context, _frame: &mut eframe::Frame) {
+            let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+            if self.window.is_none() {
+                self.window = app
+                    .windows()
+                    .to_vec()
+                    .into_iter()
+                    .find(|w| w.title().to_string() == TITLE);
+            }
+            if let Some(window) = self.window.clone() {
+                match self.phase {
+                    0 if window.isVisible() => {
+                        self.checked("native window appeared");
+                        self.menu.update(true, true, false);
+                        app.hide(None);
+                        self.phase = 1;
+                    }
+                    1 if app.isHidden() => {
+                        self.checked("application hidden");
+                        self.action(0);
+                        self.phase = 2;
+                    }
+                    2 if !app.isHidden() && window.isVisible() => {
+                        self.checked("menu restored hidden window");
+                        window.miniaturize(None);
+                        self.phase = 3;
+                    }
+                    3 if window.isMiniaturized() => {
+                        self.checked("native window minimized");
+                        self.action(0);
+                        self.phase = 4;
+                    }
+                    4 if !window.isMiniaturized() && window.isVisible() => {
+                        self.checked("menu restored minimized window");
+                        self.action(1);
+                        self.phase = 5;
+                    }
+                    6 => {
+                        self.phase = 7;
+                        app.terminate(None);
+                    }
+                    8 => {
+                        assert!(window.isVisible());
+                        self.menu.update(true, true, true);
+                        self.phase = 9;
+                        self.action(3);
+                    }
+                    _ => {}
+                }
+            }
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+        fn ui(&mut self, ui: &mut eframe::egui::Ui, _frame: &mut eframe::Frame) {
+            ui.label("Checking native menu, window recovery and guarded quit.");
+        }
+    }
+    let probe_finished = finished.clone();
+    eframe::run_native(
+        TITLE,
+        eframe::NativeOptions {
+            viewport: eframe::egui::ViewportBuilder::default()
+                .with_title(TITLE)
+                .with_inner_size([640.0, 360.0]),
+            ..Default::default()
+        },
+        Box::new(move |cc| {
+            Ok(Box::new(Probe {
+                menu: desktop_menu::DesktopMenu::new(&cc.egui_ctx),
+                root,
+                window: None,
+                phase: 0,
+                checks: Vec::new(),
+                finished: probe_finished.clone(),
+            }))
+        }),
+    )
+    .unwrap();
+    assert!(
+        finished.load(Ordering::Acquire),
+        "window closed before the menu checks finished"
     );
 }
 
