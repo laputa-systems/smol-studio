@@ -102,6 +102,7 @@ impl Studio {
                 ),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.cloud.transfer_status_button(ui);
                 ui.menu_button("+  New machine", |ui| {
                     if ui
                         .add_enabled(self.local_ready(), egui::Button::new("On this computer"))

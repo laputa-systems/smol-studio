@@ -1,5 +1,6 @@
 use crate::{design, file_picker::FilePicker};
 use eframe::egui::{self, RichText};
+use smol_studio::machine_settings::Protocol;
 use smol_studio::model::{Machine, NewMachine, Operation, PublishedPort, SharedFolder};
 
 #[derive(Default)]
@@ -130,6 +131,14 @@ impl Editor {
                         ui.add_space(16.0);
                         ui.label(design::heading("Connectivity", 14.0));
                         ui.checkbox(&mut self.draft.network, "Allow outbound network access");
+                        ui.checkbox(&mut self.draft.ssh_agent, "Forward this computer’s SSH agent");
+                        if self.draft.ssh_agent {
+                            ui.label(
+                                RichText::new("Use your loaded SSH keys inside this machine without copying them.")
+                                    .small()
+                                    .color(design::palette(ui).muted),
+                            );
+                        }
                         ui.add_space(8.0);
                         egui::CollapsingHeader::new(format!(
                             "Shared folders · {}",
@@ -229,11 +238,25 @@ impl Editor {
                                         ui.add(
                                             egui::DragValue::new(&mut port.guest).range(1..=65535),
                                         );
-                                        ui.label(
-                                            RichText::new("TCP")
-                                                .small()
-                                                .color(design::palette(ui).muted),
-                                        );
+                                        egui::ComboBox::from_id_salt("protocol")
+                                            .selected_text(if port.protocol == Protocol::Tcp {
+                                                "TCP"
+                                            } else {
+                                                "UDP"
+                                            })
+                                            .width(64.0)
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(
+                                                    &mut port.protocol,
+                                                    Protocol::Tcp,
+                                                    "TCP",
+                                                );
+                                                ui.selectable_value(
+                                                    &mut port.protocol,
+                                                    Protocol::Udp,
+                                                    "UDP",
+                                                );
+                                            });
                                         if ui.small_button("Remove").clicked() {
                                             remove = Some(index);
                                         }
@@ -247,6 +270,7 @@ impl Editor {
                                 self.draft.ports.push(PublishedPort {
                                     host: 8080,
                                     guest: 8080,
+                                    protocol: Protocol::Tcp,
                                 });
                             }
                             ui.label(
@@ -256,6 +280,30 @@ impl Editor {
                             );
                         });
                         ui.add_space(8.0);
+                        egui::CollapsingHeader::new("First-start setup")
+                            .id_salt("new-first-start")
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new("Run a shell script inside the machine on its first start.")
+                                        .small()
+                                        .color(design::palette(ui).muted),
+                                );
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut self.draft.init_script)
+                                        .id_salt("first-start-script")
+                                        .font(egui::TextStyle::Monospace)
+                                        .desired_width(f32::INFINITY)
+                                        .desired_rows(6)
+                                        .char_limit(16 * 1024)
+                                        .hint_text("mkdir -p /workspace/project"),
+                                );
+                                ui.label(
+                                    RichText::new("Enable outbound networking above if setup needs to download packages.")
+                                        .small()
+                                        .color(design::palette(ui).muted),
+                                );
+                            });
+                        ui.add_space(8.0);
                         let duplicate = machines.iter().any(|m| m.name == self.draft.name);
                         if duplicate {
                             ui.label(
@@ -264,7 +312,7 @@ impl Editor {
                                     .color(design::palette(ui).red),
                             );
                         } else if !self.draft.name.is_empty()
-                            && let Err(e) = self.draft.validate()
+                            && let Err(e) = self.draft.validate_local()
                         {
                             ui.label(RichText::new(e).small().color(design::palette(ui).red));
                         }
@@ -288,7 +336,7 @@ impl Editor {
                         );
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let valid = self.draft.validate().is_ok()
+                        let valid = self.draft.validate_local().is_ok()
                             && !machines.iter().any(|m| m.name == self.draft.name);
                         if ui
                             .add_enabled(
@@ -310,5 +358,133 @@ impl Editor {
                 });
             });
         ((!open || close) && enabled, action)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draw(
+        ctx: &egui::Context,
+        editor: &mut Editor,
+        events: Vec<egui::Event>,
+    ) -> (egui::FullOutput, Option<Operation>) {
+        let mut action = None;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(960.0, 640.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |root| {
+                action = editor
+                    .show(root.ctx(), &eframe::Frame::_new_kittest(), &[], None, true)
+                    .1;
+            },
+        );
+        output.textures_delta.clear();
+        (output, action)
+    }
+
+    fn label(output: &egui::FullOutput, wanted: &str) -> egui::Rect {
+        fn locate(shape: &egui::Shape, wanted: &str) -> Option<egui::Rect> {
+            match shape {
+                egui::Shape::Text(text) if text.galley.job.text == wanted => {
+                    Some(egui::Rect::from_min_size(text.pos, text.galley.size()))
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| locate(s, wanted)),
+                _ => None,
+            }
+        }
+        output
+            .shapes
+            .iter()
+            .find_map(|s| locate(&s.shape, wanted).filter(|rect| s.clip_rect.contains_rect(*rect)))
+            .unwrap_or_else(|| {
+                for shape in &output.shapes {
+                    if let egui::Shape::Text(text) = &shape.shape {
+                        eprintln!(
+                            "{:?}: {:?}, clip {:?}",
+                            text.galley.job.text, text.pos, shape.clip_rect
+                        );
+                    }
+                }
+                panic!("Visible label missing: {wanted}")
+            })
+    }
+
+    fn click(pos: egui::Pos2) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ]
+    }
+
+    #[test]
+    fn compact_creation_keeps_setup_and_submit_reachable() {
+        let ctx = egui::Context::default();
+        design::theme(&ctx);
+        ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        let script = "printf 'ready\\n'\n".repeat(100);
+        let mut editor = Editor {
+            draft: NewMachine {
+                name: "setup-form".into(),
+                init_script: script.clone(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        draw(&ctx, &mut editor, vec![]);
+        draw(&ctx, &mut editor, vec![]);
+        let wheel = vec![
+            egui::Event::PointerMoved(egui::pos2(700.0, 440.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, -2000.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        draw(&ctx, &mut editor, wheel.clone());
+        for _ in 0..5 {
+            draw(&ctx, &mut editor, vec![]);
+        }
+        let (output, _) = draw(&ctx, &mut editor, vec![]);
+        let agent = label(&output, "Forward this computer’s SSH agent");
+        draw(&ctx, &mut editor, click(agent.center()));
+        assert!(editor.draft.ssh_agent);
+        draw(&ctx, &mut editor, wheel);
+        let (output, _) = draw(&ctx, &mut editor, vec![]);
+        let setup = label(&output, "First-start setup");
+        draw(&ctx, &mut editor, click(setup.center()));
+        draw(&ctx, &mut editor, vec![]);
+        let (output, _) = draw(&ctx, &mut editor, vec![]);
+        let submit = label(&output, "Create machine");
+        assert!(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 640.0))
+                .contains_rect(submit)
+        );
+        let (_, action) = draw(&ctx, &mut editor, click(submit.center()));
+        let Some(Operation::Create(draft)) = action else {
+            panic!("Create button did not submit")
+        };
+        assert!(draft.ssh_agent);
+        assert_eq!(draft.init_script, script);
     }
 }

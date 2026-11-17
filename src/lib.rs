@@ -1,6 +1,9 @@
 pub mod app_access;
+pub mod app_routes;
 pub mod cloud;
 pub mod inventory;
+#[cfg(target_os = "linux")]
+pub mod linux_install;
 pub mod machine_settings;
 pub mod model;
 pub mod preferences;
@@ -9,12 +12,16 @@ pub mod schedule;
 pub mod usage;
 
 pub mod docker;
+mod docker_cli;
+mod docker_tools;
+mod shell_tools;
 
 pub mod terminal;
 
 pub mod compose;
 pub mod container_details;
 mod container_files;
+pub mod container_inventory;
 pub mod storage;
 pub mod volume_files;
 
@@ -37,3 +44,13 @@ pub mod image_archive;
 pub mod container_run;
 
 pub mod container_usage;
+
+pub mod machine_transfer;
+
+pub mod machine_return;
+
+pub mod kubernetes;
+
+pub mod docker_migration;
+
+pub mod registry_credentials;

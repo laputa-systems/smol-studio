@@ -1,4 +1,8 @@
 //! Account-scoped cloud access. Credentials never cross the worker/UI boundary.
+mod apps;
+mod move_machine;
+mod return_machine;
+
 use reqwest::{Method, blocking::Client};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -21,6 +25,8 @@ type Result<T> = std::result::Result<T, String>;
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Identity {
+    #[serde(default)]
+    pub checkpoint_restore_version: u32,
     pub subject: String,
     pub tenant_id: Option<String>,
     pub tenant_name: Option<String>,
@@ -62,6 +68,30 @@ pub struct Snapshot {
 }
 #[derive(Clone)]
 pub enum Action {
+    OpenApp {
+        request: crate::app_routes::Request,
+        copy: bool,
+    },
+    PrepareReturn {
+        runtime: crate::runtime::Runtime,
+        id: String,
+        tenant: Option<String>,
+    },
+    Return(Box<crate::machine_return::Plan>),
+    ContinueReturn(String),
+    LoadReturn(String),
+    PrepareMove {
+        runtime: crate::runtime::Runtime,
+        name: String,
+        tenant: Option<String>,
+    },
+    Move(Box<crate::machine_transfer::Plan>),
+    InspectMove(String),
+    ContinueMove(String),
+    KeepMoveLocal(String),
+    ListMoves(usize),
+    LoadMove(String),
+    RemoveMoveUpload(String),
     Restore,
     UseCli,
     Login,
@@ -93,7 +123,13 @@ impl Action {
     pub fn mutates(&self) -> bool {
         matches!(
             self,
-            Self::Create { .. }
+            Self::Return(_)
+                | Self::ContinueReturn(_)
+                | Self::Create { .. }
+                | Self::Move(_)
+                | Self::ContinueMove(_)
+                | Self::KeepMoveLocal(_)
+                | Self::RemoveMoveUpload(_)
                 | Self::Machine {
                     action: MachineAction::Start
                         | MachineAction::Stop
@@ -111,6 +147,26 @@ pub enum OutputKind {
 }
 
 pub enum Event {
+    LocalApps {
+        statuses: Vec<crate::app_routes::Status>,
+        error: Option<String>,
+    },
+    CloudApps(Vec<crate::app_routes::Status>),
+    AppOpened {
+        request: crate::app_routes::Request,
+        url: String,
+        copy: bool,
+    },
+    ReturnPrepared(Box<crate::machine_return::Plan>),
+    ReturnProgress(String),
+    ReturnFinished(Box<crate::machine_return::Record>),
+    ReturnLoaded(Box<crate::machine_return::Record>),
+    MovePrepared(Box<crate::machine_transfer::Plan>),
+    MoveProgress(String),
+    MoveFinished(Box<crate::machine_transfer::Record>),
+    MoveInspected(Box<crate::machine_transfer::Recovery>),
+    MovesListed(crate::machine_transfer::History),
+    MoveLoaded(Box<crate::machine_transfer::Record>),
     SignedOut,
     Device {
         code: String,
@@ -343,6 +399,12 @@ fn segment(id: &str) -> Result<&str> {
     }
 }
 struct Backend {
+    apps: crate::app_routes::Shared,
+    app_tenant: Option<String>,
+    app_account: Option<String>,
+    app_check: Option<Instant>,
+    app_status: Vec<crate::app_routes::Status>,
+    app_sent: Vec<crate::app_routes::Status>,
     http: Client,
     endpoint: String,
     issuer: String,
@@ -351,10 +413,25 @@ struct Backend {
     cli: Option<Credentials>,
     login: Option<PendingLogin>,
     remember_preferences: bool,
+    transfer_root: std::path::PathBuf,
+    #[cfg(test)]
+    _test_root: tempfile::TempDir,
 }
 impl Backend {
     fn new(store: Box<dyn SessionStore>) -> Result<Self> {
+        #[cfg(test)]
+        let test_root = tempfile::tempdir().map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        let transfer_root = test_root.path().join("transfers");
+        #[cfg(not(test))]
+        let transfer_root = crate::preferences::directory()?.join("transfers");
         Ok(Self {
+            apps: crate::app_routes::Shared::default(),
+            app_tenant: None,
+            app_account: None,
+            app_check: None,
+            app_status: Vec::new(),
+            app_sent: Vec::new(),
             http: http_client()?,
             endpoint: DEFAULT_BASE_URL.into(),
             issuer: DEFAULT_ISSUER.into(),
@@ -363,6 +440,9 @@ impl Backend {
             cli: None,
             login: None,
             remember_preferences: true,
+            transfer_root,
+            #[cfg(test)]
+            _test_root: test_root,
         })
     }
     fn token(&mut self, rejected: bool) -> Result<String> {
@@ -455,6 +535,7 @@ impl Backend {
         Err(explain_status(401))
     }
     fn snapshot(&mut self, tenant: Option<String>) -> Result<Event> {
+        self.select_app_account(tenant.as_deref())?;
         let identity: Identity =
             decode(&self.request(Method::GET, "/v1/me", tenant.as_deref(), None)?)?;
         if tenant.is_some() && identity.tenant_id != tenant {
@@ -489,6 +570,10 @@ impl Backend {
                 Err(e) => snapshot.warnings.push(format!("Account usage: {e}")),
             }
         }
+        if let Err(error) = self.observe_cloud_apps(&identity, &snapshot.machines) {
+            self.fail_cloud_apps(&error);
+            snapshot.warnings.push(format!("App access: {error}"));
+        }
         Ok(Event::Snapshot {
             tenant,
             snapshot: Box::new(snapshot),
@@ -496,7 +581,41 @@ impl Backend {
     }
     fn act(&mut self, action: Action) -> Result<Event> {
         match action {
+            Action::OpenApp { request, copy } => self.open_app(request, copy),
+            Action::PrepareReturn {
+                runtime,
+                id,
+                tenant,
+            } => self.prepare_return(runtime, id, tenant),
+            Action::LoadReturn(id) => {
+                crate::machine_return::Journal::load(&self.transfer_root, &id)
+                    .map(|(_, record)| Event::ReturnLoaded(Box::new(record)))
+            }
+            Action::Return(_) | Action::ContinueReturn(_) => {
+                Err("Return must run on the cloud worker.".into())
+            }
+            Action::PrepareMove {
+                runtime,
+                name,
+                tenant,
+            } => self.prepare_move(runtime, name, tenant),
+            Action::InspectMove(id) => self.inspect_move(&id),
+            Action::KeepMoveLocal(id) => self.keep_move_local(&id),
+            Action::RemoveMoveUpload(id) => self.remove_move_upload(&id),
+            Action::ListMoves(offset) => {
+                crate::machine_transfer::history_in(&self.transfer_root, offset)
+                    .map(Event::MovesListed)
+            }
+            Action::LoadMove(id) if id.starts_with("return-") => self.act(Action::LoadReturn(id)),
+            Action::LoadMove(id) => {
+                crate::machine_transfer::Journal::load(self.transfer_root.clone(), &id)
+                    .map(|(_, record)| Event::MoveLoaded(Box::new(record)))
+            }
+            Action::Move(_) | Action::ContinueMove(_) => {
+                Err("Transfer must run on the cloud worker.".into())
+            }
             Action::Restore => {
+                self.reset_cloud_apps()?;
                 if crate::preferences::Preferences::load()?.use_cli_session {
                     return self.act(Action::UseCli);
                 }
@@ -508,6 +627,7 @@ impl Backend {
                 }
             }
             Action::UseCli => {
+                self.reset_cloud_apps()?;
                 // Resolve renewal at the CLI's own endpoint, never retarget a stored token.
                 let cli = Credentials::resolve(None, None)
                     .map_err(|_| "No usable CLI sign-in. Use Sign in instead.".to_string())?;
@@ -569,6 +689,7 @@ impl Backend {
                 Ok(Event::Completed)
             }
             Action::Logout => {
+                self.reset_cloud_apps()?;
                 self.login = None;
                 self.session = None;
                 self.cli = None;
@@ -598,6 +719,10 @@ impl Backend {
                 })
             }
             Action::Machine { tenant, id, action } => {
+                self.select_app_account(tenant.as_deref())?;
+                if matches!(action, MachineAction::Stop | MachineAction::Delete) {
+                    self.apps.suspend_cloud_machine(&self.endpoint, &id)?;
+                }
                 let base = format!("/v1/machines/{}", segment(&id)?);
                 let (method, suffix, value) = match &action {
                     MachineAction::Start => (Method::POST, "/start?waitReady=true", None),
@@ -675,6 +800,7 @@ impl Backend {
         let (status, bytes) = body(response)?;
         if status == 200 {
             let session = decode::<Tokens>(&bytes)?.session(None)?;
+            self.reset_cloud_apps()?;
             self.store.save(&session)?;
             if self.remember_preferences {
                 crate::preferences::Preferences::remember_cli(false)?;
@@ -704,15 +830,38 @@ impl Backend {
 }
 
 pub struct CloudWorker {
-    sender: mpsc::SyncSender<Action>,
+    apps: crate::app_routes::Shared,
+    local_stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    sender: mpsc::SyncSender<(Action, smol_cloud::blocking::StreamCancel)>,
+    transfer_cancel: std::sync::Mutex<Option<smol_cloud::blocking::StreamCancel>>,
     pub events: mpsc::Receiver<Event>,
 }
 impl CloudWorker {
-    pub fn new(wake: impl Fn() + Send + 'static) -> Self {
+    pub fn new(runtime: crate::runtime::Runtime, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        Self::with_local_backend(wake, || Backend::new(Box::new(Keychain)), Some(runtime))
+    }
+    #[cfg(test)]
+    fn with_backend(
+        wake: impl Fn() + Send + Sync + 'static,
+        create: impl FnOnce() -> Result<Backend> + Send + 'static,
+    ) -> Self {
+        Self::with_local_backend(wake, create, None)
+    }
+
+    fn with_local_backend(
+        wake: impl Fn() + Send + Sync + 'static,
+        create: impl FnOnce() -> Result<Backend> + Send + 'static,
+        runtime: Option<crate::runtime::Runtime>,
+    ) -> Self {
+        let wake = std::sync::Arc::new(wake);
+        let apps = crate::app_routes::Shared::default();
+        let worker_apps = apps.clone();
+        let local_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_local = local_stop.clone();
         let (sender, requests) = mpsc::sync_channel(2);
         let (responses, events) = mpsc::channel();
         thread::spawn(move || {
-            let mut backend = match Backend::new(Box::new(Keychain)) {
+            let mut backend = match create() {
                 Ok(b) => b,
                 Err(e) => {
                     let _ = responses.send(Event::Error(e));
@@ -720,15 +869,82 @@ impl CloudWorker {
                     return;
                 }
             };
+            backend.apps = worker_apps;
+            let _local = runtime.map(|runtime| {
+                let outgoing = responses.clone();
+                let wake = wake.clone();
+                crate::app_routes::local::Observer::new(
+                    backend.apps.clone(),
+                    backend.transfer_root.with_file_name("app-routes.json"),
+                    runtime,
+                    stop_local,
+                    move |statuses, error| {
+                        let _ = outgoing.send(Event::LocalApps { statuses, error });
+                        wake();
+                    },
+                )
+            });
             loop {
                 let wait = backend
                     .login
                     .as_ref()
                     .map(|p| p.next.saturating_duration_since(Instant::now()))
-                    .unwrap_or(Duration::from_secs(86_400));
+                    .unwrap_or(Duration::from_secs(86_400))
+                    .min(
+                        backend
+                            .app_check
+                            .map(|next| next.saturating_duration_since(Instant::now()))
+                            .unwrap_or(Duration::from_secs(86_400)),
+                    );
                 let result = match requests.recv_timeout(wait) {
-                    Ok(action) => backend.act(action).map(Some),
-                    Err(mpsc::RecvTimeoutError::Timeout) => backend.poll_login(),
+                    Ok((Action::Return(plan), cancel)) => backend
+                        .return_machine(
+                            *plan,
+                            &mut |stage| {
+                                let _ = responses.send(Event::ReturnProgress(stage));
+                                wake();
+                            },
+                            &cancel,
+                        )
+                        .map(Some),
+                    Ok((Action::ContinueReturn(id), cancel)) => backend
+                        .continue_return(
+                            &id,
+                            &mut |stage| {
+                                let _ = responses.send(Event::ReturnProgress(stage));
+                                wake();
+                            },
+                            &cancel,
+                        )
+                        .map(Some),
+                    Ok((Action::ContinueMove(id), _)) => backend
+                        .continue_move(&id, &mut |stage| {
+                            let _ = responses.send(Event::MoveProgress(stage));
+                            wake();
+                        })
+                        .map(Some),
+                    Ok((Action::Move(plan), cancel)) => backend
+                        .move_machine_cancellable(
+                            *plan,
+                            &mut |stage| {
+                                let _ = responses.send(Event::MoveProgress(stage));
+                                wake();
+                            },
+                            &cancel,
+                        )
+                        .map(Some),
+                    Ok((action, _)) => backend.act(action).map(Some),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if backend
+                            .login
+                            .as_ref()
+                            .is_some_and(|login| Instant::now() >= login.next)
+                        {
+                            backend.poll_login()
+                        } else {
+                            Ok(None)
+                        }
+                    }
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 };
                 match result {
@@ -747,14 +963,71 @@ impl CloudWorker {
                         wake();
                     }
                 }
+                if backend.app_check.is_some_and(|next| Instant::now() >= next) {
+                    backend.maintain_cloud_apps();
+                }
+                if backend.app_status != backend.app_sent {
+                    backend.app_sent = backend.app_status.clone();
+                    if responses
+                        .send(Event::CloudApps(backend.app_status.clone()))
+                        .is_err()
+                    {
+                        break;
+                    }
+                    wake();
+                }
             }
         });
-        Self { sender, events }
+        Self {
+            apps,
+            local_stop,
+            sender,
+            events,
+            transfer_cancel: std::sync::Mutex::new(None),
+        }
+    }
+    pub fn hold_local_apps(
+        &self,
+        runtime: &crate::runtime::Runtime,
+        name: &str,
+    ) -> Result<crate::app_routes::LocalHold> {
+        self.apps.hold_local(runtime, name)
+    }
+    pub fn set_local_runtime(&self, runtime: crate::runtime::Runtime) -> Result<()> {
+        self.apps.set_local_runtime(runtime)
+    }
+    pub fn reconcile_local_apps(
+        &self,
+        runtime: &crate::runtime::Runtime,
+        machines: &[crate::model::Machine],
+    ) -> Result<()> {
+        self.apps.reconcile_local(runtime, machines)
     }
     pub fn submit(&self, action: Action) -> Result<()> {
+        let token = smol_cloud::blocking::StreamCancel::new();
+        let cancellable = matches!(
+            action,
+            Action::Move(_) | Action::Return(_) | Action::ContinueReturn(_)
+        );
         self.sender
-            .try_send(action)
-            .map_err(|_| "Cloud worker is busy or unavailable.".into())
+            .try_send((action, token.clone()))
+            .map_err(|_| "Cloud worker is busy or unavailable.".to_string())?;
+        *self.transfer_cancel.lock().unwrap() = cancellable.then_some(token);
+        Ok(())
+    }
+    /// Stop this upload only; future operations receive a fresh token.
+    pub fn stop_transfer_upload(&self) {
+        if let Some(token) = self.transfer_cancel.lock().unwrap().as_ref() {
+            token.cancel();
+        }
+    }
+}
+impl Drop for CloudWorker {
+    fn drop(&mut self) {
+        self.local_stop
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.apps.wake_local();
+        self.stop_transfer_upload();
     }
 }
 
@@ -786,8 +1059,14 @@ mod tests {
             Ok(())
         }
     }
-    fn server(
+    pub(super) fn server(
         replies: Vec<(u16, String)>,
+    ) -> (String, mpsc::Receiver<String>, thread::JoinHandle<()>) {
+        server_with(replies, |_, body| body)
+    }
+    pub(super) fn server_with(
+        replies: Vec<(u16, String)>,
+        respond: impl Fn(&str, String) -> String + Send + 'static,
     ) -> (String, mpsc::Receiver<String>, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -820,13 +1099,15 @@ mod tests {
                         }
                     }
                 }
-                let _ = tx.send(String::from_utf8(bytes).unwrap());
+                let request = String::from_utf8(bytes).unwrap();
+                let body = respond(&request, body);
+                let _ = tx.send(request);
                 write!(socket, "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
         });
         (endpoint, rx, join)
     }
-    fn backend(endpoint: &str) -> Backend {
+    pub(super) fn backend(endpoint: &str) -> Backend {
         let mut backend = Backend::new(Box::new(MemoryStore::default())).unwrap();
         backend.remember_preferences = false;
         backend.http = Client::builder()

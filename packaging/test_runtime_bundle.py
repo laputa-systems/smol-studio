@@ -1,16 +1,311 @@
 import os
+import io
+from contextlib import contextmanager
 from pathlib import Path
+import plistlib
+import shutil
 import stat
+import struct
+import subprocess
+import sys
+import tarfile
 import tempfile
 import unittest
 
-from runtime_bundle import seal_runtime
+from runtime_bundle import archive_guest_rootfs, seal_runtime, validate_disk_templates, validate_matching_runtimes, extract_runtime_tar, verify_macos_archive
+
+
+@contextmanager
+def writable_cleanup(root):
+    # Python 3.9 on macOS cannot reliably remove sealed directories itself.
+    try:
+        yield
+    finally:
+        for directory, subdirectories, files in os.walk(root, followlinks=False):
+            for path in [Path(directory)] + [Path(directory) / name for name in subdirectories + files]:
+                if not path.is_symlink():
+                    path.chmod(stat.S_IMODE(path.stat().st_mode) | stat.S_IWUSR)
+
+
+class DiskTemplateTests(unittest.TestCase):
+    def test_complete_plain_or_compressed_pair_is_accepted(self):
+        for suffix in ('', '.zst'):
+            with self.subTest(suffix=suffix), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                for name in ('storage-template.ext4', 'overlay-template.ext4'):
+                    (root / (name + suffix)).write_bytes(b'template')
+                validate_disk_templates(root)
+
+    def test_missing_or_empty_asset_rejects_runtime_bundle(self):
+        for name in ('storage-template.ext4', 'overlay-template.ext4'):
+            for empty in (False, True):
+                with self.subTest(name=name, empty=empty), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    for other in ('storage-template.ext4', 'overlay-template.ext4'):
+                        if other != name:
+                            (root / (other + '.zst')).write_bytes(b'template')
+                    if empty:
+                        (root / (name + '.zst')).touch()
+                    with self.assertRaisesRegex(ValueError, name):
+                        validate_disk_templates(root)
+
+
+class RuntimeArchiveTests(unittest.TestCase):
+    def metadata(self):
+        return (struct.pack('>II16sH', 0x00051607, 0x00020000, bytes(16), 2)
+                + struct.pack('>III', 9, 50, 32) + struct.pack('>III', 2, 82, 0) + bytes(32))
+
+    def test_only_valid_host_metadata_is_omitted(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / 'runtime.tar'
+            files = {'smol': b'host executable', '._smol': self.metadata(),
+                     'notes': b'host notes', '._notes': b'ordinary dotfile',
+                     'invalid': b'host file', '._invalid': self.metadata()[:40],
+                     '._orphan': self.metadata(),
+                     'agent-rootfs/file': b'guest file',
+                     'agent-rootfs/._file': self.metadata()}
+            with tarfile.open(source, 'w') as archive:
+                for name, contents in files.items():
+                    item = tarfile.TarInfo('./runtime/' + name)
+                    item.size = len(contents)
+                    archive.addfile(item, io.BytesIO(contents))
+            extracted = root / 'extracted'
+            extract_runtime_tar(source, extracted)
+            for name, contents in files.items():
+                path = extracted / 'runtime' / name
+                if name == '._smol':
+                    self.assertFalse(path.exists())
+                else:
+                    self.assertEqual(path.read_bytes(), contents)
+
+    @unittest.skipUnless(os.name == 'posix', 'requires symlinks')
+    def test_guest_absolute_links_are_kept_but_never_used_for_extraction(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            outside = root / 'outside'
+            outside.mkdir()
+            (outside / 'kept').write_bytes(b'original')
+            source = root / 'runtime.tar'
+            with tarfile.open(source, 'w') as archive:
+                link = tarfile.TarInfo('runtime/agent-rootfs/link')
+                link.type = tarfile.SYMTYPE
+                link.linkname = str(outside)
+                archive.addfile(link)
+                payload = tarfile.TarInfo('runtime/agent-rootfs/link/kept')
+                payload.size = 7
+                archive.addfile(payload, io.BytesIO(b'changed'))
+            with self.assertRaises(tarfile.FilterError):
+                extract_runtime_tar(source, root / 'extracted')
+            self.assertEqual((outside / 'kept').read_bytes(), b'original')
+            self.assertEqual(os.readlink(root / 'extracted/runtime/agent-rootfs/link'), str(outside))
+
+    def test_host_traversal_is_still_rejected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / 'runtime.tar'
+            with tarfile.open(source, 'w') as archive:
+                item = tarfile.TarInfo('../escaped')
+                item.size = 1
+                archive.addfile(item, io.BytesIO(b'x'))
+            with self.assertRaises(tarfile.FilterError):
+                extract_runtime_tar(source, root / 'extracted')
+            self.assertFalse((root / 'escaped').exists())
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires native tar, ditto and codesign')
+    def test_native_appledouble_archive_keeps_resource_seal_after_extraction(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            runtime = root / 'source/runtime'
+            runtime.mkdir(parents=True)
+            payload = runtime / 'payload'
+            payload.write_bytes(b'host payload')
+            subprocess.run(['xattr', '-w', 'com.smolmachines.archive-fixture', 'metadata', str(payload)], check=True)
+            source = root / 'runtime.tar'
+            environment = {key: value for key, value in os.environ.items() if key != 'COPYFILE_DISABLE'}
+            subprocess.run(['tar', '-cf', str(source), '-C', str(runtime.parent), 'runtime'], check=True, env=environment)
+            with tarfile.open(source) as archive:
+                self.assertTrue(any('/._' in member.name for member in archive))
+            for filtered in (False, True):
+                parent = root / ('fixed' if filtered else 'baseline')
+                app = parent / 'Fixture.app'
+                contents = app / 'Contents'
+                binaries = contents / 'MacOS'
+                binaries.mkdir(parents=True)
+                shutil.copyfile('/usr/bin/true', binaries / 'fixture')
+                (binaries / 'fixture').chmod(0o755)
+                with (contents / 'Info.plist').open('wb') as output:
+                    plistlib.dump({'CFBundleIdentifier': 'com.smolmachines.archive-fixture',
+                                  'CFBundleExecutable': 'fixture', 'CFBundlePackageType': 'APPL'}, output)
+                resources = contents / 'Resources'
+                resources.mkdir()
+                if filtered:
+                    extract_runtime_tar(source, resources)
+                else:
+                    with tarfile.open(source) as archive:
+                        archive.extractall(resources, filter='data')
+                subprocess.run(['codesign', '--force', '--sign', '-', str(app)], check=True, capture_output=True)
+                subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], check=True, capture_output=True)
+                shipped = root / (parent.name + '.zip')
+                subprocess.run(['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', str(parent), str(shipped)], check=True)
+                restored = root / (parent.name + '-extracted')
+                if filtered:
+                    verify_macos_archive(shipped, app, restored)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'archive changed'):
+                        verify_macos_archive(shipped, app, restored)
+                    result = subprocess.run(['codesign', '--verify', '--deep', '--strict',
+                                             str(restored / parent.name / app.name)], capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)
+
+
+class MatchingRuntimeTests(unittest.TestCase):
+    def pair(self, root):
+        cli, engine = root / 'cli', root / 'engine'
+        for directory in (cli, engine):
+            (directory / 'lib').mkdir(parents=True)
+            (directory / 'lib/runtime').write_bytes(b'same VMM')
+            (directory / 'agent-rootfs/sbin').mkdir(parents=True)
+            (directory / 'agent-rootfs/sbin/agent').write_bytes(b'same protocol')
+            for name in ('storage-template.ext4.zst', 'overlay-template.ext4.zst'):
+                (directory / name).write_bytes(b'same disk seed')
+        return cli, engine
+
+    def test_same_version_assets_must_match_before_packaging(self):
+        for asset in ('lib/runtime', 'agent-rootfs/sbin/agent',
+                      'storage-template.ext4.zst', 'overlay-template.ext4.zst'):
+            with self.subTest(asset=asset), tempfile.TemporaryDirectory() as temporary:
+                cli, engine = self.pair(Path(temporary))
+                validate_matching_runtimes(cli, engine)
+                (cli / asset).write_bytes(b'different build of the same version')
+                with self.assertRaisesRegex(ValueError, 'runtime assets differ'):
+                    validate_matching_runtimes(cli, engine)
+
+    def test_missing_and_extra_guest_assets_are_rejected(self):
+        for extra in (False, True):
+            with self.subTest(extra=extra), tempfile.TemporaryDirectory() as temporary:
+                cli, engine = self.pair(Path(temporary))
+                if extra:
+                    (cli / 'agent-rootfs/sbin/extra').write_bytes(b'new helper')
+                else:
+                    (cli / 'agent-rootfs/sbin/agent').unlink()
+                with self.assertRaisesRegex(ValueError, 'agent-rootfs'):
+                    validate_matching_runtimes(cli, engine)
+
+    def test_archived_guests_are_compared_without_extraction(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            cli, engine = self.pair(Path(temporary))
+            for directory in (cli, engine):
+                shutil.rmtree(directory / 'agent-rootfs')
+                (directory / 'agent-rootfs.tar.gz').write_bytes(b'identical archive')
+            validate_matching_runtimes(cli, engine)
+            (cli / 'agent-rootfs.tar.gz').write_bytes(b'older archive')
+            with self.assertRaisesRegex(ValueError, 'agent-rootfs'):
+                validate_matching_runtimes(cli, engine)
+
+    @unittest.skipUnless(os.name == 'posix', 'requires POSIX links and modes')
+    def test_guest_links_and_permissions_match_without_following_host_paths(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cli, engine = self.pair(root)
+            outside = root / 'host-file'
+            outside.write_bytes(b'host data')
+            for directory in (cli, engine):
+                (directory / 'agent-rootfs/host-link').symlink_to(outside)
+                (directory / 'lib/runtime-link').symlink_to('runtime')
+            validate_matching_runtimes(cli, engine)
+            outside.unlink()
+            validate_matching_runtimes(cli, engine)
+            (cli / 'agent-rootfs/sbin/agent').chmod(0o755)
+            with self.assertRaisesRegex(ValueError, 'agent-rootfs'):
+                validate_matching_runtimes(cli, engine)
+            (cli / 'agent-rootfs/sbin/agent').chmod((engine / 'agent-rootfs/sbin/agent').stat().st_mode)
+            (cli / 'agent-rootfs/host-link').unlink()
+            (cli / 'agent-rootfs/host-link').symlink_to('/different/guest/path')
+            with self.assertRaisesRegex(ValueError, 'agent-rootfs'):
+                validate_matching_runtimes(cli, engine)
 
 
 @unittest.skipUnless(os.name == 'posix', 'macOS bundle permissions require POSIX')
 class RuntimeBundleTests(unittest.TestCase):
-    def test_signed_resources_remain_readable_and_executable_but_not_writable(self):
+    def test_guest_archive_preserves_links_and_modes_without_reading_host_targets(self):
         with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            guest = root / 'agent-rootfs'
+            (guest / 'sbin').mkdir(parents=True)
+            (guest / 'usr/bin').mkdir(parents=True)
+            init = guest / 'sbin/init'
+            init.write_bytes(b'guest executable')
+            init.chmod(0o755)
+            (guest / 'usr/bin/sh').symlink_to('/bin/busybox')
+            outside = root / 'host-secret'
+            outside.write_bytes(b'must not enter the archive')
+            (guest / 'host-link').symlink_to(outside)
+            archive_guest_rootfs(root)
+            self.assertFalse(guest.exists())
+            with tarfile.open(root / 'agent-rootfs.tar.gz') as archive:
+                self.assertEqual(archive.extractfile('./sbin/init').read(), b'guest executable')
+                self.assertEqual(archive.getmember('./sbin/init').mode & 0o777, 0o755)
+                self.assertTrue(archive.getmember('./usr/bin/sh').issym())
+                self.assertEqual(archive.getmember('./usr/bin/sh').linkname, '/bin/busybox')
+                self.assertTrue(archive.getmember('./host-link').issym())
+                self.assertEqual(archive.getmember('./host-link').size, 0)
+            self.assertEqual(outside.read_bytes(), b'must not enter the archive')
+
+    def test_archived_sealed_guest_can_be_marked_and_published_by_engine(self):
+        with tempfile.TemporaryDirectory() as temporary, writable_cleanup(temporary):
+            root = Path(temporary)
+            guest = root / 'agent-rootfs'
+            (guest / 'sbin').mkdir(parents=True)
+            payload = guest / 'sbin/agent'
+            payload.write_bytes(b'guest executable')
+            payload.chmod(0o555)
+            (guest / 'sbin/init').symlink_to('/sbin/agent')
+            (guest / 'sbin').chmod(0o555)
+            guest.chmod(0o555)
+            archive_guest_rootfs(root)
+            cache = root / 'cache'
+            cache.mkdir()
+            staged = cache / '.staged'
+            staged.mkdir()
+            subprocess.run(['tar', '-xpf', str(root / 'agent-rootfs.tar.gz'), '-C', str(staged)], check=True)
+            # Match the engine's cache publication: write its marker before
+            # renaming, so the next operation recognizes a complete extraction.
+            (staged / '.extracted').write_bytes(b'')
+            staged.rename(cache / 'ready')
+            ready = cache / 'ready'
+            self.assertEqual((ready / 'sbin/agent').read_bytes(), b'guest executable')
+            self.assertEqual(stat.S_IMODE((ready / 'sbin/agent').stat().st_mode), 0o555)
+            self.assertEqual(stat.S_IMODE((ready / 'sbin').stat().st_mode), 0o555)
+            self.assertEqual(os.readlink(ready / 'sbin/init'), '/sbin/agent')
+            self.assertTrue((ready / '.extracted').is_file())
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires macOS codesign')
+    def test_signed_bundle_with_guest_links_passes_strict_verification(self):
+        with tempfile.TemporaryDirectory() as temporary, writable_cleanup(temporary):
+            app = Path(temporary) / 'Fixture.app'
+            contents = app / 'Contents'
+            binaries = contents / 'MacOS'
+            binaries.mkdir(parents=True)
+            shutil.copyfile('/usr/bin/true', binaries / 'fixture')
+            (binaries / 'fixture').chmod(0o755)
+            with (contents / 'Info.plist').open('wb') as output:
+                plistlib.dump({'CFBundleIdentifier': 'com.smolmachines.bundle-fixture',
+                              'CFBundleExecutable': 'fixture', 'CFBundlePackageType': 'APPL'}, output)
+            runtime = contents / 'Resources/runtime'
+            guest = runtime / 'agent-rootfs'
+            (guest / 'sbin').mkdir(parents=True)
+            (guest / 'sbin/init').symlink_to('/bin/busybox')
+            subprocess.run(['codesign', '--force', '--sign', '-', str(app)], check=True, capture_output=True)
+            before = subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], capture_output=True)
+            self.assertNotEqual(before.returncode, 0, 'An exposed guest symlink must fail strict verification')
+            archive_guest_rootfs(runtime)
+            seal_runtime(runtime)
+            subprocess.run(['codesign', '--force', '--sign', '-', str(app)], check=True, capture_output=True)
+            subprocess.run(['codesign', '--verify', '--deep', '--strict', str(app)], check=True, capture_output=True)
+
+    def test_signed_resources_remain_readable_and_executable_but_not_writable(self):
+        with tempfile.TemporaryDirectory() as temporary, writable_cleanup(temporary):
             root = Path(temporary) / 'engine'
             root.mkdir()
             executable = root / 'smolvm'
@@ -32,7 +327,7 @@ class RuntimeBundleTests(unittest.TestCase):
                     template.write_bytes(b'changed')
 
     def test_guest_symlinks_do_not_change_host_permissions(self):
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory() as temporary, writable_cleanup(temporary):
             base = Path(temporary)
             root = base / 'engine'
             root.mkdir()

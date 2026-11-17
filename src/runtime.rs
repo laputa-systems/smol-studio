@@ -17,9 +17,33 @@ const INVENTORY_LIMIT: u64 = 4 * 1024 * 1024;
 const LOG_LIMIT: u64 = 256 * 1024;
 const ERROR_LIMIT: u64 = 64 * 1024;
 
-mod file_download;
+// The selected CLI/engine supplies its matching assets. A Studio launched from
+// a development shell must not combine that installation with another engine's
+// boot binary, libraries or guest filesystem. Data/config and SSH settings stay.
+pub(crate) const ENGINE_ASSET_OVERRIDES: &[&str] = &[
+    "SMOLVM",
+    "SMOLVM_BOOT_BINARY",
+    "SMOLVM_LIB_DIR",
+    "SMOLVM_AGENT_ROOTFS",
+    "SMOLVM_AGENT_ROOTFS_TAR",
+];
 
-#[derive(Clone, Debug, PartialEq)]
+pub(crate) fn clear_engine_overrides(command: &mut Command) {
+    for key in ENGINE_ASSET_OVERRIDES {
+        command.env_remove(key);
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_import_tests;
+mod file_download;
+mod folder_download;
+#[cfg(all(test, unix))]
+mod folder_upload_live_tests;
+#[cfg(all(test, unix))]
+mod setup_live_tests;
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Runtime {
     pub executable: PathBuf,
     pub state_dir: Option<PathBuf>,
@@ -46,6 +70,8 @@ impl Runtime {
                 | Operation::Stats(_)
                 | Operation::ListFiles { .. }
                 | Operation::TransferFile { .. }
+                | Operation::SaveFolder { .. }
+                | Operation::UploadFolder { .. }
         ) {
             args.push("_engine".into());
         }
@@ -82,6 +108,34 @@ impl Runtime {
                         local.as_os_str().to_owned(),
                     ]);
                 }
+            }
+            Operation::UploadFolder { name, guest, local } => {
+                crate::files::validate_path(guest)?;
+                if !local.is_absolute() || !local.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                    return Err("Choose an existing local folder; symbolic links are not supported as the source folder.".into());
+                }
+                args.extend([
+                    "files".into(),
+                    "--name".into(),
+                    name.into(),
+                    "upload-folder".into(),
+                    local.as_os_str().to_owned(),
+                    guest.into(),
+                ]);
+            }
+            Operation::SaveFolder { name, guest, local } => {
+                crate::files::validate_path(guest)?;
+                if !local.is_absolute() {
+                    return Err("Choose an absolute local folder path.".into());
+                }
+                args.extend([
+                    "files".into(),
+                    "--name".into(),
+                    name.into(),
+                    "archive".into(),
+                    guest.into(),
+                    local.as_os_str().to_owned(),
+                ]);
             }
             Operation::ReadSettings(name) => args.extend([
                 "status".into(),
@@ -166,8 +220,57 @@ impl Runtime {
                 name.into(),
                 "--yes".into(),
             ]),
+            Operation::ImportCheckpoint {
+                name,
+                path,
+                transfer_id,
+                ports,
+            } => {
+                crate::machine_transfer::validate_name(name)?;
+                if !path.is_absolute() {
+                    return Err("The saved execution must have an absolute local path.".into());
+                }
+                if !transfer_id.starts_with("return-")
+                    || transfer_id.len() > 128
+                    || !transfer_id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+                {
+                    return Err("Invalid return transfer identity.".into());
+                }
+                args.extend([
+                    "create".into(),
+                    "--local".into(),
+                    "--name".into(),
+                    name.into(),
+                    "--from".into(),
+                    path.as_os_str().to_owned(),
+                    "--label".into(),
+                    format!("smol.studio.transfer={transfer_id}").into(),
+                ]);
+                let mut seen = std::collections::HashSet::new();
+                for port in ports {
+                    if port.host == 0
+                        || port.guest == 0
+                        || !matches!(port.protocol.as_str(), "tcp" | "udp")
+                        || !seen.insert((port.host, &port.protocol))
+                    {
+                        return Err(
+                            "Review the local app ports: use unique nonzero TCP or UDP mappings."
+                                .into(),
+                        );
+                    }
+                    args.extend([
+                        "--port".into(),
+                        format!("{}:{}/{}", port.host, port.guest, port.protocol).into(),
+                    ]);
+                }
+                // The checkpoint supplies devices, resources and outbound
+                // policy. Passing normal create defaults would replace or
+                // conflict with its captured execution.
+            }
             Operation::Create(m) => {
-                m.validate()?;
+                m.validate_local()?;
                 args.extend([
                     "create".into(),
                     "--local".into(),
@@ -184,6 +287,12 @@ impl Runtime {
                 if m.network || !m.ports.is_empty() {
                     args.push("--net".into());
                 }
+                if m.ssh_agent {
+                    args.push("--ssh-agent".into());
+                }
+                if !m.init_script.trim().is_empty() {
+                    args.push(format!("--init={}", m.init_script).into());
+                }
                 for folder in &m.folders {
                     args.extend([
                         "--volume".into(),
@@ -197,10 +306,7 @@ impl Runtime {
                     ]);
                 }
                 for port in &m.ports {
-                    args.extend([
-                        "--port".into(),
-                        format!("{}:{}", port.host, port.guest).into(),
-                    ]);
+                    args.extend(["--port".into(), port.argument().into()]);
                 }
             }
         }
@@ -208,6 +314,10 @@ impl Runtime {
     }
 
     pub(crate) fn command(&self, op: &Operation) -> Result<Command, String> {
+        self.command_args(self.args(op)?)
+    }
+
+    pub(crate) fn command_args(&self, args: Vec<OsString>) -> Result<Command, String> {
         #[cfg(windows)]
         if self
             .executable
@@ -216,8 +326,8 @@ impl Runtime {
         {
             return Err("Choose smol.exe; script launchers are not supported.".into());
         }
-        let args = self.args(op)?;
         let mut command = Command::new(&self.executable);
+        clear_engine_overrides(&mut command);
         if let Some(path) = &self.state_dir {
             command.env("SMOLVM_DATA_DIR", path);
             // Released 1.35 CLIs predate the data-root entry-point fix.
@@ -273,6 +383,10 @@ impl Runtime {
         } else {
             Duration::from_secs(15)
         };
+        if let Operation::SaveFolder { name, guest, local } = op {
+            folder_download::download(self, name, guest, local, shutdown)?;
+            return Ok(Payload::Completed);
+        }
         if let Operation::TransferFile {
             name,
             guest,
@@ -420,10 +534,38 @@ pub(crate) fn capture_process(
     limit: u64,
     shutdown: &AtomicBool,
 ) -> Result<Captured, String> {
+    capture_controlled(command, timeout, limit, shutdown, false)
+}
+
+/// The public CLI watches stdin EOF to cancel its nested operation cleanly.
+pub(crate) fn capture_cooperative(
+    command: &mut Command,
+    timeout: Duration,
+    limit: u64,
+    shutdown: &AtomicBool,
+) -> Result<Vec<u8>, String> {
+    let output = capture_controlled(command, timeout, limit, shutdown, true)?;
+    if !output.success {
+        return Err(runtime_error(&output.stderr, output.code));
+    }
+    Ok(output.stdout)
+}
+
+fn capture_controlled(
+    command: &mut Command,
+    timeout: Duration,
+    limit: u64,
+    shutdown: &AtomicBool,
+    cooperative: bool,
+) -> Result<Captured, String> {
     let mut stdout = tempfile::tempfile().map_err(|e| e.to_string())?;
     let mut stderr = tempfile::tempfile().map_err(|e| e.to_string())?;
     command
-        .stdin(Stdio::null())
+        .stdin(if cooperative {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(stdout.try_clone().map_err(|e| e.to_string())?)
         .stderr(stderr.try_clone().map_err(|e| e.to_string())?);
     let mut child = command.spawn().map_err(|e| {
@@ -432,6 +574,8 @@ pub(crate) fn capture_process(
             command.get_program().to_string_lossy()
         )
     })?;
+    let mut control = child.stdin.take();
+    let mut stopping = None;
     let start = Instant::now();
     let outcome = loop {
         let reason = if shutdown.load(Ordering::Relaxed) {
@@ -453,12 +597,28 @@ pub(crate) fn capture_process(
             None
         };
         if let Some(reason) = reason {
-            let _ = child.kill();
-            let _ = child.wait();
-            break Err(reason.to_string());
+            let (_, since) = stopping.get_or_insert((reason, Instant::now()));
+            control = None;
+            if !cooperative
+                || since.elapsed() >= Duration::from_secs(5)
+                || stdout.metadata().map(|m| m.len() > limit).unwrap_or(true)
+                || stderr
+                    .metadata()
+                    .map(|m| m.len() > ERROR_LIMIT)
+                    .unwrap_or(true)
+            {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(reason.to_string());
+            }
         }
         match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
+            Ok(Some(status)) => {
+                break match stopping {
+                    Some((reason, _)) => Err(reason.to_string()),
+                    None => Ok(status),
+                };
+            }
             Ok(None) => thread::sleep(Duration::from_millis(20)),
             Err(e) => {
                 let _ = child.kill();
@@ -467,6 +627,7 @@ pub(crate) fn capture_process(
             }
         }
     }?;
+    drop(control);
     Ok(Captured {
         stdout: read_limited(&mut stdout, limit)?,
         stderr: read_limited(&mut stderr, ERROR_LIMIT)?,
@@ -543,6 +704,7 @@ struct Work {
     runtime: Runtime,
     operation: Operation,
     interrupted: Arc<AtomicBool>,
+    app_hold: Option<crate::app_routes::LocalHold>,
 }
 struct Cancellation {
     interrupted: Arc<AtomicBool>,
@@ -566,6 +728,7 @@ impl Worker {
                 runtime,
                 operation,
                 interrupted,
+                app_hold,
             }) = incoming.recv()
             {
                 if stop.load(Ordering::Relaxed) {
@@ -578,6 +741,7 @@ impl Worker {
                     runtime.execute_reporting(&operation, &interrupted, Some(&report))
                 };
                 let cancelled = result.is_err() && interrupted.load(Ordering::Acquire);
+                drop(app_hold);
                 *current.lock().unwrap() = None;
                 if outgoing
                     .send(Completion {
@@ -604,12 +768,26 @@ impl Worker {
     }
 
     pub fn submit(&self, runtime: Runtime, operation: Operation) -> Result<(), String> {
+        self.submit_with_app_hold(runtime, operation, None)
+    }
+
+    pub fn submit_with_app_hold(
+        &self,
+        runtime: Runtime,
+        operation: Operation,
+        app_hold: Option<crate::app_routes::LocalHold>,
+    ) -> Result<(), String> {
         let mut active = self.active.lock().unwrap();
         if active.is_some() {
             return Err("The runtime is busy. Wait for the current operation.".into());
         }
         let interrupted = Arc::new(AtomicBool::new(false));
-        let transfer = matches!(operation, Operation::TransferFile { .. });
+        let transfer = matches!(
+            operation,
+            Operation::TransferFile { .. }
+                | Operation::SaveFolder { .. }
+                | Operation::UploadFolder { .. }
+        );
         self.requests
             .as_ref()
             .ok_or("Runtime worker is closed")?
@@ -617,6 +795,7 @@ impl Worker {
                 runtime,
                 operation,
                 interrupted: interrupted.clone(),
+                app_hold,
             })
             .map_err(|_| "The runtime is busy. Wait for the current operation.".to_string())?;
         *active = Some(Cancellation {
@@ -652,6 +831,259 @@ impl Drop for Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires SMOL_STUDIO_BUNDLE_CLI and a working local hypervisor"]
+    fn selected_bundle_boots_with_unrelated_inherited_engine_assets() {
+        const CHILD: &str = "SMOL_STUDIO_BUNDLE_ENV_TEST";
+        let Some(root) = std::env::var_os(CHILD) else {
+            let root = tempfile::Builder::new()
+                .prefix("sse-")
+                .tempdir_in("/tmp")
+                .unwrap();
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "runtime::tests::selected_bundle_boots_with_unrelated_inherited_engine_assets",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(CHILD, root.path())
+                .env("SMOLVM_CONFIG", root.path().join("config.toml"));
+            for key in [
+                "SMOLVM",
+                "SMOLVM_BOOT_BINARY",
+                "SMOLVM_LIB_DIR",
+                "SMOLVM_AGENT_ROOTFS",
+                "SMOLVM_AGENT_ROOTFS_TAR",
+            ] {
+                child.env(key, "/another-installation/fixture");
+            }
+            let output = child.output().unwrap();
+            if !output.status.success() {
+                let preserved = root.keep();
+                panic!(
+                    "Owned test state preserved at {}: {}\n{}",
+                    preserved.display(),
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        };
+        let runtime = Runtime {
+            executable: std::env::var_os("SMOL_STUDIO_BUNDLE_CLI")
+                .expect("SMOL_STUDIO_BUNDLE_CLI")
+                .into(),
+            state_dir: Some(PathBuf::from(root).join("state")),
+        };
+        let stop = AtomicBool::new(false);
+        let name = "studio-env-owned".to_owned();
+        assert!(
+            matches!(runtime.execute(&Operation::Refresh, &stop).unwrap(), Payload::Machines(ref m) if m.is_empty())
+        );
+        let result = (|| -> Result<(), String> {
+            runtime.execute(
+                &Operation::Create(NewMachine {
+                    name: name.clone(),
+                    cpus: 1,
+                    memory_mib: 256,
+                    ..Default::default()
+                }),
+                &stop,
+            )?;
+            runtime.execute(&Operation::Start(name.clone()), &stop)?;
+            let output = runtime.execute(
+                &Operation::Exec {
+                    name: name.clone(),
+                    command: "printf selected-engine".into(),
+                },
+                &stop,
+            )?;
+            if !matches!(output, Payload::Output { ref text, .. } if text.contains("selected-engine"))
+            {
+                return Err("Selected bundle did not execute the command.".into());
+            }
+            let terminal = crate::terminal::Terminal::start(runtime.clone(), name.clone(), || {});
+            // Interactive startup flushes queued host input when switching to
+            // raw mode. Wait for the bare guest's prompt before typing.
+            let ready_deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                let state = terminal.state.lock().unwrap();
+                if state.exited {
+                    return Err(format!("Selected bundle terminal failed: {}", state.status));
+                }
+                if state.parser.screen().contents().trim_end().ends_with('#') {
+                    break;
+                }
+                if Instant::now() >= ready_deadline {
+                    return Err(format!(
+                        "Selected bundle terminal not ready: {}",
+                        state.status
+                    ));
+                }
+                drop(state);
+                thread::sleep(Duration::from_millis(10));
+            }
+            terminal.input(b"printf 'selected-pty\\n'; exit\r".to_vec())?;
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                let state = terminal.state.lock().unwrap();
+                if state.exited && state.status != "Shell exited (0)" {
+                    return Err(format!("Selected bundle terminal failed: {}", state.status));
+                }
+                // The child can be reaped before the PTY reader drains its output.
+                // Require a separate output line, not the echoed input command.
+                if state.exited
+                    && state
+                        .parser
+                        .screen()
+                        .contents()
+                        .lines()
+                        .any(|line| line.trim() == "selected-pty")
+                {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    return Err(format!(
+                        "Selected bundle terminal timed out: {}; screen: {:?}",
+                        state.status,
+                        state.parser.screen().contents()
+                    ));
+                }
+                drop(state);
+                thread::sleep(Duration::from_millis(10));
+            }
+            runtime.execute(&Operation::Stop(name.clone()), &stop)?;
+            Ok(())
+        })();
+        // Clean up the owned record even when boot/exec/terminal validation fails.
+        if let Payload::Machines(machines) = runtime.execute(&Operation::Refresh, &stop).unwrap() {
+            for machine in machines {
+                assert_eq!(machine.name, name);
+                runtime
+                    .execute(&Operation::Delete(name.clone()), &stop)
+                    .unwrap();
+            }
+        }
+        assert!(
+            matches!(runtime.execute(&Operation::Refresh, &stop).unwrap(), Payload::Machines(ref m) if m.is_empty())
+        );
+        result.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn selected_runtime_and_terminal_ignore_inherited_engine_assets() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "SMOL_STUDIO_RUNTIME_ENV_TEST";
+        let Some(root) = std::env::var_os(CHILD) else {
+            let root = tempfile::tempdir().unwrap();
+            let mut child = Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "runtime::tests::selected_runtime_and_terminal_ignore_inherited_engine_assets",
+                    "--nocapture",
+                ])
+                .env(CHILD, root.path())
+                .env("SMOLVM_CONFIG", root.path().join("chosen-config"))
+                .env("SSH_AUTH_SOCK", root.path().join("chosen-agent"));
+            for key in [
+                "SMOLVM",
+                "SMOLVM_BOOT_BINARY",
+                "SMOLVM_LIB_DIR",
+                "SMOLVM_AGENT_ROOTFS",
+                "SMOLVM_AGENT_ROOTFS_TAR",
+            ] {
+                child.env(key, "/another-installation/fixture");
+            }
+            let output = child.output().unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        };
+        let root = PathBuf::from(root);
+        let executable = root.join("chosen smol");
+        std::fs::write(&executable, r#"#!/bin/sh
+if [ -n "${SMOLVM+x}${SMOLVM_BOOT_BINARY+x}${SMOLVM_LIB_DIR+x}${SMOLVM_AGENT_ROOTFS+x}${SMOLVM_AGENT_ROOTFS_TAR+x}" ]; then
+  echo 'runtime override leaked' >&2; exit 7
+fi
+[ "$SMOLVM_DATA_DIR" = "$SMOL_STUDIO_RUNTIME_ENV_TEST/state" ] || exit 8
+[ "$SMOLVM_CONFIG" = "$SMOL_STUDIO_RUNTIME_ENV_TEST/chosen-config" ] || exit 9
+[ "$SSH_AUTH_SOCK" = "$SMOL_STUDIO_RUNTIME_ENV_TEST/chosen-agent" ] || exit 10
+case "$*" in
+  'machine ls --local --json') printf '[]\n' ;;
+  'machine exec --local --name env-fixture -it -- /bin/sh -l') printf 'selected terminal\n' ;;
+  *) exit 11 ;;
+esac
+"#).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let runtime = Runtime {
+            executable,
+            state_dir: Some(root.join("state")),
+        };
+        let inventory = runtime.execute(&Operation::Refresh, &AtomicBool::new(false));
+        let terminal = crate::terminal::Terminal::start(runtime, "env-fixture".into(), || {});
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let terminal_ok = loop {
+            let state = terminal.state.lock().unwrap();
+            if state.exited {
+                break state
+                    .parser
+                    .screen()
+                    .contents()
+                    .contains("selected terminal");
+            }
+            drop(state);
+            assert!(Instant::now() < deadline, "fixture terminal did not exit");
+            thread::sleep(Duration::from_millis(10));
+        };
+        assert!(
+            matches!(inventory, Ok(Payload::Machines(ref m)) if m.is_empty()) && terminal_ok,
+            "selected runtime: {inventory:?}; selected terminal succeeded: {terminal_ok}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cooperative_cancellation_waits_for_the_cli_to_release_its_operation() {
+        let directory = tempfile::tempdir().unwrap();
+        let ready = directory.path().join("ready");
+        let stopped = directory.path().join("stopped");
+        let cancelled = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let observer = scope.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !ready.exists() && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                assert!(ready.exists(), "control pipe process did not start");
+                cancelled.store(true, Ordering::Release);
+            });
+            let mut command = Command::new("sh");
+            command
+                .args([
+                    "-c",
+                    "touch \"$1\"; cat >/dev/null; printf cleaned > \"$2\"",
+                    "control-test",
+                ])
+                .arg(&ready)
+                .arg(&stopped);
+            assert!(
+                capture_cooperative(&mut command, Duration::from_secs(10), 1024, &cancelled)
+                    .is_err()
+            );
+            observer.join().unwrap();
+        });
+        assert_eq!(std::fs::read_to_string(stopped).unwrap(), "cleaned");
+    }
     use crate::model::NewMachine;
 
     #[test]
@@ -1295,3 +1727,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "runtime/ports_tests.rs"]
+mod ports_tests;

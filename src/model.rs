@@ -42,7 +42,7 @@ pub struct MachineFolder {
     pub mode: String,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, serde::Serialize, PartialEq)]
 pub struct MachinePort {
     pub host: u16,
     pub guest: u16,
@@ -50,6 +50,18 @@ pub struct MachinePort {
 }
 
 impl Machine {
+    fn managed_cluster(&self) -> bool {
+        let Some(labels) = &self.labels else {
+            return false;
+        };
+        let Some(name) = labels.get("smol.kubernetes.name") else {
+            return false;
+        };
+        labels.get("smol.workload").map(String::as_str) == Some("kubernetes")
+            && labels.get("smol.kubernetes.format").map(String::as_str) == Some("1")
+            && crate::kubernetes::cluster_name(name).is_ok()
+            && self.name == format!("smol-k8s-{name}")
+    }
     /// Reserved ownership labels come from the engine, not from machine names.
     /// Keep unmarked and unfamiliar machines visible, including older CLI rows.
     fn engine_managed(&self) -> bool {
@@ -110,7 +122,7 @@ pub fn parse_machines(bytes: &[u8]) -> Result<Vec<Machine>, String> {
     {
         return Err("The runtime returned an empty or duplicate machine name.".into());
     }
-    machines.retain(|machine| !machine.engine_managed());
+    machines.retain(|machine| !machine.engine_managed() && !machine.managed_cluster());
     Ok(machines)
 }
 
@@ -120,11 +132,7 @@ pub struct SharedFolder {
     pub guest: String,
     pub read_only: bool,
 }
-#[derive(Clone, Debug)]
-pub struct PublishedPort {
-    pub host: u16,
-    pub guest: u16,
-}
+pub use crate::machine_settings::Port as PublishedPort;
 #[derive(Clone, Debug)]
 pub struct NewMachine {
     pub name: String,
@@ -132,6 +140,8 @@ pub struct NewMachine {
     pub cpus: u16,
     pub memory_mib: u32,
     pub network: bool,
+    pub ssh_agent: bool,
+    pub init_script: String,
     pub folders: Vec<SharedFolder>,
     pub ports: Vec<PublishedPort>,
 }
@@ -144,6 +154,8 @@ impl Default for NewMachine {
             cpus: 2,
             memory_mib: 2048,
             network: false,
+            ssh_agent: false,
+            init_script: String::new(),
             folders: vec![],
             ports: vec![],
         }
@@ -151,6 +163,17 @@ impl Default for NewMachine {
 }
 
 impl NewMachine {
+    pub fn validate_local(&self) -> Result<(), String> {
+        self.validate()?;
+        if self.init_script.contains('\0') || self.init_script.len() > 16 * 1024 {
+            return Err(
+                "The first-start script must be at most 16 KiB and contain no null characters."
+                    .into(),
+            );
+        }
+        PublishedPort::validate_mappings(&self.ports)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         let name = self.name.as_bytes();
         if name.is_empty()
@@ -205,6 +228,16 @@ pub enum Operation {
         local: std::path::PathBuf,
         upload: bool,
     },
+    SaveFolder {
+        name: String,
+        guest: String,
+        local: std::path::PathBuf,
+    },
+    UploadFolder {
+        name: String,
+        guest: String,
+        local: std::path::PathBuf,
+    },
     UpdateSettings {
         original: Box<crate::machine_settings::Settings>,
         updated: Box<crate::machine_settings::Settings>,
@@ -214,6 +247,12 @@ pub enum Operation {
     Stop(String),
     Delete(String),
     Create(NewMachine),
+    ImportCheckpoint {
+        name: String,
+        path: std::path::PathBuf,
+        transfer_id: String,
+        ports: Vec<MachinePort>,
+    },
     Resume(String),
     Pause(String),
     Stats(String),
@@ -245,6 +284,8 @@ impl Operation {
                 "Downloading file"
             }
             .into(),
+            Self::SaveFolder { .. } => "Downloading folder".into(),
+            Self::UploadFolder { .. } => "Uploading folder".into(),
             Self::ReadSettings(name) => format!("Reading settings for {name}"),
             Self::UpdateSettings { original, .. } => format!("Updating {}", original.name),
             Self::Logs(n) => format!("Reading logs for {n}"),
@@ -256,6 +297,7 @@ impl Operation {
             Self::Stats(n) => format!("Measuring {n}"),
             Self::Exec { name, .. } => format!("Running command in {name}"),
             Self::Create(m) => format!("Creating {}", m.name),
+            Self::ImportCheckpoint { name, .. } => format!("Restoring {name} locally"),
         }
     }
 }
@@ -263,6 +305,22 @@ impl Operation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_recognized_cluster_ownership_moves_to_the_kubernetes_workspace() {
+        let row = |name: &str, labels: serde_json::Value| serde_json::json!({"name":name,"state":"running","cpus":2,"memory_mib":3072,"labels":labels});
+        let managed = serde_json::json!({"smol.workload":"kubernetes","smol.kubernetes.name":"dev","smol.kubernetes.format":"1"});
+        let input = serde_json::json!([
+            row("smol-k8s-dev", managed.clone()),
+            row("my-vm", managed),
+            row("smol-k8s-user-named", serde_json::json!({}))
+        ]);
+        let rows = parse_machines(&serde_json::to_vec(&input).unwrap()).unwrap();
+        assert_eq!(
+            rows.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+            ["my-vm", "smol-k8s-user-named"]
+        );
+    }
 
     #[test]
     fn exo_ownership_comes_from_metadata_without_hiding_the_vm() {
@@ -395,5 +453,37 @@ mod tests {
         assert!(m.validate().is_ok());
         m.image = "-".into();
         assert!(m.validate().is_err());
+    }
+
+    #[test]
+    fn local_setup_preserves_shell_text_and_rejects_unrepresentable_input() {
+        let runtime = crate::runtime::Runtime {
+            executable: "smol".into(),
+            state_dir: None,
+        };
+        let mut draft = NewMachine {
+            name: "setup-owned".into(),
+            ssh_agent: true,
+            init_script: "cat <<'END' > /workspace/message\n$HOME \"quoted\"\nEND\n".into(),
+            ..Default::default()
+        };
+        let args = runtime.args(&Operation::Create(draft.clone())).unwrap();
+        assert!(args.iter().any(|a| a == "--ssh-agent"));
+        assert!(
+            args.iter()
+                .any(|a| a == std::ffi::OsStr::new(&format!("--init={}", draft.init_script)))
+        );
+        draft.ssh_agent = false;
+        draft.init_script = " \n\t".into();
+        let args = runtime.args(&Operation::Create(draft.clone())).unwrap();
+        assert!(
+            !args
+                .iter()
+                .any(|a| a == "--ssh-agent" || a.to_string_lossy().starts_with("--init"))
+        );
+        for invalid in ["printf ok\0ignored".into(), "x".repeat(16 * 1024 + 1)] {
+            draft.init_script = invalid;
+            assert!(runtime.args(&Operation::Create(draft.clone())).is_err());
+        }
     }
 }

@@ -1,6 +1,9 @@
 mod account;
+mod apps;
 mod console;
 mod create;
+mod return_machine;
+mod transfer;
 
 use crate::design;
 use eframe::egui::{self, Color32, RichText};
@@ -20,11 +23,20 @@ enum Tab {
 }
 
 pub struct CloudView {
+    local_app_status: Vec<smol_studio::app_routes::Status>,
+    local_app_error: Option<String>,
+    cloud_app_status: Vec<smol_studio::app_routes::Status>,
+    app_links: Vec<(smol_studio::app_routes::Request, String)>,
+    app_error: Option<(smol_studio::app_routes::Request, String)>,
+    opening_app: Option<smol_studio::app_routes::Request>,
+    transfer: transfer::View,
+    returning: return_machine::View,
     worker: CloudWorker,
     snapshot: Snapshot,
     tenant: Option<String>,
     pending: bool,
     mutation: bool,
+    local_changed: bool,
     valid: bool,
     last: Instant,
     error: Option<String>,
@@ -45,14 +57,23 @@ pub struct CloudView {
     delete: Option<(String, String)>,
 }
 impl CloudView {
-    pub fn new(ctx: &egui::Context) -> Self {
+    pub fn new(ctx: &egui::Context, runtime: smol_studio::runtime::Runtime) -> Self {
         let ctx = ctx.clone();
         Self {
-            worker: CloudWorker::new(move || ctx.request_repaint()),
+            local_app_status: Vec::new(),
+            local_app_error: None,
+            cloud_app_status: Vec::new(),
+            app_links: Vec::new(),
+            app_error: None,
+            opening_app: None,
+            transfer: transfer::View::restore(),
+            returning: return_machine::View::default(),
+            worker: CloudWorker::new(runtime, move || ctx.request_repaint()),
             snapshot: Snapshot::default(),
             tenant: None,
             pending: false,
             mutation: false,
+            local_changed: false,
             valid: false,
             last: Instant::now(),
             error: None,
@@ -89,15 +110,26 @@ impl CloudView {
         }
     }
     pub fn modal_open(&self) -> bool {
-        self.create.is_some() || self.delete.is_some() || self.account_open
+        self.returning.open
+            || self.transfer.open
+            || self.create.is_some()
+            || self.delete.is_some()
+            || self.account_open
     }
     pub fn mutating(&self) -> bool {
-        self.mutation
+        self.mutation || self.opening_app.is_some()
+    }
+    pub fn take_local_change(&mut self) -> bool {
+        std::mem::take(&mut self.local_changed)
     }
     fn send(&mut self, action: Action) {
         if self.pending {
             return;
         }
+        let opening_app = match &action {
+            Action::OpenApp { request, .. } => Some(request.clone()),
+            _ => None,
+        };
         let command = matches!(
             action,
             Action::Machine {
@@ -106,6 +138,28 @@ impl CloudView {
             }
         );
         let mutation = action.mutates();
+        let transferring = matches!(
+            action,
+            Action::PrepareMove { .. }
+                | Action::Move(_)
+                | Action::InspectMove(_)
+                | Action::ContinueMove(_)
+                | Action::KeepMoveLocal(_)
+                | Action::ListMoves(_)
+                | Action::LoadMove(_)
+                | Action::RemoveMoveUpload(_)
+        );
+        let returning = matches!(
+            action,
+            Action::PrepareReturn { .. }
+                | Action::Return(_)
+                | Action::ContinueReturn(_)
+                | Action::LoadReturn(_)
+        );
+        let recovering = matches!(
+            action,
+            Action::InspectMove(_) | Action::ContinueMove(_) | Action::KeepMoveLocal(_)
+        );
         let creating = matches!(action, Action::Create { .. });
         let loading_logs = matches!(
             action,
@@ -116,10 +170,16 @@ impl CloudView {
         );
         match self.worker.submit(action) {
             Ok(()) => {
+                self.opening_app = opening_app;
                 if command {
                     self.console.begin();
                 }
                 self.pending = true;
+                self.transfer.busy = transferring;
+                self.returning.busy = returning;
+                if recovering {
+                    self.transfer.recovery = None;
+                }
                 self.creating = creating;
                 self.loading_logs = loading_logs;
                 if loading_logs {
@@ -128,7 +188,15 @@ impl CloudView {
                 self.mutation = mutation;
                 self.error = None;
             }
-            Err(e) => self.error = Some(e),
+            Err(e) => {
+                if returning {
+                    self.returning.error = Some(e.clone());
+                }
+                if transferring {
+                    self.transfer.error = Some(e.clone());
+                }
+                self.error = Some(e);
+            }
         }
     }
     pub fn refresh(&mut self) {
@@ -145,12 +213,114 @@ impl CloudView {
     }
     pub fn logic(&mut self, ctx: &egui::Context, active: bool) {
         while let Ok(event) = self.worker.events.try_recv() {
+            if let Event::LocalApps { statuses, error } = event {
+                self.local_app_status = statuses;
+                self.local_app_error = error;
+                continue;
+            }
+            if let Event::CloudApps(status) = event {
+                self.cloud_app_status = status;
+                continue;
+            }
+            if let Event::ReturnProgress(stage) = event {
+                self.returning.stage = stage;
+                continue;
+            }
+            if let Event::MoveProgress(stage) = event {
+                self.transfer.stage = stage;
+                continue;
+            }
+            let returning = std::mem::take(&mut self.returning.busy);
+            let opening_app = self.opening_app.take();
             let mutated = self.mutation;
+            let transferring = std::mem::take(&mut self.transfer.busy);
             let creating = std::mem::take(&mut self.creating);
             self.pending = false;
             self.loading_logs = false;
             self.mutation = false;
             match event {
+                Event::AppOpened { request, url, copy } => {
+                    self.app_links.retain(|(key, _)| key != &request);
+                    if self.app_links.len() >= 128 {
+                        self.app_links.remove(0);
+                    }
+                    self.app_links.push((request, url.clone()));
+                    self.app_error = None;
+                    if copy {
+                        ctx.copy_text(url);
+                    } else {
+                        ctx.open_url(egui::OpenUrl::new_tab(url));
+                    }
+                }
+                Event::ReturnProgress(_)
+                | Event::MoveProgress(_)
+                | Event::CloudApps(_)
+                | Event::LocalApps { .. } => {
+                    unreachable!()
+                }
+                Event::ReturnPrepared(plan) => {
+                    self.returning.plan = Some(*plan);
+                    self.returning.stage.clear();
+                }
+                Event::ReturnLoaded(record) => {
+                    self.transfer.open = false;
+                    self.returning = return_machine::View {
+                        open: true,
+                        record: Some(*record),
+                        ..Default::default()
+                    };
+                }
+                Event::ReturnFinished(record) => {
+                    self.local_changed = true;
+                    self.returning.record = Some(*record);
+                    self.returning.plan = None;
+                    self.returning.stage.clear();
+                    self.returning.stop_requested = false;
+                    self.refresh();
+                }
+                Event::MovePrepared(plan) => {
+                    self.transfer.plan = Some(*plan);
+                    self.transfer.stage.clear();
+                }
+                Event::MovesListed(history) => {
+                    self.transfer.history = Some(history);
+                    self.transfer.stage.clear();
+                }
+                Event::MoveLoaded(record) => {
+                    self.transfer.record = Some(*record);
+                    self.transfer.plan = None;
+                    self.transfer.recovery = None;
+                    self.transfer.history_open = false;
+                    self.transfer.error = None;
+                    self.transfer.stage.clear();
+                }
+                Event::MoveInspected(recovery) => {
+                    self.transfer.record = Some(recovery.record.clone());
+                    self.transfer.recovery = Some(*recovery);
+                    self.transfer.stage.clear();
+                }
+                Event::MoveFinished(record) => {
+                    self.local_changed = true;
+                    self.transfer.stop_requested = false;
+                    self.transfer.confirm_remove = false;
+                    self.transfer.recovery = None;
+                    if record.complete
+                        && self
+                            .snapshot
+                            .identity
+                            .as_ref()
+                            .and_then(|i| i.tenant_id.as_deref())
+                            == Some(&record.plan.account)
+                    {
+                        self.selected = record.machine_id.clone();
+                        self.focus_selected = true;
+                        self.valid = false;
+                    }
+                    self.transfer.plan = None;
+                    self.transfer.record = Some(*record);
+                    self.transfer.stage.clear();
+                    self.refresh();
+                }
                 Event::SignedOut => {
                     self.account_open = false;
                     self.snapshot = Snapshot::default();
@@ -226,6 +396,16 @@ impl CloudView {
                     }
                 }
                 Event::Error(e) => {
+                    if let Some(request) = opening_app {
+                        self.app_error = Some((request, e));
+                        continue;
+                    }
+                    if returning {
+                        self.returning.error = Some(e.clone());
+                    }
+                    if transferring {
+                        self.transfer.error = Some(e.clone());
+                    }
                     if creating {
                         self.create_error = Some(e.clone());
                     }
@@ -245,6 +425,7 @@ impl CloudView {
             && self.create.is_none()
             && self.delete.is_none()
             && !self.account_open
+            && !self.transfer.open
             && self.last.elapsed() >= Duration::from_secs(30)
         {
             self.refresh();
@@ -405,7 +586,7 @@ impl CloudView {
             design::notice(ui, warning);
         }
     }
-    pub fn details(&mut self, ui: &mut egui::Ui) {
+    pub fn details(&mut self, ui: &mut egui::Ui, runtime: &smol_studio::runtime::Runtime) {
         let ctx = ui.ctx().clone();
         let Some(identity) = self.snapshot.identity.clone() else {
             return;
@@ -485,6 +666,26 @@ impl CloudView {
                 {
                     self.machine(machine.id.clone(), MachineAction::Resume);
                 }
+                if matches!(machine.state.as_str(), "started" | "paused")
+                    && ui
+                        .add_enabled(
+                            identity.allows("machine:create") && identity.allows("machine:read"),
+                            egui::Button::new("Move to this computer…"),
+                        )
+                        .clicked()
+                {
+                    self.returning = return_machine::View {
+                        open: true,
+                        stage: "Checking machine and this computer…".into(),
+                        ..Default::default()
+                    };
+                    self.transfer.open = false;
+                    self.send(Action::PrepareReturn {
+                        runtime: runtime.clone(),
+                        id: machine.id.clone(),
+                        tenant: self.tenant.clone(),
+                    });
+                }
                 ui.menu_button("More", |ui| {
                     if ui.button("Copy machine ID").clicked() {
                         ctx.copy_text(machine.id.clone());
@@ -549,23 +750,29 @@ impl CloudView {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if self.tab == Tab::Overview {
-                    let endpoints: Vec<_> = machine
+                    let requests = machine
+                        .ports
+                        .iter()
+                        .map(|port| smol_studio::app_routes::Request::Cloud {
+                            tenant: self.tenant.clone(),
+                            id: machine.id.clone(),
+                            guest: port.port,
+                        })
+                        .collect();
+                    self.app_access(
+                        ui,
+                        machine.is_started()
+                            && machine.is_ready()
+                            && identity.allows("machine:exec"),
+                        requests,
+                    );
+                    if let Some(endpoint) = machine
                         .url
                         .as_deref()
                         .and_then(smol_studio::app_access::Endpoint::cloud)
-                        .into_iter()
-                        .collect();
-                    crate::app_access_ui::show(
-                        ui,
-                        "Smol Cloud",
-                        machine.is_started() && machine.is_ready(),
-                        &endpoints,
-                        if machine.ports.is_empty() {
-                            "No app ports published for this machine."
-                        } else {
-                            "The app URL is not available yet."
-                        },
-                    );
+                    {
+                        ui.hyperlink_to("Cloud address", endpoint.address);
+                    }
                     ui.add_space(16.0);
                     if let Some(resources) = &machine.resources {
                         ui.label(design::heading("Configuration", 14.0));
@@ -763,6 +970,8 @@ impl CloudView {
         self.tab = Tab::Overview;
     }
     pub fn dialogs(&mut self, ctx: &egui::Context) {
+        self.transfer_dialog(ctx);
+        self.return_dialog(ctx);
         self.account_dialog(ctx);
         self.create_dialog(ctx);
         if let Some((id, name)) = self.delete.clone() {

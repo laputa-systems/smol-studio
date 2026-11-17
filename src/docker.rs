@@ -38,7 +38,13 @@ pub enum ProjectAction {
 #[derive(Clone, Debug)]
 pub enum Action {
     Status,
+    ScanDesktop,
+    ReviewRegistrySignins,
+    MigrateRegistrySignins(Arc<crate::registry_credentials::Plan>),
+    ImportDesktop(crate::docker_migration::Selection),
     Configure,
+    InstallTerminalTools,
+    RemoveTerminalTools,
     RunImages,
     RunContainer(crate::container_run::Draft),
     List(Kind),
@@ -76,9 +82,13 @@ pub enum Action {
     TagImage(crate::image_tag::Plan),
     ReviewImageArchive(crate::image_archive::Request),
     TransferImageArchive(crate::image_archive::Plan),
-    PullImage(String),
+    PullImage {
+        reference: String,
+        platform: crate::storage::ImagePlatform,
+    },
     CreateVolume(String),
     Projects,
+    ContainerInventory,
     DiscoverProject(String),
     Project {
         name: String,
@@ -102,7 +112,14 @@ impl Action {
                 },
                 source.name.as_deref().unwrap_or("Compose project")
             )),
-            Self::PullImage(reference) => Some(format!("Pull {reference}")),
+            Self::ImportDesktop(_) => Some("Import from Docker Desktop".into()),
+            Self::PullImage {
+                reference,
+                platform,
+            } => Some(match platform.platform() {
+                Some(platform) => format!("Pull {reference} ({platform})"),
+                None => format!("Pull {reference}"),
+            }),
             Self::TransferImageArchive(plan) => Some(format!(
                 "{} {}",
                 if plan.importing() { "Import" } else { "Export" },
@@ -118,6 +135,8 @@ impl Action {
         !matches!(
             self,
             Self::Status
+                | Self::ScanDesktop
+                | Self::ReviewRegistrySignins
                 | Self::RunImages
                 | Self::List(_)
                 | Self::Logs(_)
@@ -126,6 +145,7 @@ impl Action {
                 | Self::Stats(_)
                 | Self::StorageInspect { .. }
                 | Self::OpenVolumeFolder { .. }
+                | Self::ContainerInventory
                 | Self::Projects
                 | Self::DiscoverProject(_)
                 | Self::ReviewImageTag { .. }
@@ -134,6 +154,10 @@ impl Action {
     }
 }
 pub enum Output {
+    RegistrySignins(crate::registry_credentials::Plan),
+    RegistrySigninsMigrated(String),
+    DesktopPlan(crate::docker_migration::Plan),
+    DesktopImported(crate::docker_migration::Imported),
     VolumeFolderOpened(std::path::PathBuf),
     Files {
         id: String,
@@ -148,6 +172,7 @@ pub enum Output {
     RunImages(Vec<crate::container_run::Image>),
     ContainerCreated(crate::container_run::Created),
     Rows(Kind, Vec<Value>),
+    ContainerInventory(crate::container_inventory::Inventory, Option<String>),
     Projects(Vec<crate::compose::Project>, Option<String>),
     DiscoveredSource(crate::compose::Source),
     ComposeApplied {
@@ -159,6 +184,7 @@ pub enum Output {
     Storage(crate::storage::Details),
     Network(crate::network::Details),
     Text(String),
+    TerminalToolsChanged(String),
     Details(Box<crate::container_details::ContainerDetails>),
     Stats {
         id: String,
@@ -220,14 +246,32 @@ fn docker_args(action: &Action) -> Result<Vec<String>, String> {
                 id.clone(),
             ]);
         }
-        Action::PullImage(reference) => {
+        Action::PullImage {
+            reference,
+            platform,
+        } => {
             crate::storage::validate_reference(reference)?;
-            args.extend(["image".into(), "pull".into(), reference.clone()]);
+            args.extend(["image".into(), "pull".into()]);
+            if let Some(platform) = platform.platform() {
+                args.extend(["--platform".into(), platform.into()]);
+            }
+            args.push(reference.clone());
         }
         Action::CreateVolume(name) => {
             crate::storage::validate_volume(name)?;
             args.extend(["volume".into(), "create".into(), name.clone()]);
         }
+        Action::ContainerInventory => args.extend(
+            [
+                "container",
+                "ls",
+                "--all",
+                "--no-trunc",
+                "--format",
+                crate::compose::LIST_FORMAT,
+            ]
+            .map(str::to_owned),
+        ),
         Action::Projects => args.extend(
             [
                 "container",
@@ -316,6 +360,20 @@ fn execute_with_progress(
     shutdown: &AtomicBool,
     progress: &crate::command_progress::Progress,
 ) -> Result<Output, String> {
+    if matches!(action, Action::ScanDesktop) {
+        return crate::docker_migration::scan(shutdown).map(Output::DesktopPlan);
+    }
+    if matches!(action, Action::ReviewRegistrySignins) {
+        return crate::registry_credentials::review(shutdown).map(Output::RegistrySignins);
+    }
+    if let Action::MigrateRegistrySignins(plan) = action {
+        return crate::registry_credentials::apply(plan, shutdown)
+            .map(Output::RegistrySigninsMigrated);
+    }
+    if let Action::ImportDesktop(selection) = action {
+        return crate::docker_migration::apply(selection, progress, shutdown)
+            .map(Output::DesktopImported);
+    }
     if let Action::OpenVolumeFolder { name, created } = action {
         return crate::volume_files::open(name, created, shutdown).map(Output::VolumeFolderOpened);
     }
@@ -388,24 +446,40 @@ fn execute_with_progress(
             shutdown,
         )));
     }
+    if matches!(
+        action,
+        Action::InstallTerminalTools | Action::RemoveTerminalTools
+    ) {
+        let bundle = crate::docker_cli::bundled_directory()
+            .ok_or("This Studio installation does not include terminal tools.")?;
+        let home = directories::BaseDirs::new().ok_or("Cannot locate your home directory.")?;
+        let message = if matches!(action, Action::RemoveTerminalTools) {
+            crate::shell_tools::remove(&bundle, home.home_dir())?
+        } else {
+            crate::shell_tools::install(&bundle, home.home_dir())?;
+            "Terminal tools installed. Restart your terminal to use Docker.".into()
+        };
+        return Ok(Output::TerminalToolsChanged(message));
+    }
     let mut command;
     if matches!(action, Action::Configure) {
+        crate::docker_tools::install()?;
         command = Command::new(crate::runtime::find_tool(if cfg!(windows) {
             "smolvm.exe"
         } else {
             "smolvm"
         }));
+        crate::runtime::clear_engine_overrides(&mut command);
         command.args(["--error-format", "json"]);
         if let Some(path) = &runtime.state_dir {
             command.arg("--state-dir").arg(path);
         }
         command.arg("engine");
+        if let Some(path) = crate::docker_cli::helper_path(&crate::docker_cli::executable()) {
+            command.env("PATH", path);
+        }
     } else {
-        command = Command::new(crate::runtime::find_tool(if cfg!(windows) {
-            "docker.exe"
-        } else {
-            "docker"
-        }));
+        command = crate::docker_cli::command();
         command.args(docker_args(action)?);
         // Docker's explicit context wins; remove environment ambiguity as well.
         command
@@ -434,7 +508,9 @@ fn execute_with_progress(
             String::from_utf8_lossy(&output.stderr)
         )));
     }
-    if matches!(action, Action::PullImage(_)) {
+    if matches!(action, Action::PullImage { .. }) {
+        // The dialog owns this choice, including the engine-default option.
+        command.env_remove("DOCKER_DEFAULT_PLATFORM");
         progress.capture(command, Duration::from_secs(600), shutdown)?;
         return Ok(Output::Completed);
     }
@@ -489,6 +565,19 @@ fn execute_with_progress(
         }
         Action::NetworkInspect(id) => {
             Ok(Output::Network(crate::network::Details::parse(id, &bytes)?))
+        }
+        Action::ContainerInventory => {
+            let mut inventory = crate::container_inventory::Inventory::parse(&bytes)?;
+            let warning = match crate::compose::source_store(runtime)
+                .and_then(|path| crate::compose::load_sources(&path))
+            {
+                Ok(sources) => {
+                    crate::compose::attach_sources(&mut inventory.projects, sources);
+                    None
+                }
+                Err(error) => Some(error),
+            };
+            Ok(Output::ContainerInventory(inventory, warning))
         }
         Action::Projects => {
             let mut projects = crate::compose::parse(&bytes)?;
@@ -651,23 +740,9 @@ fn project_action(
 }
 
 pub(crate) fn docker_command() -> Command {
-    let mut command = Command::new(crate::runtime::find_tool(if cfg!(windows) {
-        "docker.exe"
-    } else {
-        "docker"
-    }));
-    command
-        .env_remove("DOCKER_HOST")
-        .env_remove("DOCKER_CONTEXT")
-        .env("NO_COLOR", "1")
-        .env("RUST_LOG", "error");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    command
+    crate::docker_cli::command()
 }
+
 pub struct DockerWorker {
     sender: Option<mpsc::SyncSender<Work>>,
     pub events: mpsc::Receiver<Completion>,
@@ -751,7 +826,13 @@ impl DockerWorker {
             return Err("Container worker is busy.".into());
         }
         let interrupted = Arc::new(AtomicBool::new(false));
-        let transfer = matches!(&action, Action::Files(request) if request.mutates());
+        let transfer = matches!(&action, Action::Files(request) if request.mutates())
+            || matches!(
+                &action,
+                Action::ImportDesktop(_)
+                    | Action::ReviewRegistrySignins
+                    | Action::MigrateRegistrySignins(_)
+            );
         self.sender
             .as_ref()
             .ok_or("Container worker closed")?
@@ -795,6 +876,39 @@ impl Drop for DockerWorker {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn image_pull_keeps_the_requested_platform_and_explicit_context() {
+        use crate::storage::ImagePlatform;
+        let reference = format!("registry.example:5000/app@sha256:{}", "a".repeat(64));
+        for (platform, wanted) in [
+            (ImagePlatform::Default, None),
+            (ImagePlatform::Arm64, Some("linux/arm64")),
+            (ImagePlatform::Amd64, Some("linux/amd64")),
+        ] {
+            let action = Action::PullImage {
+                reference: reference.clone(),
+                platform,
+            };
+            let mut expected = vec!["--context", "smol", "image", "pull"];
+            if let Some(platform) = wanted {
+                expected.extend(["--platform", platform]);
+            }
+            expected.push(&reference);
+            assert_eq!(docker_args(&action).unwrap(), expected);
+            if let Some(platform) = wanted {
+                assert!(action.progress_title().unwrap().contains(platform));
+            }
+            assert!(
+                docker_args(&Action::PullImage {
+                    reference: "--help".into(),
+                    platform,
+                })
+                .is_err()
+            );
+        }
+    }
+
     #[test]
     fn storage_commands_are_explicit_and_never_force_or_prune() {
         let id = format!("sha256:{}", "a".repeat(64));
@@ -814,7 +928,10 @@ mod tests {
                 created: "now".into(),
             },
             Action::CreateVolume("app-data".into()),
-            Action::PullImage("registry.example:5000/app:tag".into()),
+            Action::PullImage {
+                reference: "registry.example:5000/app:tag".into(),
+                platform: crate::storage::ImagePlatform::Default,
+            },
         ] {
             let args = docker_args(&action).unwrap();
             assert_eq!(&args[..2], ["--context", "smol"]);
@@ -846,7 +963,15 @@ mod tests {
         let image = std::env::var("SMOL_STUDIO_TEST_STORAGE_IMAGE").expect("fixture image");
         let name = "studio-storage-data";
         let shutdown = AtomicBool::new(false);
-        execute(&runtime, &Action::PullImage(image.clone()), &shutdown).unwrap();
+        execute(
+            &runtime,
+            &Action::PullImage {
+                reference: image.clone(),
+                platform: crate::storage::ImagePlatform::Default,
+            },
+            &shutdown,
+        )
+        .unwrap();
         let mut command = docker_command();
         command.args([
             "--context",
@@ -998,6 +1123,7 @@ mod tests {
             },
             Action::Delete("ab12".into()),
             Action::List(Kind::Containers),
+            Action::ContainerInventory,
             Action::Inspect("ab12".into()),
             Action::Stats("ab12".into()),
             Action::NetworkInspect("a".repeat(64)),

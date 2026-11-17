@@ -85,6 +85,9 @@ impl DockerView {
     }
     fn connection_actions(&mut self, ui: &mut egui::Ui, runtime: &Runtime) {
         ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(self.pending.is_none(), egui::Button::new("Registry sign-ins…")).clicked() {
+                self.open_registry_signins(runtime);
+            }
             match self.connection.as_ref().map(|c| c.state) {
                 Some(State::MissingCli) => {
                     if ui.add(design::primary(ui, "Get Docker CLI")).clicked() {
@@ -94,12 +97,21 @@ impl DockerView {
                     }
                 }
                 Some(state) if state != State::Ready && ui.add_enabled(self.pending.is_none(), design::primary(ui,
-                        if state == State::MissingContext { "Set up Docker…" } else { "Restore connection…" },
+                        if matches!(state, State::MissingContext | State::MissingTools) { "Set up Docker…" } else { "Restore connection…" },
                     )).clicked() => {
                     self.connection_open = false;
                     self.confirm = Some(Action::Configure);
                 }
                 _ => {}
+            }
+            if self.connected() && ui.add_enabled(self.pending.is_none(), egui::Button::new("Import from Docker Desktop…")).clicked() {
+                self.open_migration(runtime);
+            }
+            if self.connected() && ui.add_enabled(self.pending.is_none(), egui::Button::new(
+                if self.connection.as_ref().is_some_and(|report| report.terminal_tools_removed) { "Install terminal tools…" } else { "Remove terminal tools…" }
+            )).clicked() {
+                self.confirm = Some(if self.connection.as_ref().is_some_and(|report| report.terminal_tools_removed) { Action::InstallTerminalTools } else { Action::RemoveTerminalTools });
+                self.connection_open = false;
             }
             if ui.add_enabled(self.pending.is_none(), egui::Button::new(
                 if self.connection.is_some() { "Check again" } else { "Check connection" },
@@ -109,6 +121,10 @@ impl DockerView {
         });
     }
     fn connection_details(&self, ui: &mut egui::Ui) {
+        if let Some(notice) = &self.terminal_tools_notice {
+            ui.add(egui::Label::new(notice).wrap());
+            ui.add_space(12.0);
+        }
         if let Some(error) = &self.connection_error {
             design::error_notice(ui, "Docker setup could not complete.", error);
             ui.add_space(12.0);
@@ -120,6 +136,11 @@ impl DockerView {
             ui.label(design::heading("Use Smol from your terminal", 14.0));
             ui.add_space(8.0);
             ui.label(RichText::new("These commands select Smol explicitly, regardless of your default Docker context.").size(12.0).color(design::palette(ui).muted));
+            ui.label(RichText::new(if report.terminal_tools_removed {
+                "Studio’s terminal copies are removed. Use your own Docker CLI, or install terminal tools again."
+            } else {
+                "After first-time setup, restart your terminal to use the included Docker tools."
+            }).size(12.0).color(design::palette(ui).muted));
             ui.add_space(10.0);
             design::card(ui.ctx()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -208,6 +229,8 @@ impl DockerView {
                         design::card(ui.ctx()).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             setup_item(ui, "Docker & Compose", "Select smol as your default Docker context. Docker commands in your terminal will use Smol.");
+                            ui.separator();
+                            setup_item(ui, "Included tools", "Install Docker and its credential helper in your user account, add them to your shell’s PATH, and set up Compose and Buildx. Existing tools keep their precedence; Studio updates only its own copies.");
                             ui.separator();
                             setup_item(ui, "Buildx", "Register Smol’s build service and configure its builder.");
                             ui.separator();

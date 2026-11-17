@@ -3,6 +3,32 @@
 use crate::docker::Kind;
 use serde_json::Value;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImagePlatform {
+    #[default]
+    Default,
+    Arm64,
+    Amd64,
+}
+
+impl ImagePlatform {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Engine default",
+            Self::Arm64 => "ARM 64-bit (linux/arm64)",
+            Self::Amd64 => "Intel / AMD 64-bit (linux/amd64)",
+        }
+    }
+
+    pub fn platform(self) -> Option<&'static str> {
+        match self {
+            Self::Default => None,
+            Self::Arm64 => Some("linux/arm64"),
+            Self::Amd64 => Some("linux/amd64"),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct User {
     pub id: String,

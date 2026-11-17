@@ -8,6 +8,17 @@ use std::sync::{
 
 const MAX_SESSIONS: usize = 8;
 
+fn output_wake(ctx: &egui::Context, visible: Arc<AtomicBool>) -> impl Fn() + Send + Sync + 'static {
+    let ctx = ctx.clone();
+    move || {
+        if visible.load(Ordering::Relaxed) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        }
+        // Hidden sessions still parse and retain output. Showing the window or
+        // selecting the tab supplies the repaint that displays the latest data.
+    }
+}
+
 #[derive(Clone)]
 enum Source {
     Machine(Runtime, String),
@@ -66,6 +77,7 @@ impl Terminals {
         });
         self.selected = self.sessions.len() - 1;
         self.error = None;
+        self.update_visibility(ctx.input(|i| i.viewport().visible() != Some(false)));
         ctx.request_repaint();
         Ok(())
     }
@@ -99,17 +111,24 @@ impl Terminals {
         {
             self.open = true;
             self.sessions[self.selected].view.focus_next = true;
+            self.update_visibility(ui.ctx().input(|i| i.viewport().visible() != Some(false)));
+            ui.ctx().request_repaint();
         }
     }
-    pub fn ui(&mut self, ctx: &egui::Context, enabled: bool) {
+
+    // This also runs from App::logic: an occluded window may receive logic
+    // updates without drawing, but its PTY readers must still stop repainting.
+    pub fn update_visibility(&self, app_visible: bool) {
         for (index, session) in self.sessions.iter().enumerate() {
             session.view.visible.store(
-                self.open
-                    && self.selected == index
-                    && ctx.input(|i| i.viewport().minimized != Some(true)),
+                app_visible && self.open && self.selected == index,
                 Ordering::Relaxed,
             );
         }
+    }
+
+    pub fn ui(&mut self, ctx: &egui::Context, enabled: bool) {
+        self.update_visibility(ctx.input(|i| i.viewport().visible() != Some(false)));
         if !self.open {
             return;
         }
@@ -165,6 +184,9 @@ impl Terminals {
         {
             self.show_error(error);
         }
+        // Tab selection and closing the terminal window take effect during
+        // this draw; do not leave the previous reader repainting until later.
+        self.update_visibility(ctx.input(|i| i.viewport().visible() != Some(false)));
     }
 }
 
@@ -182,19 +204,9 @@ pub struct TerminalWindow {
 }
 impl TerminalWindow {
     pub fn new(ctx: &egui::Context, runtime: Runtime, name: String) -> Self {
-        let ctx = ctx.clone();
-        let visible = Arc::new(AtomicBool::new(true));
-        let wake_visible = visible.clone();
+        let visible = Arc::new(AtomicBool::new(false));
         Self {
-            terminal: Terminal::start(runtime, name.clone(), move || {
-                ctx.request_repaint_after(std::time::Duration::from_millis(
-                    if wake_visible.load(Ordering::Relaxed) {
-                        16
-                    } else {
-                        500
-                    },
-                ))
-            }),
+            terminal: Terminal::start(runtime, name.clone(), output_wake(ctx, visible.clone())),
             name,
             focus_next: true,
             visible,
@@ -207,19 +219,9 @@ impl TerminalWindow {
         }
     }
     pub fn for_container(ctx: &egui::Context, id: &str, name: &str) -> Result<Self, String> {
-        let ctx = ctx.clone();
-        let visible = Arc::new(AtomicBool::new(true));
-        let wake_visible = visible.clone();
+        let visible = Arc::new(AtomicBool::new(false));
         Ok(Self {
-            terminal: Terminal::container(id, move || {
-                ctx.request_repaint_after(std::time::Duration::from_millis(
-                    if wake_visible.load(Ordering::Relaxed) {
-                        16
-                    } else {
-                        500
-                    },
-                ))
-            })?,
+            terminal: Terminal::container(id, output_wake(ctx, visible.clone()))?,
             name: format!("{name} · container"),
             focus_next: true,
             visible,
@@ -242,6 +244,7 @@ impl TerminalWindow {
             self.revision = state.revision;
             self.selection = None;
         }
+        let mut controls_focus = None;
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new(&state.status)
@@ -258,14 +261,13 @@ impl TerminalWindow {
                     state.parser.screen_mut().set_scrollback(0);
                     self.selection = None;
                 }
-                if ui
-                    .button(if self.selection.is_some() {
-                        "Copy selection"
-                    } else {
-                        "Copy screen"
-                    })
-                    .clicked()
-                {
+                let copy = ui.button(if self.selection.is_some() {
+                    "Copy selection"
+                } else {
+                    "Copy screen"
+                });
+                controls_focus = Some(copy.id);
+                if copy.clicked() {
                     ctx.copy_text(copy_text(state.parser.screen(), self.selection));
                 }
                 if offset > 0 {
@@ -278,7 +280,7 @@ impl TerminalWindow {
             });
         });
         ui.label(
-            egui::RichText::new("Drag to select · scroll for history · Shift+Page Up / Down")
+            egui::RichText::new("Drag to select · scroll for history · Shift+Page Up / Down · Shift+Esc for controls")
                 .size(11.0)
                 .color(design::palette(ui).muted),
         );
@@ -347,6 +349,20 @@ impl TerminalWindow {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 3, Color32::from_rgb(24, 27, 34));
         let screen = state.parser.screen();
+        response.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(
+                egui::Role::Terminal,
+                ui.is_enabled(),
+                format!("{} terminal, {}", self.name, state.status),
+            );
+            // This closure only runs when accessibility or a widget event needs
+            // the value; ordinary rendering does not allocate another screen.
+            info.current_text_value = Some(screen.contents());
+            info
+        });
+        ctx.accesskit_node_builder(response.id, |node| {
+            node.set_description("Press Shift+Escape to move to the terminal controls.");
+        });
         let selected = self.selection.map(|s| s.bounds(screen));
         for row in 0..rows {
             for col in 0..cols {
@@ -401,6 +417,13 @@ impl TerminalWindow {
         let paste_mode = screen.bracketed_paste();
         let exited = state.exited;
         drop(state);
+        if response.has_focus()
+            && ui.is_enabled()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Escape))
+            && let Some(controls) = controls_focus
+        {
+            ctx.memory_mut(|memory| memory.request_focus(controls));
+        }
         if response.has_focus() && ui.is_enabled() {
             for event in ctx.input(|i| i.events.clone()) {
                 if let egui::Event::Key {
@@ -410,6 +433,20 @@ impl TerminalWindow {
                     ..
                 } = &event
                 {
+                    // A navigation key that enters the terminal belongs to
+                    // desktop focus traversal, not to the guest shell.
+                    if response.gained_focus()
+                        && matches!(
+                            key,
+                            egui::Key::Tab
+                                | egui::Key::ArrowUp
+                                | egui::Key::ArrowDown
+                                | egui::Key::ArrowLeft
+                                | egui::Key::ArrowRight
+                        )
+                    {
+                        continue;
+                    }
                     if !cfg!(target_os = "macos")
                         && modifiers.ctrl
                         && modifiers.shift
@@ -445,6 +482,9 @@ impl TerminalWindow {
                     }
                     _ if exited => None,
                     egui::Event::Copy => Some(vec![3]),
+                    // Command-X is a desktop edit action; terminal output is
+                    // not editable. A real Control-X arrives as a key event.
+                    egui::Event::Cut if cfg!(target_os = "macos") => None,
                     egui::Event::Cut => Some(vec![24]),
                     egui::Event::Text(text) => Some(text.into_bytes()),
                     egui::Event::Paste(text) => Some(if paste_mode {
@@ -551,49 +591,128 @@ fn history_key(key: egui::Key, modifiers: egui::Modifiers, rows: u16) -> Option<
 }
 fn key_bytes(key: egui::Key, modifiers: egui::Modifiers, application: bool) -> Option<Vec<u8>> {
     use egui::Key;
-    if modifiers.ctrl {
-        let code = match key {
-            Key::A => 1,
-            Key::B => 2,
-            Key::C => 3,
-            Key::D => 4,
-            Key::E => 5,
-            Key::F => 6,
-            Key::H => 8,
-            Key::K => 11,
-            Key::L => 12,
-            Key::N => 14,
-            Key::P => 16,
-            Key::R => 18,
-            Key::U => 21,
-            Key::W => 23,
-            Key::Z => 26,
-            _ => return None,
-        };
-        return Some(vec![code]);
+    // Command belongs to the macOS application, not to the guest terminal.
+    if modifiers.mac_cmd {
+        return None;
     }
-    let arrow = match key {
+    if modifiers.ctrl {
+        let control = match key {
+            Key::A => Some(1),
+            Key::B => Some(2),
+            Key::C => Some(3),
+            Key::D => Some(4),
+            Key::E => Some(5),
+            Key::F => Some(6),
+            Key::G => Some(7),
+            Key::H => Some(8),
+            Key::I => Some(9),
+            Key::J => Some(10),
+            Key::K => Some(11),
+            Key::L => Some(12),
+            Key::M => Some(13),
+            Key::N => Some(14),
+            Key::O => Some(15),
+            Key::P => Some(16),
+            Key::Q => Some(17),
+            Key::R => Some(18),
+            Key::S => Some(19),
+            Key::T => Some(20),
+            Key::U => Some(21),
+            Key::V => Some(22),
+            Key::W => Some(23),
+            Key::X => Some(24),
+            Key::Y => Some(25),
+            Key::Z => Some(26),
+            Key::Space | Key::Num2 => Some(0),
+            Key::OpenBracket => Some(27),
+            Key::Backslash | Key::Pipe => Some(28),
+            Key::CloseBracket => Some(29),
+            Key::Num6 => Some(30),
+            Key::Minus => Some(31),
+            _ => None,
+        };
+        if let Some(control) = control {
+            return Some(if modifiers.alt {
+                vec![27, control]
+            } else {
+                vec![control]
+            });
+        }
+    }
+    // xterm PC-style modifiers: 1 + Shift + 2*Alt + 4*Control.
+    // https://www.xfree86.org/current/ctlseqs.html#PC-Style%20Function%20Keys
+    let modifier =
+        1 + u8::from(modifiers.shift) + 2 * u8::from(modifiers.alt) + 4 * u8::from(modifiers.ctrl);
+    let cursor = match key {
         Key::ArrowUp => Some('A'),
         Key::ArrowDown => Some('B'),
         Key::ArrowRight => Some('C'),
         Key::ArrowLeft => Some('D'),
+        Key::Home => Some('H'),
+        Key::End => Some('F'),
         _ => None,
     };
-    if let Some(arrow) = arrow {
-        return Some(format!("\x1b{}{arrow}", if application { 'O' } else { '[' }).into_bytes());
+    let function = match key {
+        Key::F1 => Some('P'),
+        Key::F2 => Some('Q'),
+        Key::F3 => Some('R'),
+        Key::F4 => Some('S'),
+        _ => None,
+    };
+    if let Some(final_byte) = cursor.or(function) {
+        return Some(if modifier > 1 {
+            format!("\x1b[1;{modifier}{final_byte}").into_bytes()
+        } else {
+            format!(
+                "\x1b{}{final_byte}",
+                if application || function.is_some() {
+                    'O'
+                } else {
+                    '['
+                }
+            )
+            .into_bytes()
+        });
     }
-    Some(match key {
-        Key::Enter => b"\r".to_vec(),
-        Key::Backspace => vec![127],
-        Key::Tab => b"\t".to_vec(),
+    let numbered = match key {
+        Key::Insert => Some(2),
+        Key::Delete => Some(3),
+        Key::PageUp => Some(5),
+        Key::PageDown => Some(6),
+        Key::F5 => Some(15),
+        Key::F6 => Some(17),
+        Key::F7 => Some(18),
+        Key::F8 => Some(19),
+        Key::F9 => Some(20),
+        Key::F10 => Some(21),
+        Key::F11 => Some(23),
+        Key::F12 => Some(24),
+        _ => None,
+    };
+    if let Some(number) = numbered {
+        return Some(if modifier > 1 {
+            format!("\x1b[{number};{modifier}~").into_bytes()
+        } else {
+            format!("\x1b[{number}~").into_bytes()
+        });
+    }
+    let mut bytes = match key {
+        Key::Enter => vec![13],
+        Key::Backspace => vec![if modifiers.ctrl { 8 } else { 127 }],
+        Key::Tab if !modifiers.ctrl && !modifiers.alt => {
+            if modifiers.shift {
+                b"\x1b[Z".to_vec()
+            } else {
+                vec![9]
+            }
+        }
         Key::Escape => vec![27],
-        Key::Home => b"\x1b[H".to_vec(),
-        Key::End => b"\x1b[F".to_vec(),
-        Key::Delete => b"\x1b[3~".to_vec(),
-        Key::PageUp => b"\x1b[5~".to_vec(),
-        Key::PageDown => b"\x1b[6~".to_vec(),
         _ => return None,
-    })
+    };
+    if modifiers.alt {
+        bytes.insert(0, 27);
+    }
+    Some(bytes)
 }
 fn color(c: vt100::Color, default: Color32) -> Color32 {
     match c {
@@ -636,6 +755,314 @@ fn color(c: vt100::Color, default: Color32) -> Color32 {
 mod tests {
     use super::*;
     #[cfg(unix)]
+    fn terminal_frame(
+        ctx: &egui::Context,
+        view: &mut TerminalWindow,
+        mut events: Vec<egui::Event>,
+        modifiers: egui::Modifiers,
+    ) -> egui::PlatformOutput {
+        events.insert(0, egui::Event::ModifiersChanged(modifiers));
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(960.0, 640.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |root| {
+                egui::CentralPanel::default().show(root, |ui| view.contents(ui));
+            },
+        );
+        output.textures_delta.clear();
+        output.platform_output
+    }
+
+    #[test]
+    fn terminal_key_modifiers_preserve_shell_and_application_modes() {
+        use egui::{Key, Modifiers as M};
+        for (key, modifiers, application, expected) in [
+            (Key::G, M::CTRL, false, &b"\x07"[..]),
+            (Key::J, M::CTRL, false, &b"\n"[..]),
+            (Key::M, M::CTRL, false, &b"\r"[..]),
+            (Key::Y, M::CTRL, false, &b"\x19"[..]),
+            (Key::OpenBracket, M::CTRL, false, &b"\x1b"[..]),
+            (Key::Space, M::CTRL, false, &b"\0"[..]),
+            (Key::Home, M::NONE, false, &b"\x1b[H"[..]),
+            (Key::Home, M::NONE, true, &b"\x1bOH"[..]),
+            (Key::ArrowLeft, M::CTRL, true, &b"\x1b[1;5D"[..]),
+            (Key::ArrowRight, M::SHIFT | M::ALT, false, &b"\x1b[1;4C"[..]),
+            (Key::F5, M::SHIFT | M::CTRL, false, &b"\x1b[15;6~"[..]),
+            (Key::Tab, M::SHIFT, false, &b"\x1b[Z"[..]),
+            (Key::Backspace, M::ALT, false, &b"\x1b\x7f"[..]),
+            (Key::Backspace, M::CTRL, false, &b"\x08"[..]),
+        ] {
+            assert_eq!(
+                key_bytes(key, modifiers, application).as_deref(),
+                Some(expected),
+                "{key:?} {modifiers:?}"
+            );
+        }
+        for key in [Key::ArrowLeft, Key::Home, Key::Backspace, Key::A] {
+            assert_eq!(key_bytes(key, M::MAC_CMD | M::COMMAND, false), None);
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    #[ignore = "requires installed xterm-256color terminfo and a native PTY"]
+    fn terminal_keys_match_terminfo_through_a_real_pty() {
+        use egui::{Key, Modifiers as M};
+        use std::os::unix::fs::PermissionsExt;
+        let cases = [
+            (Key::F1, M::NONE, "kf1"),
+            (Key::F2, M::NONE, "kf2"),
+            (Key::F3, M::NONE, "kf3"),
+            (Key::F4, M::NONE, "kf4"),
+            (Key::F5, M::NONE, "kf5"),
+            (Key::F6, M::NONE, "kf6"),
+            (Key::F7, M::NONE, "kf7"),
+            (Key::F8, M::NONE, "kf8"),
+            (Key::F9, M::NONE, "kf9"),
+            (Key::F10, M::NONE, "kf10"),
+            (Key::F11, M::NONE, "kf11"),
+            (Key::F12, M::NONE, "kf12"),
+            (Key::F1, M::SHIFT, "kf13"),
+            (Key::F5, M::SHIFT, "kf17"),
+            (Key::F1, M::CTRL, "kf25"),
+            (Key::F5, M::CTRL, "kf29"),
+            (Key::F5, M::CTRL | M::SHIFT, "kf41"),
+            (Key::F1, M::ALT, "kf49"),
+            (Key::F5, M::ALT, "kf53"),
+            (Key::ArrowLeft, M::NONE, "kcub1"),
+            (Key::ArrowUp, M::NONE, "kcuu1"),
+            (Key::ArrowRight, M::SHIFT, "kRIT"),
+            (Key::ArrowLeft, M::SHIFT, "kLFT"),
+            (Key::Home, M::NONE, "khome"),
+            (Key::End, M::NONE, "kend"),
+            (Key::Insert, M::NONE, "kich1"),
+            (Key::Delete, M::NONE, "kdch1"),
+            (Key::Delete, M::SHIFT, "kDC"),
+            (Key::PageUp, M::NONE, "kpp"),
+            (Key::PageDown, M::NONE, "knp"),
+            (Key::PageUp, M::SHIFT, "kPRV"),
+            (Key::Tab, M::SHIFT, "kcbt"),
+        ];
+        let mut expected = Vec::new();
+        let mut events = Vec::new();
+        let event = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        for (key, modifiers, capability) in cases {
+            let reference = std::process::Command::new("tput")
+                .args(["-T", "xterm-256color", capability])
+                .output()
+                .unwrap();
+            assert!(
+                reference.status.success() && !reference.stdout.is_empty(),
+                "Missing {capability}"
+            );
+            expected.extend(reference.stdout);
+            events.push(event(key, modifiers));
+        }
+        for (index, key) in [
+            Key::A,
+            Key::B,
+            Key::C,
+            Key::D,
+            Key::E,
+            Key::F,
+            Key::G,
+            Key::H,
+            Key::I,
+            Key::J,
+            Key::K,
+            Key::L,
+            Key::M,
+            Key::N,
+            Key::O,
+            Key::P,
+            Key::Q,
+            Key::R,
+            Key::S,
+            Key::T,
+            Key::U,
+            Key::V,
+            Key::W,
+            Key::X,
+            Key::Y,
+            Key::Z,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            events.push(event(key, M::CTRL));
+            expected.push(index as u8 + 1);
+        }
+        let root = tempfile::tempdir().unwrap();
+        let cli = root.path().join("test-cli");
+        std::fs::write(&cli, format!("#!/bin/sh\ncd -- \"$(dirname -- \"$0\")\"\nstty raw -echo\nprintf '\\033[?1h\\033[?1049hready\\r\\n'\ndd bs=1 count={} of=input 2>/dev/null\nexec sleep 30\n", expected.len())).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let ctx = egui::Context::default();
+        let mut view = TerminalWindow::new(
+            &ctx,
+            Runtime {
+                executable: cli,
+                state_dir: None,
+            },
+            "terminfo fixture".into(),
+        );
+        wait_until(|| {
+            view.terminal
+                .state
+                .lock()
+                .unwrap()
+                .parser
+                .screen()
+                .contents()
+                .contains("ready")
+        });
+        terminal_frame(&ctx, &mut view, vec![], M::NONE);
+        terminal_frame(&ctx, &mut view, vec![], M::NONE);
+        if cfg!(target_os = "macos") {
+            let output = terminal_frame(
+                &ctx,
+                &mut view,
+                vec![egui::Event::Copy, egui::Event::Cut],
+                M::MAC_CMD | M::COMMAND,
+            );
+            assert!(output.commands.iter().any(|command| matches!(command,
+                egui::OutputCommand::CopyText(text) if text.contains("ready"))));
+        }
+        // Drain each key before the next to exercise the actual bounded input
+        // queue without turning this compatibility test into a burst stress test.
+        let mut received = 0;
+        for event in events {
+            let modifiers = match event {
+                egui::Event::Key { modifiers, .. } => modifiers,
+                _ => unreachable!(),
+            };
+            terminal_frame(&ctx, &mut view, vec![event], modifiers);
+            wait_until(|| {
+                std::fs::metadata(root.path().join("input")).is_ok_and(|m| m.len() > received)
+            });
+            received = std::fs::metadata(root.path().join("input")).unwrap().len();
+        }
+        wait_until(|| {
+            std::fs::metadata(root.path().join("input"))
+                .is_ok_and(|m| m.len() == expected.len() as u64)
+        });
+        assert_eq!(std::fs::read(root.path().join("input")).unwrap(), expected);
+        let state = view.terminal.state.clone();
+        drop(view);
+        wait_until(|| state.lock().unwrap().exited);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn accessible_terminal_can_return_to_controls_without_sending_the_shortcut() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let cli = root.path().join("test-cli");
+        std::fs::write(&cli, "#!/bin/sh\ncd -- \"$(dirname -- \"$0\")\"\nstty raw -echo\nprintf 'ready\\r\\n'\ndd bs=1 count=4 of=input 2>/dev/null\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut view = TerminalWindow::new(
+            &ctx,
+            Runtime {
+                executable: cli,
+                state_dir: None,
+            },
+            "keyboard fixture".into(),
+        );
+        wait_until(|| {
+            view.terminal
+                .state
+                .lock()
+                .unwrap()
+                .parser
+                .screen()
+                .contents()
+                .contains("ready")
+        });
+        let frame = |view: &mut TerminalWindow, events, modifiers| {
+            terminal_frame(&ctx, view, events, modifiers)
+        };
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        frame(&mut view, vec![], egui::Modifiers::NONE);
+        let output = frame(&mut view, vec![], egui::Modifiers::NONE);
+        let tree = output.accesskit_update.unwrap();
+        let (terminal_id, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::Role::Terminal)
+            .expect("terminal accessibility node");
+        assert_eq!(node.label(), Some("keyboard fixture terminal, Connected"));
+        assert!(node.value().unwrap().contains("ready"));
+        assert!(node.description().unwrap().contains("Shift+Escape"));
+        assert_eq!(tree.focus, *terminal_id);
+
+        let output = frame(
+            &mut view,
+            vec![key(egui::Key::Escape, egui::Modifiers::SHIFT)],
+            egui::Modifiers::SHIFT,
+        );
+        assert!(!view.focused(&ctx));
+        let tree = output.accesskit_update.unwrap();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(id, n)| *id == tree.focus && n.label() == Some("Copy screen"))
+        );
+        let output = frame(
+            &mut view,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+            egui::Modifiers::NONE,
+        );
+        assert!(output.commands.iter().any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text.contains("ready"))));
+        frame(
+            &mut view,
+            vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+            egui::Modifiers::NONE,
+        );
+        assert!(
+            view.focused(&ctx),
+            "Tab from the controls must return to the shell"
+        );
+        frame(&mut view, vec![], egui::Modifiers::NONE);
+        frame(
+            &mut view,
+            vec![
+                key(egui::Key::Escape, egui::Modifiers::NONE),
+                key(egui::Key::Tab, egui::Modifiers::NONE),
+                egui::Event::Text("x".into()),
+                key(egui::Key::Enter, egui::Modifiers::NONE),
+            ],
+            egui::Modifiers::NONE,
+        );
+        wait_until(|| std::fs::read(root.path().join("input")).is_ok_and(|data| data.len() == 4));
+        assert_eq!(
+            std::fs::read(root.path().join("input")).unwrap(),
+            b"\x1b\tx\r"
+        );
+        let state = view.terminal.state.clone();
+        drop(view);
+        wait_until(|| state.lock().unwrap().exited);
+    }
+
+    #[cfg(unix)]
     fn shell_fixture() -> (tempfile::TempDir, Runtime) {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
@@ -661,6 +1088,134 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
+
+    #[test]
+    #[cfg(unix)]
+    fn hidden_terminal_output_stays_current_without_requesting_repaints() {
+        use std::sync::atomic::AtomicUsize;
+        let (_root, runtime) = shell_fixture();
+        let ctx = egui::Context::default();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let observed = requests.clone();
+        // Observe every request, including those coalesced behind an already
+        // scheduled repaint; a delayed hidden repaint must still fail here.
+        ctx.set_repaint_observer(move |_| {
+            observed.fetch_add(1, Ordering::SeqCst);
+        });
+        let mut terminals = Terminals::default();
+        terminals
+            .open_machine(&ctx, runtime.clone(), "first".into())
+            .unwrap();
+        terminals
+            .open_machine(&ctx, runtime, "second".into())
+            .unwrap();
+        let first = terminals.sessions[0].view.terminal.state.clone();
+        let second = terminals.sessions[1].view.terminal.state.clone();
+        wait_until(|| {
+            first
+                .lock()
+                .unwrap()
+                .parser
+                .screen()
+                .contents()
+                .contains("ready")
+                && second
+                    .lock()
+                    .unwrap()
+                    .parser
+                    .screen()
+                    .contents()
+                    .contains("ready")
+        });
+        // App::logic calls this even when native occlusion skips App::ui.
+        terminals.update_visibility(false);
+        terminals.sessions[1]
+            .view
+            .terminal
+            .input(b"hidden-sync\n".to_vec())
+            .unwrap();
+        wait_until(|| {
+            second
+                .lock()
+                .unwrap()
+                .parser
+                .screen()
+                .contents()
+                .contains("got:hidden-sync")
+        });
+        requests.store(0, Ordering::SeqCst);
+        terminals.sessions[1]
+            .view
+            .terminal
+            .input(b"hidden-output\n".to_vec())
+            .unwrap();
+        wait_until(|| {
+            second
+                .lock()
+                .unwrap()
+                .parser
+                .screen()
+                .contents()
+                .contains("got:hidden-output")
+        });
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            0,
+            "hidden output requested a repaint"
+        );
+        assert!(!second.lock().unwrap().exited);
+
+        // Showing the app keeps the buffered text and re-enables the selected
+        // shell; output from another tab still does not wake the window.
+        terminals.update_visibility(true);
+        requests.store(0, Ordering::SeqCst);
+        terminals.sessions[0]
+            .view
+            .terminal
+            .input(b"other-tab\n".to_vec())
+            .unwrap();
+        wait_until(|| {
+            first
+                .lock()
+                .unwrap()
+                .parser
+                .screen()
+                .contents()
+                .contains("got:other-tab")
+        });
+        assert_eq!(
+            requests.load(Ordering::SeqCst),
+            0,
+            "inactive tab requested a repaint"
+        );
+        terminals.sessions[1]
+            .view
+            .terminal
+            .input(b"visible-output\n".to_vec())
+            .unwrap();
+        wait_until(|| {
+            second
+                .lock()
+                .unwrap()
+                .parser
+                .screen()
+                .contents()
+                .contains("got:visible-output")
+                && requests.load(Ordering::SeqCst) > 0
+        });
+        assert!(
+            second
+                .lock()
+                .unwrap()
+                .parser
+                .screen()
+                .contents()
+                .contains("got:hidden-output")
+        );
+        drop(terminals);
+        wait_until(|| first.lock().unwrap().exited && second.lock().unwrap().exited);
+    }
+
     #[test]
     #[cfg(unix)]
     fn shells_survive_switching_and_hiding_and_close_independently() {

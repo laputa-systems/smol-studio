@@ -5,7 +5,8 @@ use smol_studio::docker::Kind;
 #[derive(Clone, Copy, PartialEq)]
 pub enum Destination {
     Machines,
-    Docker(Option<Kind>),
+    Kubernetes,
+    Docker(Kind),
     Account,
     Settings,
 }
@@ -13,25 +14,23 @@ pub enum Destination {
 impl Destination {
     pub const ALL: [Self; 8] = [
         Self::Machines,
-        Self::Docker(Some(Kind::Containers)),
-        Self::Docker(None),
-        Self::Docker(Some(Kind::Images)),
-        Self::Docker(Some(Kind::Volumes)),
-        Self::Docker(Some(Kind::Networks)),
+        Self::Docker(Kind::Containers),
+        Self::Kubernetes,
+        Self::Docker(Kind::Images),
+        Self::Docker(Kind::Volumes),
+        Self::Docker(Kind::Networks),
         Self::Account,
         Self::Settings,
     ];
 
     fn details(self) -> (&'static str, Icon, Key) {
         match self {
+            Self::Kubernetes => ("Kubernetes", Icon::Network, Key::Num8),
             Self::Machines => ("Machines", Icon::Machine, Key::Num1),
-            Self::Docker(Some(Kind::Containers)) => {
-                ("Docker containers", Icon::Containers, Key::Num2)
-            }
-            Self::Docker(None) => ("Projects", Icon::Project, Key::Num3),
-            Self::Docker(Some(Kind::Images)) => ("Images", Icon::Image, Key::Num4),
-            Self::Docker(Some(Kind::Volumes)) => ("Volumes", Icon::Volume, Key::Num5),
-            Self::Docker(Some(Kind::Networks)) => ("Networks", Icon::Network, Key::Num6),
+            Self::Docker(Kind::Containers) => ("Containers", Icon::Containers, Key::Num2),
+            Self::Docker(Kind::Images) => ("Images", Icon::Image, Key::Num4),
+            Self::Docker(Kind::Volumes) => ("Volumes", Icon::Volume, Key::Num5),
+            Self::Docker(Kind::Networks) => ("Networks", Icon::Network, Key::Num6),
             Self::Account => ("Account", Icon::Cloud, Key::Num7),
             Self::Settings => ("Settings", Icon::Settings, Key::Comma),
         }

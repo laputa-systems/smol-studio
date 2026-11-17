@@ -1,5 +1,5 @@
 //! Bounded, read-only checks against the explicitly selected Smol Docker context.
-use crate::runtime::{capture, find_tool};
+use crate::runtime::capture;
 use serde::Deserialize;
 use std::{path::Path, process::Command, sync::atomic::AtomicBool, time::Duration};
 
@@ -8,12 +8,14 @@ pub enum State {
     Ready,
     MissingCli,
     MissingContext,
+    MissingTools,
     Unavailable,
     WrongEngine,
 }
 #[derive(Clone, Debug)]
 pub struct Connection {
     pub state: State,
+    pub terminal_tools_removed: bool,
     pub cli: String,
     pub endpoint: Option<String>,
     pub engine: Option<String>,
@@ -26,6 +28,7 @@ impl Connection {
             State::Ready => "Connected to Smol",
             State::MissingCli => "Docker CLI is missing",
             State::MissingContext => "Connect your Docker tools",
+            State::MissingTools => "Finish setting up Docker tools",
             State::Unavailable => "Smol could not be reached",
             State::WrongEngine => "The smol context points to another engine",
         }
@@ -36,6 +39,9 @@ impl Connection {
             State::MissingCli => "Install the Docker CLI, then check the connection again.",
             State::MissingContext => {
                 "Set up Smol once to use Docker, Compose and Buildx with your machines."
+            }
+            State::MissingTools => {
+                "Set up the Docker, Compose and Buildx tools included with Studio."
             }
             State::Unavailable => {
                 "Check the connection again, or restore Smol’s Docker setup if the socket is no longer registered."
@@ -88,31 +94,17 @@ fn server(report: &mut Connection, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 fn command(cli: &Path) -> Command {
-    let mut command = Command::new(cli);
-    command
-        .env_remove("DOCKER_HOST")
-        .env_remove("DOCKER_CONTEXT")
-        .env("NO_COLOR", "1");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    command
+    crate::docker_cli::with_executable(cli)
 }
+
 pub fn check(shutdown: &AtomicBool) -> Connection {
-    check_with(
-        &find_tool(if cfg!(windows) {
-            "docker.exe"
-        } else {
-            "docker"
-        }),
-        shutdown,
-    )
+    check_with(&crate::docker_cli::executable(), shutdown)
 }
 fn check_with(cli: &Path, shutdown: &AtomicBool) -> Connection {
     let mut report = Connection {
         state: State::Unavailable,
+        terminal_tools_removed: directories::BaseDirs::new()
+            .is_some_and(|base| crate::shell_tools::removed(base.home_dir())),
         cli: cli.display().to_string(),
         endpoint: None,
         engine: None,
@@ -147,7 +139,14 @@ fn check_with(cli: &Path, shutdown: &AtomicBool) -> Connection {
             256 * 1024,
             shutdown,
         )?;
-        server(&mut report, &bytes)
+        server(&mut report, &bytes)?;
+        if report.state == State::Ready {
+            report.state = State::MissingTools;
+            if !crate::docker_tools::needs_install()? {
+                report.state = State::Ready;
+            }
+        }
+        Ok(())
     })();
     if let Err(error) = check {
         report.detail = Some(error);

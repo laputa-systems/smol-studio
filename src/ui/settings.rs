@@ -1,10 +1,24 @@
 use super::*;
 
 impl Studio {
+    pub(super) fn installation_mutating(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.installation.mutating()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
     pub(super) fn open_settings(&mut self) {
         if !self.settings {
             self.runtime_path = self.runtime.executable.to_string_lossy().into_owned();
             self.settings_error = None;
+            #[cfg(target_os = "macos")]
+            {
+                self.settings_menu_error = None;
+            }
             self.settings_feedback = None;
             self.settings_scroll_error = false;
             self.settings = true;
@@ -21,10 +35,19 @@ impl Studio {
                 return Err("The CLI did not return a machine inventory.".into());
             };
             let changed = candidate != self.runtime;
+            if changed && self.kubernetes.mutating() {
+                return Err(
+                    "Wait for the Kubernetes operation to finish before changing runtimes.".into(),
+                );
+            }
             if changed {
                 let mut preferences = smol_studio::preferences::Preferences::load()?;
                 preferences.smol_cli = Some(candidate.executable.clone());
-                preferences.save()?;
+                self.cloud.set_local_runtime(candidate.clone())?;
+                if let Err(error) = preferences.save() {
+                    self.cloud.set_local_runtime(self.runtime.clone())?;
+                    return Err(error);
+                }
             }
             Ok((machines, changed))
         })();
@@ -76,6 +99,13 @@ impl Studio {
 
     pub(super) fn settings_dialog(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
         if !self.settings {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if self.installation.open {
+            if self.installation.show(ctx) {
+                self.settings = false;
+            }
             return;
         }
         if let Some(Some(files)) = self.settings_picker.poll(ctx)
@@ -134,6 +164,34 @@ impl Studio {
                 .max_height((ctx.content_rect().height() - 360.0).clamp(160.0, 300.0))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    #[cfg(target_os = "macos")]
+                    {
+                        let mut visible = self.desktop_menu.status_visible();
+                        if ui
+                            .checkbox(&mut visible, "Show Smol Studio in the menu bar")
+                            .changed()
+                        {
+                            let result = (|| {
+                                let mut preferences =
+                                    smol_studio::preferences::Preferences::load()?;
+                                preferences.hide_menu_bar = !visible;
+                                preferences.save()
+                            })();
+                            match result {
+                                Ok(()) => {
+                                    self.desktop_menu.set_status_visible(visible);
+                                    self.settings_menu_error = None;
+                                }
+                                Err(error) => {
+                                    self.settings_menu_error = Some(error);
+                                }
+                            }
+                        }
+                        if let Some(error) = &self.settings_menu_error {
+                            design::error_notice(ui, "Could not save the menu-bar setting.", error);
+                        }
+                        ui.add_space(16.0);
+                    }
                     design::card(ui.ctx()).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         let status = if self.inventory_valid {
@@ -209,6 +267,16 @@ impl Studio {
                             .color(design::palette(ui).muted),
                     );
                     ui.add_space(12.0);
+                    #[cfg(target_os = "linux")]
+                    if ui
+                        .add_enabled(
+                            !checking && !picking,
+                            egui::Button::new("Installed Studio versions…"),
+                        )
+                        .clicked()
+                    {
+                        self.installation.open(ctx);
+                    }
                     if let Some(error) = &self.settings_error {
                         design::error_notice(ui, "Could not use this CLI.", error);
                         if std::mem::take(&mut self.settings_scroll_error) {

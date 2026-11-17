@@ -4,8 +4,7 @@ import argparse
 import hashlib
 import json
 import os
-from pathlib import Path, PurePosixPath
-import platform
+from pathlib import Path
 import plistlib
 import shutil
 import subprocess
@@ -13,21 +12,9 @@ import tarfile
 import tempfile
 import tomllib
 import zipfile
-from runtime_bundle import seal_runtime
-
-def runtime_filter(member, destination):
-    # Absolute symlinks inside the guest filesystem are interpreted relative to
-    # the guest root at boot; preserve them, but never extract through one.
-    parts = PurePosixPath(member.name).parts
-    guest_link = (member.issym() and member.linkname.startswith('/') and
-                  len(parts) > 2 and parts[1] == 'agent-rootfs' and '..' not in parts and
-                  not member.name.startswith('/'))
-    if guest_link:
-        parent = (Path(destination) / member.name).parent.resolve()
-        if not parent.is_relative_to(Path(destination).resolve()):
-            raise ValueError('Guest symlink parent escapes the archive.')
-        return member
-    return tarfile.data_filter(member, destination)
+from runtime_bundle import archive_guest_rootfs, seal_runtime, validate_disk_templates, validate_matching_runtimes, extract_runtime_tar, verify_macos_archive
+from docker_tools import bundle as bundle_docker_tools, target, verify_machine
+from linux_install import write_manifest
 
 app = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser(description=__doc__)
@@ -36,6 +23,7 @@ parser.add_argument('--cli-checksums', type=Path, required=True)
 parser.add_argument('--runtime-archive', type=Path, required=True)
 parser.add_argument('--checksums', type=Path, required=True)
 parser.add_argument('--output', type=Path, default=app / 'dist')
+parser.add_argument('--tool-cache', type=Path, default=app / 'target' / 'docker-tools-cache')
 args = parser.parse_args()
 def verified_archive(path, checksums):
     path = path.resolve()
@@ -50,8 +38,7 @@ def verified_archive(path, checksums):
 archive, actual = verified_archive(args.runtime_archive, args.checksums)
 cli_archive, cli_digest = verified_archive(args.cli_archive, args.cli_checksums)
 version = tomllib.loads((app / 'Cargo.toml').read_text())['package']['version']
-system = platform.system().lower()
-arch = {'aarch64': 'arm64', 'AMD64': 'x86_64'}.get(platform.machine(), platform.machine())
+system, arch = target()
 if system not in ('linux', 'darwin', 'windows'):
     raise SystemExit('Supported desktop platforms are macOS, Linux and Windows.')
 for distribution in (archive, cli_archive):
@@ -60,7 +47,17 @@ for distribution in (archive, cli_archive):
 if (not archive.name.startswith('smolvm-') or not cli_archive.name.startswith('smol-') or
         archive.name.removeprefix('smolvm-') != cli_archive.name.removeprefix('smol-')):
     raise SystemExit('Smol CLI and engine archives must have matching versions and formats.')
-subprocess.run(['cargo', 'build', '--release', '--locked', '--manifest-path', str(app / 'Cargo.toml')], check=True)
+# Cargo reports the actual artifact, including CARGO_TARGET_DIR / configured targets.
+built = subprocess.run(['cargo', 'build', '--release', '--locked', '--message-format=json',
+                        '--manifest-path', str(app / 'Cargo.toml')],
+                       check=True, stdout=subprocess.PIPE, text=True)
+executables = [Path(item['executable']) for line in built.stdout.splitlines()
+               if (item := json.loads(line)).get('reason') == 'compiler-artifact'
+               and item.get('target', {}).get('name') == 'smol-studio'
+               and item.get('executable')]
+if len(executables) != 1:
+    raise SystemExit('Cargo must report exactly one Studio executable.')
+verify_machine(executables[0], system, arch)
 args.output.mkdir(parents=True, exist_ok=True)
 name = f'smol-studio-{version}-{system}-{arch}'
 with tempfile.TemporaryDirectory() as temporary:
@@ -75,8 +72,7 @@ with tempfile.TemporaryDirectory() as temporary:
                         raise SystemExit('Unsafe path in distribution archive.')
                 distribution.extractall(extracted)
         else:
-            with tarfile.open(source) as distribution:
-                distribution.extractall(extracted, filter=runtime_filter)
+            extract_runtime_tar(source, extracted)
         candidates = [path for path in extracted.rglob(executable) if path.is_file()]
         if len(candidates) != 1:
             raise SystemExit(f'Archive must contain exactly one {executable} launcher.')
@@ -85,6 +81,9 @@ with tempfile.TemporaryDirectory() as temporary:
     suffix = '.exe' if system == 'windows' else ''
     cli = extract_distribution(cli_archive, 'cli', 'smol' + suffix)
     engine = extract_distribution(archive, 'engine', 'smolvm' + suffix)
+    validate_disk_templates(cli)
+    validate_disk_templates(engine)
+    validate_matching_runtimes(cli, engine)
     root = temporary / name; root.mkdir()
     if system == 'darwin':
         bundle = root / 'Smol Studio.app'
@@ -97,24 +96,30 @@ with tempfile.TemporaryDirectory() as temporary:
     else:
         binaries = root
     studio = 'smol-studio.exe' if system == 'windows' else 'smol-studio'
-    shutil.copy2(app / 'target' / 'release' / studio, binaries / studio)
+    shutil.copy2(executables[0], binaries / studio)
     resources = contents / 'Resources' if system == 'darwin' else binaries
     (resources / 'licenses').mkdir(parents=True, exist_ok=True)
     shutil.copy2(app / 'assets/Inter-LICENSE.txt', resources / 'licenses/Inter.txt')
     shutil.copytree(cli, resources / 'runtime', symlinks=True)
     shutil.copytree(engine, resources / 'engine', symlinks=True)
-    if system == 'darwin':
+    docker_tools = bundle_docker_tools(resources / 'docker', args.tool_cache, system, arch)
+    if system in ('darwin', 'linux'):
+        # Guest-only symlinks are invalid host links under strict macOS signing.
+        # Keep guest links and modes out of Linux host installation trees too.
+        # The engine discovers these archives and extracts them into its cache.
+        archive_guest_rootfs(resources / 'runtime')
+        archive_guest_rootfs(resources / 'engine')
         # Runtime templates expand into the user cache instead of adding files
-        # inside the signed application on its first machine/container launch.
+        # inside the installed application on its first machine/container launch.
         seal_runtime(resources / 'runtime')
         seal_runtime(resources / 'engine')
     (root / 'build.json').write_text(json.dumps({
         'studioVersion': version, 'cliArchive': cli_archive.name, 'cliSha256': cli_digest,
         'runtimeArchive': archive.name, 'runtimeSha256': actual,
-        'platform': system, 'architecture': arch}, indent=2))
+        'platform': system, 'architecture': arch,
+        'dockerTools': {item['name']: item['version'] for item in docker_tools['artifacts']}}, indent=2))
     if system == 'linux':
         shutil.copy2(app / 'packaging' / 'smol-studio.svg', root)
-        (root / 'smol-studio.desktop').write_text('[Desktop Entry]\nType=Application\nName=Smol Studio\nExec=smol-studio\nIcon=smol-studio\nTerminal=false\nCategories=Development;System;\n')
     if system == 'darwin':
         iconset = temporary / 'SmolStudio.iconset'
         iconset.mkdir()
@@ -127,13 +132,16 @@ with tempfile.TemporaryDirectory() as temporary:
         subprocess.run(['iconutil', '-c', 'icns', str(iconset), '-o', str(resources / 'SmolStudio.icns')], check=True)
         # Distribution signing/notarization is a release step; this enables local testing.
         subprocess.run(['codesign', '--force', '--sign', '-', str(bundle)], check=True)
+        subprocess.run(['codesign', '--verify', '--deep', '--strict', str(bundle)], check=True)
     if system == 'linux':
+        write_manifest(root)
         destination = args.output / f'{name}.tar.gz'
         with tarfile.open(destination, 'w:gz') as bundle:
             bundle.add(root, arcname=name)
     elif system == 'darwin':
         destination = args.output / f'{name}.zip'
         subprocess.run(['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', str(root), str(destination)], check=True)
+        verify_macos_archive(destination, bundle, temporary / 'archive-check')
     else:
         destination = Path(shutil.make_archive(str(args.output / name), 'zip', root_dir=temporary, base_dir=name))
     digest = hashlib.file_digest(destination.open('rb'), 'sha256').hexdigest()

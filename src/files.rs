@@ -26,6 +26,11 @@ pub enum Request {
         guest: String,
         local: std::path::PathBuf,
     },
+    UploadFolder {
+        target: String,
+        guest: String,
+        local: std::path::PathBuf,
+    },
 }
 
 impl Request {
@@ -33,11 +38,18 @@ impl Request {
         match self {
             Self::List { target, .. }
             | Self::Transfer { target, .. }
-            | Self::SaveFolder { target, .. } => target,
+            | Self::SaveFolder { target, .. }
+            | Self::UploadFolder { target, .. } => target,
         }
     }
     pub fn mutates(&self) -> bool {
         !matches!(self, Self::List { .. })
+    }
+    pub fn uploads(&self) -> bool {
+        matches!(
+            self,
+            Self::Transfer { upload: true, .. } | Self::UploadFolder { .. }
+        )
     }
     pub fn machine_operation(self) -> Result<crate::model::Operation, String> {
         Ok(match self {
@@ -55,9 +67,24 @@ impl Request {
                 local,
                 upload,
             },
-            Self::SaveFolder { .. } => {
-                return Err("Saving whole folders is currently available for containers.".into());
-            }
+            Self::SaveFolder {
+                target,
+                guest,
+                local,
+            } => crate::model::Operation::SaveFolder {
+                name: target,
+                guest,
+                local,
+            },
+            Self::UploadFolder {
+                target,
+                guest,
+                local,
+            } => crate::model::Operation::UploadFolder {
+                name: target,
+                guest,
+                local,
+            },
         })
     }
 }

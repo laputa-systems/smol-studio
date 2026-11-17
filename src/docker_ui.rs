@@ -1,8 +1,11 @@
 mod connection;
+mod container_list;
 mod diagnostics;
 mod image_archive;
 mod image_tag;
+mod migration;
 mod project_form;
+mod registry_signins;
 mod rename_container;
 mod resources;
 mod run_container;
@@ -38,7 +41,10 @@ pub struct DockerView {
     progress: crate::command_progress_ui::ProgressView,
     connection: Option<smol_studio::docker_connection::Connection>,
     connection_open: bool,
+    migration: Option<migration::Form>,
+    registry_signins: Option<registry_signins::Form>,
     connection_error: Option<String>,
+    terminal_tools_notice: Option<String>,
     refresh_after_check: bool,
     events: smol_studio::event_watch::EventWatch,
     kind: Kind,
@@ -55,6 +61,7 @@ pub struct DockerView {
     rename_container: Option<rename_container::Form>,
     run_warning: Option<(String, String)>,
     resource_input: String,
+    resource_platform: smol_studio::storage::ImagePlatform,
     resource_error: Option<String>,
     pending: Option<Action>,
     error: Option<String>,
@@ -71,7 +78,8 @@ pub struct DockerView {
     file_error: Option<String>,
     projects: Vec<smol_studio::compose::Project>,
     project_selected: Option<String>,
-    project_query: String,
+    collapsed_projects: std::collections::HashSet<String>,
+    list_entries: smol_studio::container_inventory::ViewEntries,
     project_logs_open: bool,
     project_service: Option<String>,
     project_logs: crate::live_logs_ui::LiveLogs,
@@ -92,6 +100,7 @@ pub struct DockerView {
 }
 impl DockerView {
     fn select_compose_files(&mut self, paths: &[std::path::PathBuf]) {
+        self.compose = true;
         self.compose_import = true;
         if paths.is_empty()
             || paths.len() > 32
@@ -162,7 +171,10 @@ impl DockerView {
             progress: crate::command_progress_ui::ProgressView::default(),
             connection: None,
             connection_open: false,
+            migration: None,
+            registry_signins: None,
             connection_error: None,
+            terminal_tools_notice: None,
             refresh_after_check: false,
             events: smol_studio::event_watch::EventWatch::default(),
             kind: Kind::Containers,
@@ -179,6 +191,7 @@ impl DockerView {
             rename_container: None,
             run_warning: None,
             resource_input: String::new(),
+            resource_platform: smol_studio::storage::ImagePlatform::Default,
             resource_error: None,
             pending: None,
             error: None,
@@ -195,7 +208,8 @@ impl DockerView {
             file_error: None,
             projects: vec![],
             project_selected: None,
-            project_query: String::new(),
+            collapsed_projects: std::collections::HashSet::new(),
+            list_entries: smol_studio::container_inventory::ViewEntries::default(),
             project_logs_open: false,
             project_service: None,
             project_logs: crate::live_logs_ui::LiveLogs::default(),
@@ -215,22 +229,21 @@ impl DockerView {
             terminal_request: None,
         }
     }
-    pub fn destination(&self) -> Option<Kind> {
-        if self.compose { None } else { Some(self.kind) }
+    pub fn destination(&self) -> Kind {
+        self.kind
     }
 
     pub fn navigating(&self) -> bool {
         self.pending.is_some()
     }
 
-    pub fn navigate(&mut self, runtime: &Runtime, destination: Option<Kind>) {
+    pub fn navigate(&mut self, runtime: &Runtime, destination: Kind) {
         if self.pending.is_some() {
             return;
         }
-        self.compose = destination.is_none();
-        if let Some(kind) = destination {
-            self.kind = kind;
-        }
+        self.compose = false;
+        self.compose_import = false;
+        self.kind = destination;
         self.query.clear();
         self.project_logs_open = false;
         self.project_service = None;
@@ -243,6 +256,7 @@ impl DockerView {
         self.live_logs.reset();
         self.container_tab = ContainerTab::Overview;
         self.rows.clear();
+        self.list_entries.invalidate();
         self.valid = false;
         self.text.clear();
         self.opened = true;
@@ -253,12 +267,14 @@ impl DockerView {
 
     pub fn modal_open(&self) -> bool {
         self.connection_open
+            || self.migration.is_some()
             || self.run_container.is_some()
             || self.rename_container.is_some()
             || self.tag_image.is_some()
             || self.archive_image.as_ref().is_some_and(|f| !f.transferring)
             || self.confirm.is_some()
-            || (self.new_resource.is_some() && !matches!(self.pending, Some(Action::PullImage(_))))
+            || (self.new_resource.is_some()
+                && !matches!(self.pending, Some(Action::PullImage { .. })))
             || self.file_picker.is_open()
             || self.files.modal_open()
     }
@@ -267,8 +283,14 @@ impl DockerView {
     }
     pub fn status(&self) -> &str {
         match &self.pending {
+            Some(Action::ScanDesktop) => "Scanning Docker Desktop…",
+            Some(Action::ReviewRegistrySignins) => "Checking registry sign-ins…",
+            Some(Action::MigrateRegistrySignins(_)) => "Migrating registry sign-ins…",
+            Some(Action::ImportDesktop(_)) => "Importing from Docker Desktop…",
             Some(Action::Status) => "Checking Docker connection…",
-            Some(Action::Projects | Action::List(_)) => "Refreshing Docker resources…",
+            Some(Action::ContainerInventory | Action::Projects | Action::List(_)) => {
+                "Refreshing Docker resources…"
+            }
             Some(
                 Action::Project {
                     action: ProjectAction::Start,
@@ -291,12 +313,15 @@ impl DockerView {
             Some(Action::Files(smol_studio::files::Request::SaveFolder { .. })) => {
                 "Saving container folder…"
             }
+            Some(Action::Files(smol_studio::files::Request::UploadFolder { .. })) => {
+                "Uploading folder…"
+            }
             Some(Action::Files(_)) => "Transferring file…",
             Some(Action::Rename { .. }) => "Renaming container…",
             Some(Action::Logs(_)) => "Loading logs…",
             Some(Action::ReviewImageTag { .. }) => "Checking image tag…",
             Some(Action::TagImage(_)) => "Tagging image…",
-            Some(Action::PullImage(_)) => "Pulling image…",
+            Some(Action::PullImage { .. }) => "Pulling image…",
             Some(Action::ReviewImageArchive(_)) => "Reviewing image archive…",
             Some(Action::TransferImageArchive(plan)) => {
                 if plan.importing() {
@@ -325,8 +350,12 @@ impl DockerView {
         }
         match self.worker.submit(runtime.clone(), action.clone()) {
             Ok(()) => {
-                if matches!(action, Action::Configure) {
+                if matches!(
+                    action,
+                    Action::Configure | Action::InstallTerminalTools | Action::RemoveTerminalTools
+                ) {
                     self.connection_error = None;
+                    self.terminal_tools_notice = None;
                 }
                 self.pending = Some(action);
                 if self.error.take().is_some() {
@@ -343,8 +372,8 @@ impl DockerView {
         }
         self.submit(
             runtime,
-            if self.compose {
-                Action::Projects
+            if self.kind == Kind::Containers {
+                Action::ContainerInventory
             } else {
                 Action::List(self.kind)
             },
@@ -365,7 +394,14 @@ impl DockerView {
                 Ok(Output::FileTransferred { id, local, upload }) => {
                     self.files.transferred(&id, upload, &local);
                     self.activity = if upload {
-                        "File uploaded."
+                        if matches!(
+                            done.action,
+                            Action::Files(smol_studio::files::Request::UploadFolder { .. })
+                        ) {
+                            "Folder uploaded."
+                        } else {
+                            "File uploaded."
+                        }
                     } else {
                         "Saved to your computer."
                     }
@@ -401,6 +437,32 @@ impl DockerView {
                         self.refresh(runtime);
                     }
                 }
+                Ok(Output::RegistrySignins(plan)) => {
+                    if let Some(form) = &mut self.registry_signins {
+                        form.plan = Some(std::sync::Arc::new(plan));
+                        form.error = None;
+                    }
+                }
+                Ok(Output::RegistrySigninsMigrated(message)) => {
+                    if let Some(form) = &mut self.registry_signins {
+                        form.complete = Some(message);
+                        form.plan = None;
+                    }
+                }
+                Ok(Output::DesktopPlan(plan)) => {
+                    if let Some(form) = &mut self.migration {
+                        form.plan = Some(std::sync::Arc::new(plan));
+                        form.selected.clear();
+                        form.error = None;
+                    }
+                }
+                Ok(Output::DesktopImported(imported)) => {
+                    if let Some(form) = &mut self.migration {
+                        form.imported = Some(imported);
+                    }
+                    self.valid = false;
+                    self.refresh(runtime);
+                }
                 Ok(Output::ImageArchivePlan(plan)) => {
                     if let Some(form) = &mut self.archive_image {
                         form.path = plan.path.to_string_lossy().into_owned();
@@ -431,11 +493,15 @@ impl DockerView {
                         self.storage = Some(details);
                     }
                 }
+                Ok(Output::ContainerInventory(inventory, warning)) => {
+                    self.receive_container_inventory(runtime, inventory, warning);
+                }
                 Ok(Output::Projects(projects, warning)) => {
                     if let Some(warning) = warning {
                         self.error = Some(warning);
                     }
                     self.projects = projects;
+                    self.list_entries.invalidate();
                     self.projects_valid = true;
                     let previous = self.project_selected.clone();
                     self.project_selected = self
@@ -452,6 +518,7 @@ impl DockerView {
                 Ok(Output::Rows(kind, rows)) => {
                     if self.kind == kind {
                         self.rows = rows;
+                        self.list_entries.invalidate();
                         self.valid = true;
                         if matches!(kind, Kind::Images | Kind::Volumes | Kind::Networks) {
                             let key = if kind == Kind::Volumes { "Name" } else { "ID" };
@@ -517,6 +584,13 @@ impl DockerView {
                 }
                 Ok(Output::Stats { .. }) => {}
                 Ok(Output::Text(text)) => self.text = text,
+                Ok(Output::TerminalToolsChanged(message)) => {
+                    self.activity = message.clone();
+                    self.terminal_tools_notice = Some(message);
+                    self.connection = None;
+                    self.connection_open = true;
+                    self.check_connection(runtime, true);
+                }
                 Ok(Output::DiscoveredSource(source)) => {
                     if source.name == self.project_selected {
                         self.compose_files = source
@@ -543,7 +617,7 @@ impl DockerView {
                 Ok(Output::ComposeApplied { name, warning }) => {
                     self.project_selected = Some(name);
                     self.compose_import = false;
-                    self.project_query.clear();
+                    self.query.clear();
                     self.activity = if matches!(done.action, Action::Compose { up: true, .. }) {
                         "Project applied."
                     } else {
@@ -594,7 +668,10 @@ impl DockerView {
                         self.query.clear();
                         self.resource_tab = resources::Tab::Overview;
                     }
-                    if matches!(done.action, Action::PullImage(_) | Action::CreateVolume(_)) {
+                    if matches!(
+                        done.action,
+                        Action::PullImage { .. } | Action::CreateVolume(_)
+                    ) {
                         self.new_resource = None;
                         self.resource_error = None;
                     }
@@ -607,7 +684,7 @@ impl DockerView {
                     }
                     self.activity = match done.action {
                         Action::TagImage(_) => "Image tag updated.",
-                        Action::PullImage(_) => "Image pulled.",
+                        Action::PullImage { .. } => "Image pulled.",
                         Action::CreateVolume(_) => "Volume created.",
                         Action::StorageRemove {
                             kind: Kind::Images, ..
@@ -658,10 +735,7 @@ impl DockerView {
                     }
                     if let Action::Files(request) = &done.action {
                         if done.cancelled && request.mutates() {
-                            let upload = matches!(
-                                request,
-                                smol_studio::files::Request::Transfer { upload: true, .. }
-                            );
+                            let upload = request.uploads();
                             self.files.transfer_stopped(request.target(), upload);
                             self.activity = "Transfer stopped.".into();
                         } else {
@@ -689,6 +763,26 @@ impl DockerView {
                         continue;
                     }
 
+                    if matches!(
+                        done.action,
+                        Action::ReviewRegistrySignins | Action::MigrateRegistrySignins(_)
+                    ) {
+                        if let Some(form) = &mut self.registry_signins {
+                            form.error = Some(e);
+                            form.plan = None;
+                        }
+                        continue;
+                    }
+                    if matches!(done.action, Action::ScanDesktop | Action::ImportDesktop(_)) {
+                        if let Some(form) = &mut self.migration {
+                            form.error = Some(e);
+                            if done.action.mutates() {
+                                form.plan = None;
+                            }
+                        }
+                        self.valid = false;
+                        continue;
+                    }
                     if matches!(
                         done.action,
                         Action::ReviewImageArchive(_) | Action::TransferImageArchive(_)
@@ -721,21 +815,37 @@ impl DockerView {
                         }
                         continue;
                     }
-                    if matches!(done.action, Action::Configure) {
+                    if matches!(
+                        done.action,
+                        Action::Configure
+                            | Action::InstallTerminalTools
+                            | Action::RemoveTerminalTools
+                    ) {
                         self.connection_error = Some(e.clone());
+                        self.connection_open = true;
                     }
-                    if matches!(done.action, Action::PullImage(_) | Action::CreateVolume(_)) {
+                    if matches!(
+                        done.action,
+                        Action::PullImage { .. } | Action::CreateVolume(_)
+                    ) {
                         self.resource_error = Some(e.clone());
                     }
-                    if matches!(done.action, Action::List(_) | Action::Projects) {
+                    if matches!(
+                        done.action,
+                        Action::List(_) | Action::Projects | Action::ContainerInventory
+                    ) {
                         self.connection = None;
                         self.check_connection(runtime, false);
                     }
                     self.activity = "Docker request failed; see details above.".into();
-                    if matches!(done.action, Action::Projects) || done.action.mutates() {
+                    if matches!(done.action, Action::Projects | Action::ContainerInventory)
+                        || done.action.mutates()
+                    {
                         self.projects_valid = false;
                     }
-                    if matches!(done.action, Action::List(_)) || done.action.mutates() {
+                    if matches!(done.action, Action::List(_) | Action::ContainerInventory)
+                        || done.action.mutates()
+                    {
                         self.valid = false;
                     }
                     if done.action.mutates() {
@@ -798,7 +908,7 @@ impl DockerView {
         self.terminal_request.take()
     }
     fn resource_dialog(&mut self, ctx: &egui::Context, runtime: &Runtime) {
-        if matches!(self.pending, Some(Action::PullImage(_))) {
+        if matches!(self.pending, Some(Action::PullImage { .. })) {
             return;
         }
         let Some(kind) = self.new_resource else {
@@ -864,6 +974,36 @@ impl DockerView {
                 });
             });
             let valid = if pulling {
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new("Architecture")
+                        .size(12.0)
+                        .color(design::palette(ui).muted),
+                );
+                ui.add_enabled_ui(!busy, |ui| {
+                    use smol_studio::storage::ImagePlatform;
+                    egui::ComboBox::from_id_salt("pull-image-platform")
+                        .selected_text(self.resource_platform.label())
+                        .width(ui.available_width())
+                        .show_ui(ui, |ui| {
+                            for platform in [
+                                ImagePlatform::Default,
+                                ImagePlatform::Arm64,
+                                ImagePlatform::Amd64,
+                            ] {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.resource_platform,
+                                        platform,
+                                        platform.label(),
+                                    )
+                                    .changed()
+                                {
+                                    self.resource_error = None;
+                                }
+                            }
+                        });
+                });
                 smol_studio::storage::validate_reference(self.resource_input.trim())
             } else {
                 smol_studio::storage::validate_volume(self.resource_input.trim())
@@ -896,7 +1036,7 @@ impl DockerView {
                 if busy {
                     ui.spinner();
                     ui.label(match self.pending {
-                        Some(Action::PullImage(_)) => "Pulling image…",
+                        Some(Action::PullImage { .. }) => "Pulling image…",
                         Some(Action::CreateVolume(_)) => "Creating volume…",
                         _ => "Refreshing…",
                     });
@@ -925,7 +1065,10 @@ impl DockerView {
             self.submit(
                 runtime,
                 if pulling {
-                    Action::PullImage(input)
+                    Action::PullImage {
+                        reference: input,
+                        platform: self.resource_platform,
+                    }
                 } else {
                     Action::CreateVolume(input)
                 },
@@ -933,80 +1076,6 @@ impl DockerView {
         } else if !busy && (!open || cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
             self.new_resource = None;
         }
-    }
-    fn project_list(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::left("compose-project-list")
-            .resizable(true)
-            .default_size(248.0)
-            .min_size(224.0)
-            .max_size(380.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(design::palette(ui).surface)
-                    .inner_margin(12),
-            )
-            .show(ui, |ui| {
-                design::workspace_search(ui, &mut self.project_query, "Search projects…");
-                ui.add_space(12.0);
-                design::eyebrow(ui, &format!("PROJECTS  /  {}", self.projects.len()));
-                ui.add_space(8.0);
-                let query = self.project_query.to_lowercase();
-                let visible: Vec<_> = self
-                    .projects
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, p)| p.name.to_lowercase().contains(&query))
-                    .map(|(i, _)| i)
-                    .collect();
-                if visible.is_empty() {
-                    ui.label(
-                        RichText::new(if !self.projects_valid {
-                            "Refresh to discover projects."
-                        } else if self.projects.is_empty() {
-                            "No Compose projects yet"
-                        } else {
-                            "No matching projects"
-                        })
-                        .small()
-                        .color(design::palette(ui).muted),
-                    );
-                }
-                if self.pending.is_some() {
-                    ui.disable();
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt("compose-projects-scroll")
-                    .show_rows(ui, 60.0, visible.len(), |ui, range| {
-                        for &index in &visible[range] {
-                            let project = &self.projects[index];
-                            let subtitle = format!(
-                                "{} · {} running",
-                                count(project.services().len(), "service"),
-                                project.running()
-                            );
-                            if design::resource_row(
-                                ui,
-                                !self.compose_import
-                                    && self.project_selected.as_ref() == Some(&project.name),
-                                &project.name,
-                                &subtitle,
-                                project.state(),
-                                design::Icon::Containers,
-                            )
-                            .clicked()
-                            {
-                                if self.project_selected.as_deref() != Some(&project.name) {
-                                    self.project_logs_open = false;
-                                    self.project_service = None;
-                                    self.project_logs.reset();
-                                }
-                                self.project_selected = Some(project.name.clone());
-                                self.compose_import = false;
-                                self.text.clear();
-                            }
-                        }
-                    });
-            });
     }
     fn project_details(&mut self, ui: &mut egui::Ui, runtime: &Runtime) {
         let Some(project) = self
@@ -1171,7 +1240,7 @@ impl DockerView {
                             self.container_tab = ContainerTab::Overview;
                             self.live_logs.reset();
                             self.text.clear();
-                            self.submit(runtime, Action::List(Kind::Containers));
+                            self.refresh(runtime);
                         }
                     });
                 }
@@ -1460,7 +1529,7 @@ impl DockerView {
                             self.compose = true;
                             self.compose_import = false;
                             self.project_selected = Some(project.clone());
-                            self.submit(runtime, Action::Projects);
+                            self.refresh(runtime);
                         }
                         if let Some(service) = &details.service {
                             ui.label(
@@ -1496,7 +1565,7 @@ impl DockerView {
                     .collect::<Vec<_>>(),
             );
         }
-        if self.compose && ui.is_enabled() && self.pending.is_none() {
+        if self.kind == Kind::Containers && ui.is_enabled() && self.pending.is_none() {
             let dropped = ctx.input(|i| i.raw.dropped_files.clone());
             if !dropped.is_empty() {
                 self.pick_mode = if self.compose_import {
@@ -1513,8 +1582,12 @@ impl DockerView {
             }
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            let terminal_tools = matches!(
+                self.confirm,
+                Some(Action::InstallTerminalTools | Action::RemoveTerminalTools)
+            );
             self.confirm = None;
-            self.connection_open = false;
+            self.connection_open = terminal_tools;
             if self.pending.is_none() {
                 self.new_resource = None;
                 self.tag_image = None;
@@ -1524,7 +1597,9 @@ impl DockerView {
             self.opened = true;
             self.refresh(runtime);
         }
-        if self.confirm.is_some()
+        if self.migration.is_some()
+            || self.registry_signins.is_some()
+            || self.confirm.is_some()
             || self.run_container.is_some()
             || self.rename_container.is_some()
             || self.tag_image.is_some()
@@ -1544,14 +1619,8 @@ impl DockerView {
                     ui.vertical(|ui| {
                         design::section_title(
                             ui,
-                            if self.compose {
-                                "Projects"
-                            } else {
-                                self.kind.label()
-                            },
-                            &if self.compose && self.projects_valid {
-                                count(self.projects.len(), "project")
-                            } else if !self.compose && self.valid {
+                            self.kind.label(),
+                            &if self.valid {
                                 match self.kind {
                                     Kind::Containers => format!(
                                         "{} · {} running",
@@ -1573,8 +1642,7 @@ impl DockerView {
                         );
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if !self.compose
-                            && self.kind == Kind::Containers
+                        if self.kind == Kind::Containers
                             && !cfg!(windows)
                             && ui
                                 .add_enabled(
@@ -1585,11 +1653,11 @@ impl DockerView {
                         {
                             self.open_run_container(runtime, None);
                         }
-                        if self.compose && !cfg!(windows) {
+                        if self.kind == Kind::Containers && !cfg!(windows) {
                             if ui
                                 .add_enabled(
                                     self.pending.is_none() && self.connected(),
-                                    design::primary(ui, "+  Open project"),
+                                    egui::Button::new("Open Compose…"),
                                 )
                                 .clicked()
                             {
@@ -1617,6 +1685,7 @@ impl DockerView {
                                 .clicked()
                         {
                             self.resource_input.clear();
+                            self.resource_platform = smol_studio::storage::ImagePlatform::Default;
                             self.resource_error = None;
                             self.new_resource = Some(self.kind);
                         }
@@ -1702,76 +1771,8 @@ impl DockerView {
         {
             self.resource_list(ui, runtime);
         }
-        if self.compose && !cfg!(windows) && self.connected() {
-            self.project_list(ui);
-        }
-        if self.kind == Kind::Containers && !self.compose && !cfg!(windows) && self.connected() {
-            egui::Panel::left("container-list")
-                .resizable(true)
-                .default_size(248.0)
-                .min_size(224.0)
-                .max_size(380.0)
-                .frame(
-                    egui::Frame::new()
-                        .fill(design::palette(ui).surface)
-                        .inner_margin(12),
-                )
-                .show(ui, |ui| {
-                    design::workspace_search(ui, &mut self.query, "Search containers…");
-                    ui.add_space(12.0);
-                    design::eyebrow(ui, &format!("CONTAINERS  /  {}", self.rows.len()));
-                    ui.add_space(8.0);
-                    let query = self.query.to_lowercase();
-                    let visible: Vec<_> = self
-                        .rows
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, r)| {
-                            ["Names", "Image", "ID"]
-                                .iter()
-                                .any(|key| text(r, key).to_lowercase().contains(&query))
-                        })
-                        .map(|(index, _)| index)
-                        .collect();
-                    if visible.is_empty() && self.valid {
-                        ui.label(
-                            RichText::new(if self.rows.is_empty() {
-                                "No containers yet"
-                            } else {
-                                "No matching containers"
-                            })
-                            .small()
-                            .color(design::palette(ui).muted),
-                        );
-                    }
-                    if self.pending.is_some() {
-                        ui.disable();
-                    }
-                    egui::ScrollArea::vertical()
-                        .id_salt("container-list-scroll")
-                        .show_rows(ui, 60.0, visible.len(), |ui, range| {
-                            for &index in &visible[range] {
-                                let row = self.rows[index].clone();
-                                let id = text(&row, "ID");
-                                if design::resource_row(
-                                    ui,
-                                    self.selected.as_ref() == Some(&id),
-                                    &text(&row, "Names"),
-                                    &text(&row, "Image"),
-                                    &text(&row, "State"),
-                                    design::Icon::Containers,
-                                )
-                                .clicked()
-                                {
-                                    self.selected = Some(id.clone());
-                                    self.details = None;
-                                    self.live_logs.reset();
-                                    self.container_tab = ContainerTab::Overview;
-                                    self.submit(runtime, Action::Inspect(id));
-                                }
-                            }
-                        });
-                });
+        if self.kind == Kind::Containers && !cfg!(windows) && self.connected() {
+            self.container_list(ui, runtime);
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(design::palette(ui).base).inner_margin(24)).show(ui,|ui| {
             if cfg!(windows){ui.label("The Docker API is available on macOS and Linux. Local and cloud machines are available on Windows.");return;}
@@ -1801,9 +1802,10 @@ impl DockerView {
                 ui.add_space(70.0);
                 ui.vertical_centered(|ui| {
                     ui.heading(if !query.is_empty() && self.valid {"No matching resources"}else if self.valid && self.kind == Kind::Containers {"Run your first container"}else if self.valid {"Nothing here yet"}else if self.pending.is_some() {"Loading containers…"}else{"Couldn’t load containers"});
-                    ui.label(RichText::new(if !query.is_empty() && self.valid {"Try a different name or clear your search."}else if self.valid {"Run a local image, or open Projects to start a Compose application."}else{"Check the connection details above, then refresh to try again."}).color(design::palette(ui).muted));
+                    ui.label(RichText::new(if !query.is_empty() && self.valid {"Try a different name or clear your search."}else if self.valid {"Run a container or open a Compose file to start your app."}else{"Check the connection details above, then refresh to try again."}).color(design::palette(ui).muted));
                     ui.add_space(16.0);
                     if self.valid && self.kind == Kind::Containers && query.is_empty() && ui.add_enabled(self.pending.is_none(),design::primary(ui, "Run container…")).clicked(){self.open_run_container(runtime,None);}
+                    if self.valid && self.kind == Kind::Containers && query.is_empty() && ui.add_enabled(self.pending.is_none(), egui::Button::new("Import from Docker Desktop…")).clicked() { self.open_migration(runtime); }
                     if !self.valid && ui.add_enabled(self.pending.is_none(),design::primary(ui, "Refresh")).clicked(){self.refresh(runtime);}
                 });
             }
@@ -1818,6 +1820,8 @@ impl DockerView {
             self.submit(runtime, Action::Files(request));
         }
         self.run_container_dialog(&ctx, runtime, frame);
+        self.migration_dialog(&ctx, runtime);
+        self.registry_signins_dialog(&ctx, runtime);
         self.connection_dialog(&ctx, runtime);
         self.resource_dialog(&ctx, runtime);
         self.image_tag_dialog(&ctx, runtime);
@@ -1829,7 +1833,13 @@ impl DockerView {
             .filter(|a| !matches!(a, Action::Configure))
         {
             let mut open = true;
+            let terminal_tools = matches!(
+                action,
+                Action::InstallTerminalTools | Action::RemoveTerminalTools
+            );
             let title = match &action {
+                Action::RemoveTerminalTools => "Remove terminal tools?",
+                Action::InstallTerminalTools => "Install terminal tools?",
                 Action::Delete(_) => "Remove container?",
                 Action::Restart(_) => "Restart container?",
                 Action::StorageRemove {
@@ -1844,6 +1854,16 @@ impl DockerView {
             };
             egui::Window::new(title).id(egui::Id::unique("docker-confirm")).anchor(egui::Align2::CENTER_CENTER,egui::Vec2::ZERO).default_width(440.0).open(&mut open).collapsible(false).resizable(false).show(&ctx,|ui| {
                 match &action {
+                    Action::RemoveTerminalTools => {
+                        ui.label("Remove Studio’s Docker command and credential-helper copies from your user account? Recorded PATH additions are removed when no other commands need them.");
+                        ui.add_space(8.0);
+                        ui.label("Studio keeps working with its bundled tools. Existing tools, credentials, Docker contexts and containers are preserved. Restart your terminal afterward.");
+                    }
+                    Action::InstallTerminalTools => {
+                        ui.label("Install Studio’s Docker command and credential helper in your user account and add them to your shell’s PATH. Existing tools keep their precedence.");
+                        ui.add_space(8.0);
+                        ui.label("Restart your terminal afterward. Your Docker context stays the same.");
+                    }
                     Action::Restart(id) => {
                         let name = self.rows.iter().find(|row| text(row, "ID") == *id).map(|row| text(row, "Names")).unwrap_or_else(|| id.clone());
                         ui.add(egui::Label::new(format!("Restart {name}?")).wrap());
@@ -1881,6 +1901,8 @@ impl DockerView {
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let (label, destructive) = match &action {
+                        Action::RemoveTerminalTools => ("Remove terminal tools", true),
+                        Action::InstallTerminalTools => ("Install terminal tools", false),
                         Action::StorageRemove { kind: Kind::Images, .. } => ("Remove image", true),
                         Action::StorageRemove { .. } => ("Delete volume", true),
                         Action::Delete(_) => ("Remove container", true),
@@ -1892,12 +1914,13 @@ impl DockerView {
                     };
                     let button = design::primary(ui, label).fill(if destructive { design::palette(ui).red } else { design::palette(ui).accent });
                     if ui.add_enabled(self.pending.is_none(),button).clicked(){self.confirm=None;self.submit(runtime,action);}
-                    if ui.button("Cancel").clicked(){self.confirm=None;}
+                    if ui.button("Cancel").clicked(){self.confirm=None;self.connection_open |= terminal_tools;}
                     });
                 });
             });
             if !open {
                 self.confirm = None;
+                self.connection_open |= terminal_tools;
             }
         }
     }

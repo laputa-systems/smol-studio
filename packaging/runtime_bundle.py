@@ -1,7 +1,172 @@
 """Keep signed macOS runtime resources immutable after first use."""
+import hashlib
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import shutil
 import stat
+import struct
+import subprocess
+import tarfile
+import tempfile
+
+
+def _host_appledouble(member, archive):
+    """Recognize host metadata sidecars, never Linux guest files or ordinary dotfiles."""
+    path = PurePosixPath(member.name)
+    if (not member.isfile() or not path.name.startswith('._') or len(path.name) <= 2 or
+            'agent-rootfs' in path.parts[:2] or member.size < 26):
+        return False
+    try:
+        parent, separator, name = member.name.rpartition('/')
+        archive.getmember(parent + separator + name[2:])
+    except KeyError:
+        return False
+    with archive.extractfile(member) as stream:
+        header = stream.read(26)
+        if len(header) != 26:
+            return False
+        magic, version, _, count = struct.unpack('>II16sH', header)
+        if magic != 0x00051607 or version != 0x00020000 or not count:
+            return False
+        table_end = 26 + count * 12
+        if table_end > member.size:
+            return False
+        entries = stream.read(count * 12)
+        if len(entries) != count * 12:
+            return False
+        return all(offset >= table_end and offset + length <= member.size
+                   for _, offset, length in struct.iter_unpack('>III', entries))
+
+
+def extract_runtime_tar(source, destination):
+    """Extract payloads safely without making AppleDouble metadata signed resources.
+
+    macOS tar can emit ._ companions for extended attributes. Python extracts
+    them as files, but ditto consumes them as metadata on ZIP extraction, which
+    breaks a signature that sealed those paths as ordinary bundle resources.
+    """
+    with tarfile.open(source) as archive:
+        def member_filter(member, directory):
+            parts = PurePosixPath(member.name).parts
+            guest_link = (member.issym() and member.linkname.startswith('/') and
+                          len(parts) > 2 and parts[1] == 'agent-rootfs' and '..' not in parts and
+                          not member.name.startswith('/'))
+            if guest_link:
+                parent = (Path(directory) / member.name).parent.resolve()
+                if not parent.is_relative_to(Path(directory).resolve()):
+                    raise ValueError('Guest symlink parent escapes the archive.')
+                return member
+            safe = tarfile.data_filter(member, directory)
+            if safe is not None and _host_appledouble(member, archive):
+                return None
+            return safe
+        archive.extractall(destination, filter=member_filter)
+
+
+def verify_macos_archive(archive, original_app, extracted):
+    """Check the shipped ZIP, including permissions and links, before publishing its checksum."""
+    subprocess.run(['ditto', '-x', '-k', str(archive), str(extracted)], check=True)
+    restored = Path(extracted) / original_app.parent.name / original_app.name
+    before, after = _asset_manifest(original_app), _asset_manifest(restored)
+    changed = sorted(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
+    if changed:
+        raise ValueError('The macOS archive changed application files, modes or symlinks: '
+                         + ', '.join(changed[:8]))
+    subprocess.run(['codesign', '--verify', '--deep', '--strict', str(restored)], check=True)
+
+
+def _asset_manifest(root: Path):
+    """Fingerprint assets without following guest or library symlinks."""
+    result = {}
+
+    def record(path):
+        mode = path.lstat().st_mode
+        name = str(path.relative_to(root))
+        if stat.S_ISLNK(mode):
+            result[name] = ('link', os.readlink(path))
+        elif stat.S_ISDIR(mode):
+            result[name] = ('directory', stat.S_IMODE(mode))
+        elif stat.S_ISREG(mode):
+            digest = hashlib.sha256()
+            with path.open('rb') as source:
+                for chunk in iter(lambda: source.read(1024 * 1024), b''):
+                    digest.update(chunk)
+            result[name] = ('file', stat.S_IMODE(mode), digest.hexdigest())
+        else:
+            raise ValueError(f'Unsupported runtime asset: {path}')
+
+    if root.is_symlink():
+        raise ValueError(f'Runtime asset root must not be a symlink: {root}')
+    record(root)
+    if root.is_dir():
+        def fail(error):
+            raise error
+        for directory, directories, files in os.walk(root, followlinks=False, onerror=fail):
+            for name in directories + files:
+                record(Path(directory) / name)
+    return result
+
+
+def validate_matching_runtimes(cli: Path, engine: Path):
+    """Both host binaries must ship the same guest, VMM libraries and disk seeds.
+
+    Matching version labels alone do not establish compatibility between builds
+    from different branches. This checks the shared assets before signing.
+    """
+    groups = [('lib',), ('agent-rootfs', 'agent-rootfs.tar.zst', 'agent-rootfs.tar.gz', 'agent-rootfs.tar'),
+              ('storage-template.ext4', 'storage-template.ext4.zst'),
+              ('overlay-template.ext4', 'overlay-template.ext4.zst')]
+    for alternatives in groups:
+        left = {name: _asset_manifest(cli / name) for name in alternatives
+                if (cli / name).exists() or (cli / name).is_symlink()}
+        right = {name: _asset_manifest(engine / name) for name in alternatives
+                 if (engine / name).exists() or (engine / name).is_symlink()}
+        if not left or not right or left != right:
+            raise ValueError(f'CLI and engine runtime assets differ: {alternatives[0]}; '
+                             'rebuild both distributions with the same runtime assets.')
+
+
+def validate_disk_templates(root: Path):
+    """Require the assets needed to create and checkpoint machines without mkfs."""
+    for name in ('storage-template.ext4', 'overlay-template.ext4'):
+        candidates = (root / name, root / (name + '.zst'))
+        if not any(path.is_file() and path.stat().st_size > 0 for path in candidates):
+            raise ValueError(f'Runtime bundle {root.name} is missing a nonempty {name} or {name}.zst')
+
+
+def archive_guest_rootfs(root: Path):
+    """Keep guest symlinks inside an archive, where macOS cannot mistake them for host links.
+
+    The engine already discovers this archive beside its executable and extracts
+    it into the user cache, preserving the Linux filesystem's links and modes.
+    """
+    guest = root / 'agent-rootfs'
+    if guest.is_symlink():
+        raise ValueError('The guest rootfs must be a real directory.')
+    if not guest.is_dir():
+        if any((root / name).is_file() and (root / name).stat().st_size > 0 for name in
+               ('agent-rootfs.tar.zst', 'agent-rootfs.tar.gz', 'agent-rootfs.tar')):
+            return
+        raise ValueError('The runtime bundle has no guest rootfs.')
+    with tempfile.TemporaryDirectory(dir=root) as temporary:
+        archive = Path(temporary) / 'agent-rootfs.tar.gz'
+        def cache_root(member):
+            # The engine writes .extracted before publishing this root. A
+            # sealed root prevents that marker and makes later calls try to
+            # replace the unmarked cache; guest files/subdirs keep their modes.
+            if member.name == '.' and member.isdir():
+                member.mode |= stat.S_IWUSR
+            return member
+        with tarfile.open(archive, 'w:gz', dereference=False) as output:
+            output.add(guest, arcname='.', filter=cache_root)
+        archive.replace(root / 'agent-rootfs.tar.gz')
+    # Input distributions may already be sealed. Make only these consumed
+    # directories removable after archiving their original modes; never follow
+    # a guest symlink into the host filesystem.
+    for directory, _, _ in os.walk(guest, followlinks=False):
+        path = Path(directory)
+        path.chmod(stat.S_IMODE(path.stat().st_mode) | stat.S_IWUSR)
+    shutil.rmtree(guest)
 
 
 def seal_runtime(root: Path):
