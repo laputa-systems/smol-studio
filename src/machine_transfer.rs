@@ -189,12 +189,9 @@ fn parse_source(bytes: &[u8], name: &str) -> Result<Source> {
     if source.state != "running" {
         return Err("Start the local machine before moving it.".into());
     }
-    if !source.branchable {
-        return Err(
-            "This machine must be started with checkpoint support before it can move to the cloud."
-                .into(),
-        );
-    }
+    // Branch-source RAM backing is separate from durable checkpoint capture.
+    // The engine's pause preflight validates the running machine's control
+    // channel and device profile before it changes execution state.
     if source.mounts != 0 {
         return Err("This machine uses host folders. Copy required files onto its own disk and remove the host mounts before moving it.".into());
     }
@@ -482,10 +479,7 @@ mod tests {
         .unwrap();
         let start = || {
             capture(
-                runtime
-                    .command(&Operation::Start(name.clone()))
-                    .unwrap()
-                    .arg("--branchable"),
+                &mut runtime.command(&Operation::Start(name.clone())).unwrap(),
                 Duration::from_secs(120),
                 64 * 1024,
                 &stopped,
@@ -502,6 +496,10 @@ mod tests {
             cloud_name: name.clone(),
             outbound: false,
         };
+        assert!(
+            !plan.source.branchable,
+            "Exercise an ordinary machine start"
+        );
         let original = execution_identity(&plan).unwrap();
         let checkpoint = pause(&plan).unwrap();
         ensure_paused(&plan, &checkpoint).unwrap();
@@ -544,6 +542,17 @@ mod tests {
 
     fn fixture() -> serde_json::Value {
         serde_json::json!({"name":"dev","created_at":12,"pid":42,"state":"running","cpus":2,"memory_mib":512,"branchable":true,"mounts":0,"image":null})
+    }
+    #[test]
+    fn source_review_does_not_require_branch_mode() {
+        let mut value = fixture();
+        for branchable in [false, true] {
+            value["branchable"] = branchable.into();
+            let source = parse_source(&serde_json::to_vec(&value).unwrap(), "dev").unwrap();
+            assert_eq!(source.branchable, branchable);
+        }
+        value["state"] = "paused".into();
+        assert!(parse_source(&serde_json::to_vec(&value).unwrap(), "dev").is_err());
     }
     #[test]
     fn source_review_refuses_owner_mounts_and_changed_identity() {
