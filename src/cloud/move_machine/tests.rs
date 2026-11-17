@@ -28,7 +28,7 @@ fn server(replies: Vec<(u16, String)>) -> (String, mpsc::Receiver<String>, threa
 fn fixture(root: &Path, endpoint: &str) -> Plan {
     let checkpoint = root.join("saved.checkpoint");
     fs::write(&checkpoint, b"data").unwrap();
-    let mut status = json!({"name":"dev","created_at":42,"pid":17,"state":"running","running":true,"cpus":1,"memory_mib":512,"branchable":true,"mounts":0,"image":null});
+    let mut status = json!({"name":"dev","created_at":42,"pid":17,"state":"running","running":true,"cpus":1,"memory_mib":512,"branchable":false,"mounts":0,"image":null});
     fs::write(root.join("status.json"), status.to_string()).unwrap();
     fs::write(root.join("running.json"), status.to_string()).unwrap();
     status["state"] = "paused".into();
@@ -52,7 +52,12 @@ printf '%s\n' "$2" >> "$base/commands"
 case "$2" in
 status) cat "$base/status.json";;
 exec) cat "$base/boot-id";;
-pause) cp "$base/paused.json" "$base/status.json"; cat "$base/pause-result.json";;
+pause)
+    if [ -f "$base/reject-pause" ]; then
+        echo 'checkpoint profile does not support SSH agent forwarding' >&2
+        exit 8
+    fi
+    cp "$base/paused.json" "$base/status.json"; cat "$base/pause-result.json";;
 resume)
     [ "$*" = "machine resume --local --name dev" ] || exit 82
     grep -q '"kept_local":true' "$base"/journal/move-*/record.json || exit 81
@@ -156,6 +161,39 @@ fn journal(root: &Path) -> Record {
     assert!(!text.contains("test-access"));
     assert!(!text.contains("signature="));
     serde_json::from_slice(&bytes).unwrap()
+}
+
+#[test]
+fn rejected_checkpoint_keeps_ordinary_source_running_without_allocating_cloud_resources() {
+    let root = tempfile::tempdir().unwrap();
+    let (url, requests, join) = server(vec![(200, identity("t-team")), (200, "[]".into())]);
+    let plan = fixture(root.path(), &url);
+    assert!(!plan.source.branchable);
+    fs::write(root.path().join("reject-pause"), b"").unwrap();
+    let original = fs::read(root.path().join("status.json")).unwrap();
+    let mut backend = backend(&url);
+    backend.transfer_root = root.path().join("journal");
+    let result = finished(backend.move_machine(plan, &mut |_| {}).unwrap());
+    assert!(
+        result
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("SSH agent forwarding")
+    );
+    assert!(!result.complete);
+    assert!(result.checkpoint_file.is_none());
+    assert!(result.checkpoint_id.is_none());
+    assert!(result.machine_id.is_none());
+    assert_eq!(fs::read(root.path().join("status.json")).unwrap(), original);
+    assert_eq!(journal(&backend.transfer_root).error, result.error);
+    join.join().unwrap();
+    let rows: Vec<_> = requests.try_iter().collect();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|request| request.starts_with("GET ")));
+    let commands = fs::read_to_string(root.path().join("commands")).unwrap();
+    assert!(commands.lines().any(|command| command == "pause"));
+    assert!(!commands.lines().any(|command| command == "resume"));
 }
 
 #[test]
