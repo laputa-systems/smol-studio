@@ -189,6 +189,27 @@ impl Backend {
         }
         Ok(Event::MoveFinished(Box::new(record)))
     }
+    fn release_rejected_pause_apps(&self, record: &Record) -> Result<()> {
+        if record.plan.source.pid.is_none_or(|pid| pid == 0) {
+            return Err("The original running process could not be verified.".into());
+        }
+        let boot = transfer::execution_identity(&record.plan)?;
+        if record.boot_id.as_deref() != Some(boot.as_str()) {
+            return Err("The guest execution changed during the move.".into());
+        }
+        // Exec never starts/resumes a VM. Recheck its profile after the guest
+        // read as well, then let the route observer validate the current port.
+        if transfer::source(&record.plan.runtime, &record.plan.source.name)? != record.plan.source {
+            return Err("The source machine changed during recovery.".into());
+        }
+        let source = crate::app_routes::Resource::local(
+            &record.plan.runtime,
+            &record.plan.source.name,
+            record.plan.source.created_at,
+        )?;
+        self.apps()?.release(&source, &record.id)
+    }
+
     fn move_stages(
         &mut self,
         record: &mut Record,
@@ -203,7 +224,20 @@ impl Backend {
         journal.save(record)?;
         stage(record, journal, report, "Pausing local execution")?;
         self.hold_move_apps(record)?;
-        let path = transfer::pause(&record.plan)?;
+        let path = match transfer::pause(&record.plan) {
+            Ok(path) => path,
+            Err(error) => {
+                // No cloud allocation or restore has been attempted. A pause
+                // rejection must not strand apps on the unchanged running VM,
+                // but a lost reply may also mean that pause actually succeeded.
+                return Err(match self.release_rejected_pause_apps(record) {
+                    Ok(()) => error,
+                    Err(recovery) => {
+                        format!("{error}\nLocal app addresses remain suspended: {recovery}")
+                    }
+                });
+            }
+        };
         record.checkpoint_file = Some(path.clone());
         journal.save(record)?;
         if stop_requested(record, journal, cancel)? {

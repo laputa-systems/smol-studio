@@ -3,6 +3,8 @@ use crate::cloud::tests::{backend, server_with};
 use crate::runtime::Runtime;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
+mod rejected_pause;
+
 const BOOT: &str = "7f0f9472-3741-48c6-899b-92817f81bedc";
 fn execution() -> String {
     json!({"checkpointId":"ckpt-owned","requestId":"$REQUEST_ID","machineId":"mach-owned","idleAction":"pause","bootId":BOOT}).to_string()
@@ -51,9 +53,27 @@ case "$*" in *--help*) echo --json; exit 0;; esac
 printf '%s\n' "$2" >> "$base/commands"
 case "$2" in
 status) cat "$base/status.json";;
-exec) cat "$base/boot-id";;
+exec)
+    [ ! -f "$base/fail-recovery-exec" ] || exit 7
+    cat "$base/boot-id"
+    if [ -f "$base/after-identity-status.json" ]; then
+        cp "$base/after-identity-status.json" "$base/status.json"
+    fi
+    ;;
 pause)
     if [ -f "$base/reject-pause" ]; then
+        if [ -f "$base/after-rejected-pause.json" ]; then
+            cp "$base/after-rejected-pause.json" "$base/status.json"
+        fi
+        if [ -f "$base/after-rejected-boot-id" ]; then
+            cp "$base/after-rejected-boot-id" "$base/boot-id"
+        fi
+        if [ -f "$base/reject-identity-read" ]; then
+            touch "$base/fail-recovery-exec"
+        fi
+        if [ -f "$base/change-after-recovery-read.json" ]; then
+            cp "$base/change-after-recovery-read.json" "$base/after-identity-status.json"
+        fi
         echo 'checkpoint profile does not support SSH agent forwarding' >&2
         exit 8
     fi
@@ -173,6 +193,8 @@ fn rejected_checkpoint_keeps_ordinary_source_running_without_allocating_cloud_re
     let original = fs::read(root.path().join("status.json")).unwrap();
     let mut backend = backend(&url);
     backend.transfer_root = root.path().join("journal");
+    let source = crate::app_routes::Resource::local(&plan.runtime, "dev", 42).unwrap();
+    let bookmark = backend.apps().unwrap().local(&source, 8080, 9, 17).unwrap();
     let result = finished(backend.move_machine(plan, &mut |_| {}).unwrap());
     assert!(
         result
@@ -187,6 +209,12 @@ fn rejected_checkpoint_keeps_ordinary_source_running_without_allocating_cloud_re
     assert!(result.machine_id.is_none());
     assert_eq!(fs::read(root.path().join("status.json")).unwrap(), original);
     assert_eq!(journal(&backend.transfer_root).error, result.error);
+    let apps = backend.apps().unwrap().saved_apps();
+    assert_eq!(apps[0].url, bookmark);
+    assert!(
+        !apps[0].held,
+        "rejected pause must not strand a running app"
+    );
     join.join().unwrap();
     let rows: Vec<_> = requests.try_iter().collect();
     assert_eq!(rows.len(), 2);
