@@ -442,9 +442,7 @@ impl FilesView {
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            if entry.kind == "file"
-                                                || (entry.kind == "dir" && self.container)
-                                            {
+                                            if entry.kind == "file" || entry.kind == "dir" {
                                                 if ui.small_button("Save…").clicked() {
                                                     self.picking = Some(Pick {
                                                         folder: entry.kind == "dir",
@@ -610,7 +608,7 @@ impl FilesView {
                 } else if transfer.upload {
                     if self.container { "Copy a file from your computer into this container." } else { "Copy a file from your computer into this machine." }
                 } else if transfer.folder {
-                    "Save this container folder and its contents to your computer."
+                    "Save this folder and its contents to your computer."
                 } else {
                     "Save a copy of this file to your computer."
                 }).size(12.0).color(design::palette(ui).muted));
@@ -661,7 +659,7 @@ impl FilesView {
                             }
                         });
                         ui.add_space(12.0);
-                        ui.label(RichText::new(if transfer.folder && transfer.upload { "The destination folder is created if needed; its parent must exist. Existing folders are merged and matching files are replaced. Symbolic links remain links. Transfers support up to 4 GiB including archive overhead. Stopping or a failure can leave a partial upload." } else if transfer.folder { "Creates a new folder after copying. Existing items stay untouched. Symbolic links remain links." } else if self.container && transfer.upload { "An existing file at the destination will be replaced. Uploads support files up to 4095 MiB." } else if self.container { "An existing file at the destination will be replaced." } else { "An existing file at the destination will be replaced. Files up to 4 GiB are supported." }).size(11.5).color(design::palette(ui).muted));
+                        ui.label(RichText::new(if transfer.folder && transfer.upload { "The destination folder is created if needed; its parent must exist. Existing folders are merged and matching files are replaced. Symbolic links remain links. Transfers support up to 4 GiB including archive overhead. Stopping or a failure can leave a partial upload." } else if transfer.folder { "Creates a new folder after copying. Existing items stay untouched. Symbolic links remain links. Up to 4 GiB of file contents are supported." } else if self.container && transfer.upload { "An existing file at the destination will be replaced. Uploads support files up to 4095 MiB." } else if self.container { "An existing file at the destination will be replaced." } else { "An existing file at the destination will be replaced. Files up to 4 GiB are supported." }).size(11.5).color(design::palette(ui).muted));
                     });
                 ui.add_space((ui.available_height() - 48.0).max(12.0));
                 ui.separator();

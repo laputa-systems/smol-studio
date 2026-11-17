@@ -218,6 +218,11 @@ pub enum Operation {
         local: std::path::PathBuf,
         upload: bool,
     },
+    SaveFolder {
+        name: String,
+        guest: String,
+        local: std::path::PathBuf,
+    },
     UpdateSettings {
         original: Box<crate::machine_settings::Settings>,
         updated: Box<crate::machine_settings::Settings>,
@@ -264,6 +269,7 @@ impl Operation {
                 "Downloading file"
             }
             .into(),
+            Self::SaveFolder { .. } => "Downloading folder".into(),
             Self::ReadSettings(name) => format!("Reading settings for {name}"),
             Self::UpdateSettings { original, .. } => format!("Updating {}", original.name),
             Self::Logs(n) => format!("Reading logs for {n}"),

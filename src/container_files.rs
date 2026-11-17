@@ -11,7 +11,7 @@ use std::{
     time::Duration,
 };
 
-mod folder_download;
+pub(crate) mod folder_download;
 
 fn socket(shutdown: &AtomicBool) -> Result<PathBuf, String> {
     let connection = crate::docker_connection::check(shutdown);
