@@ -244,6 +244,7 @@ impl TerminalWindow {
             self.revision = state.revision;
             self.selection = None;
         }
+        let mut controls_focus = None;
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new(&state.status)
@@ -260,14 +261,13 @@ impl TerminalWindow {
                     state.parser.screen_mut().set_scrollback(0);
                     self.selection = None;
                 }
-                if ui
-                    .button(if self.selection.is_some() {
-                        "Copy selection"
-                    } else {
-                        "Copy screen"
-                    })
-                    .clicked()
-                {
+                let copy = ui.button(if self.selection.is_some() {
+                    "Copy selection"
+                } else {
+                    "Copy screen"
+                });
+                controls_focus = Some(copy.id);
+                if copy.clicked() {
                     ctx.copy_text(copy_text(state.parser.screen(), self.selection));
                 }
                 if offset > 0 {
@@ -280,7 +280,7 @@ impl TerminalWindow {
             });
         });
         ui.label(
-            egui::RichText::new("Drag to select · scroll for history · Shift+Page Up / Down")
+            egui::RichText::new("Drag to select · scroll for history · Shift+Page Up / Down · Shift+Esc for controls")
                 .size(11.0)
                 .color(design::palette(ui).muted),
         );
@@ -349,6 +349,20 @@ impl TerminalWindow {
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 3, Color32::from_rgb(24, 27, 34));
         let screen = state.parser.screen();
+        response.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(
+                egui::Role::Terminal,
+                ui.is_enabled(),
+                format!("{} terminal, {}", self.name, state.status),
+            );
+            // This closure only runs when accessibility or a widget event needs
+            // the value; ordinary rendering does not allocate another screen.
+            info.current_text_value = Some(screen.contents());
+            info
+        });
+        ctx.accesskit_node_builder(response.id, |node| {
+            node.set_description("Press Shift+Escape to move to the terminal controls.");
+        });
         let selected = self.selection.map(|s| s.bounds(screen));
         for row in 0..rows {
             for col in 0..cols {
@@ -403,6 +417,13 @@ impl TerminalWindow {
         let paste_mode = screen.bracketed_paste();
         let exited = state.exited;
         drop(state);
+        if response.has_focus()
+            && ui.is_enabled()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Escape))
+            && let Some(controls) = controls_focus
+        {
+            ctx.memory_mut(|memory| memory.request_focus(controls));
+        }
         if response.has_focus() && ui.is_enabled() {
             for event in ctx.input(|i| i.events.clone()) {
                 if let egui::Event::Key {
@@ -412,6 +433,20 @@ impl TerminalWindow {
                     ..
                 } = &event
                 {
+                    // A navigation key that enters the terminal belongs to
+                    // desktop focus traversal, not to the guest shell.
+                    if response.gained_focus()
+                        && matches!(
+                            key,
+                            egui::Key::Tab
+                                | egui::Key::ArrowUp
+                                | egui::Key::ArrowDown
+                                | egui::Key::ArrowLeft
+                                | egui::Key::ArrowRight
+                        )
+                    {
+                        continue;
+                    }
                     if !cfg!(target_os = "macos")
                         && modifiers.ctrl
                         && modifiers.shift
@@ -637,6 +672,120 @@ fn color(c: vt100::Color, default: Color32) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(unix)]
+    fn accessible_terminal_can_return_to_controls_without_sending_the_shortcut() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let cli = root.path().join("test-cli");
+        std::fs::write(&cli, "#!/bin/sh\ncd -- \"$(dirname -- \"$0\")\"\nstty raw -echo\nprintf 'ready\\r\\n'\ndd bs=1 count=4 of=input 2>/dev/null\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut view = TerminalWindow::new(
+            &ctx,
+            Runtime {
+                executable: cli,
+                state_dir: None,
+            },
+            "keyboard fixture".into(),
+        );
+        wait_until(|| {
+            view.terminal
+                .state
+                .lock()
+                .unwrap()
+                .parser
+                .screen()
+                .contents()
+                .contains("ready")
+        });
+        let frame = |view: &mut TerminalWindow, mut events: Vec<egui::Event>, modifiers| {
+            events.insert(0, egui::Event::ModifiersChanged(modifiers));
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(960.0, 640.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default().show(root, |ui| view.contents(ui));
+                },
+            );
+            output.textures_delta.clear();
+            output.platform_output
+        };
+        let key = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        frame(&mut view, vec![], egui::Modifiers::NONE);
+        let output = frame(&mut view, vec![], egui::Modifiers::NONE);
+        let tree = output.accesskit_update.unwrap();
+        let (terminal_id, node) = tree
+            .nodes
+            .iter()
+            .find(|(_, n)| n.role() == egui::Role::Terminal)
+            .expect("terminal accessibility node");
+        assert_eq!(node.label(), Some("keyboard fixture terminal, Connected"));
+        assert!(node.value().unwrap().contains("ready"));
+        assert!(node.description().unwrap().contains("Shift+Escape"));
+        assert_eq!(tree.focus, *terminal_id);
+
+        let output = frame(
+            &mut view,
+            vec![key(egui::Key::Escape, egui::Modifiers::SHIFT)],
+            egui::Modifiers::SHIFT,
+        );
+        assert!(!view.focused(&ctx));
+        let tree = output.accesskit_update.unwrap();
+        assert!(
+            tree.nodes
+                .iter()
+                .any(|(id, n)| *id == tree.focus && n.label() == Some("Copy screen"))
+        );
+        let output = frame(
+            &mut view,
+            vec![key(egui::Key::Enter, egui::Modifiers::NONE)],
+            egui::Modifiers::NONE,
+        );
+        assert!(output.commands.iter().any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text.contains("ready"))));
+        frame(
+            &mut view,
+            vec![key(egui::Key::Tab, egui::Modifiers::NONE)],
+            egui::Modifiers::NONE,
+        );
+        assert!(
+            view.focused(&ctx),
+            "Tab from the controls must return to the shell"
+        );
+        frame(&mut view, vec![], egui::Modifiers::NONE);
+        frame(
+            &mut view,
+            vec![
+                key(egui::Key::Escape, egui::Modifiers::NONE),
+                key(egui::Key::Tab, egui::Modifiers::NONE),
+                egui::Event::Text("x".into()),
+                key(egui::Key::Enter, egui::Modifiers::NONE),
+            ],
+            egui::Modifiers::NONE,
+        );
+        wait_until(|| std::fs::read(root.path().join("input")).is_ok_and(|data| data.len() == 4));
+        assert_eq!(
+            std::fs::read(root.path().join("input")).unwrap(),
+            b"\x1b\tx\r"
+        );
+        let state = view.terminal.state.clone();
+        drop(view);
+        wait_until(|| state.lock().unwrap().exited);
+    }
+
     #[cfg(unix)]
     fn shell_fixture() -> (tempfile::TempDir, Runtime) {
         use std::os::unix::fs::PermissionsExt;
