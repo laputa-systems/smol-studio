@@ -5,6 +5,7 @@ Credentials stay in an existing notarytool keychain profile. No release artifact
 is published unless Developer ID, entitlements, notarization and Gatekeeper pass.
 """
 import argparse
+import ctypes
 import hashlib
 import json
 import os
@@ -16,8 +17,10 @@ import stat
 import subprocess
 import sys
 import tempfile
+import uuid
 
 from runtime_bundle import _asset_manifest
+from notarization import accepted, digest, exclusive, save
 
 MACHO = {bytes.fromhex(magic) for magic in (
     'feedface', 'cefaedfe', 'feedfacf', 'cffaedfe',
@@ -125,23 +128,105 @@ def sign_app(app, identity, team, execute=run):
 
 
 def notarize(image, profile, evidence, execute=run):
-    command = ['xcrun', 'notarytool', 'submit', image, '--keychain-profile', profile,
-               '--wait', '--timeout', '20m', '--output-format', 'json']
-    try:
-        result = execute(command, timeout=1250)
-    except subprocess.CalledProcessError as error:
-        # Retain the submission ID on rejection/timeout so the same submission
-        # can be inspected using notarytool info/log; never automatically retry.
-        evidence.write_bytes(error.stdout or b'{}')
-        raise
-    evidence.write_bytes(result.stdout)
-    reply = json.loads(result.stdout)
-    if reply.get('status') != 'Accepted' or not reply.get('id'):
-        raise ValueError('Apple has not accepted this notarization submission.')
-    execute(['xcrun', 'stapler', 'staple', image])
-    execute(['xcrun', 'stapler', 'validate', image])
-    execute(['spctl', '--assess', '--type', 'open', '--context', 'context:primary-signature', image])
-    return reply['id']
+    return accepted(image, profile, evidence, execute)
+
+
+def manifest_digest(app):
+    return hashlib.sha256(json.dumps(_asset_manifest(app), sort_keys=True).encode()).hexdigest()
+
+
+def publish_directory(source, destination):
+    # macOS RENAME_EXCL prevents replacing even an empty directory created by
+    # another process between our output check and publication.
+    library = ctypes.CDLL(None, use_errno=True)
+    rename = library.renamex_np
+    rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(os.fsencode(source), os.fsencode(destination), 4):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), str(destination))
+
+
+def unchanged_stage(state, image, stage, candidate):
+    if (image.is_symlink() or stage.is_symlink() or candidate.is_symlink()
+            or digest(image) != state['image_sha256']
+            or manifest_digest(candidate) != state['app_manifest_sha256']):
+        raise ValueError('Staged application or submitted installer changed; refusing to resume.')
+
+
+def resume(work, profile, execute=run):
+    if sys.platform != 'darwin':
+        raise ValueError('macOS distribution must run on a macOS host.')
+    if work.is_symlink() or not work.is_dir():
+        raise ValueError('Supply the original release staging directory.')
+    work = work.resolve()
+    with exclusive(work / 'release.lock'):
+        state = json.loads((work / 'release-state.json').read_text())
+        image_name = state['image']
+        if Path(image_name).name != image_name or not image_name.endswith('.dmg'):
+            raise ValueError('Invalid staged installer name.')
+        output = Path(state['output'])
+        stage = work / 'contents'
+        candidate = stage / 'Smol Studio.app'
+        image = work / image_name
+        if output.exists() or output.is_symlink():
+            # Recover a crash after atomic publication but before staging cleanup.
+            if output.is_symlink() or not output.is_dir():
+                raise ValueError('Release output already exists.')
+            published = json.loads((output / 'release.json').read_text())
+            artifact = output / image_name
+            if (published.get('release_id') != state['release_id'] or artifact.is_symlink()
+                    or published.get('sha256') != state.get('artifact_sha256')
+                    or digest(artifact) != state.get('artifact_sha256')
+                    or (output / (image_name + '.sha256')).read_text() !=
+                    state['artifact_sha256'] + '  ' + image_name + '\n'):
+                raise ValueError('Release output belongs to different or changed content.')
+        else:
+            unchanged_stage(state, image, stage, candidate)
+            verify_identity(image, state['team'], False, execute)
+            execute(['codesign', '--verify', '--deep', '--strict', candidate])
+            submission = notarize(image, profile, work / 'notarization.json', execute)
+            unchanged_stage(state, image, stage, candidate)
+            ready = work / 'ready'
+            if ready.exists():
+                if ready.is_symlink():
+                    raise ValueError('Release preparation directory must not be a symlink.')
+                remove_stage(ready)
+            ready.mkdir()
+            artifact = ready / image_name
+            # Staple a copy: the submitted artifact and its durable hash stay
+            # intact even if stapler is interrupted halfway through writing.
+            shutil.copy2(image, artifact)
+            if digest(artifact) != state['image_sha256']:
+                raise ValueError('Installer changed while preparing its notarization ticket.')
+            execute(['xcrun', 'stapler', 'staple', artifact])
+            execute(['xcrun', 'stapler', 'validate', artifact])
+            execute(['spctl', '--assess', '--type', 'open', '--context', 'context:primary-signature', artifact])
+            verify_identity(artifact, state['team'], False, execute)
+            verify_image(artifact, candidate, work, execute, assess=True)
+            unchanged_stage(state, image, stage, candidate)
+            checksum = digest(artifact)
+            (ready / (image_name + '.sha256')).write_text(checksum + '  ' + image_name + '\n')
+            save(ready / 'release.json', {
+                'release_id': state['release_id'], 'version': state['version'],
+                'architecture': state['architecture'], 'team': state['team'],
+                'certificate': state['certificate'], 'notarization': submission,
+                'sha256': checksum, 'artifact': image_name,
+                'gatekeeper': 'passed', 'ticket': 'stapled', 'input_preserved': True})
+            state['artifact_sha256'] = checksum
+            save(work / 'release-state.json', state)
+            if output.exists() or output.is_symlink():
+                raise ValueError('Release output appeared during signing; refusing to replace it.')
+            publish_directory(ready, output)
+        # Recovery is idempotent after publication. The record survives cleanup.
+        if stage.exists():
+            if stage.is_symlink():
+                raise ValueError('Staging contents must not be a symlink.')
+            remove_stage(stage)
+        image.unlink(missing_ok=True)
+        state['phase'] = 'Published'
+        save(work / 'release-state.json', state)
+        return output / image_name
 
 
 def verify_image(image, app, workspace, execute=run, assess=False):
@@ -214,44 +299,34 @@ def release(app, output, identity, team, profile, execute=run):
     execute(['codesign', '--force', '--sign', identity, '--timestamp', image])
     verify_identity(image, team, False, execute)
     verify_image(image, candidate, work, execute)
-    submission = notarize(image, profile, work / 'notarization.json', execute)
-    verify_identity(image, team, False, execute)
-    verify_image(image, candidate, work, execute, assess=True)
     if _asset_manifest(app) != source_manifest:
         raise ValueError('Input application changed during release preparation.')
-    digest = hashlib.sha256()
-    with image.open('rb') as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-            digest.update(chunk)
-    digest = digest.hexdigest()
-    ready = work / 'ready'
-    ready.mkdir()
-    os.link(image, ready / image.name)
-    (ready / (image.name + '.sha256')).write_text(digest + '  ' + image.name + '\n')
-    (ready / 'release.json').write_text(json.dumps({
+    save(work / 'release-state.json', {
+        'release_id': uuid.uuid4().hex, 'phase': 'Prepared',
         'version': version, 'architecture': arch, 'team': team, 'certificate': identity,
-        'notarization': submission, 'sha256': digest, 'artifact': image.name,
-        'gatekeeper': 'passed', 'ticket': 'stapled', 'input_preserved': True}, indent=2) + '\n')
-    # Publish the complete directory only after all checks, retaining staging
-    # evidence separately. An existing nonempty destination is never replaced.
-    if output.exists() or output.is_symlink():
-        raise ValueError('Release output appeared during signing; refusing to replace it.')
-    ready.rename(output)
-    # Retain the tiny notarization record, not duplicate multi-gigabyte runtimes.
-    remove_stage(stage)
-    image.unlink()
-    return output / image.name
+        'image': image.name, 'image_sha256': digest(image),
+        'app_manifest_sha256': manifest_digest(candidate), 'output': str(output.resolve())})
+    return resume(work, profile, execute)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--app', type=Path, required=True)
-    parser.add_argument('--output', type=Path, required=True)
-    parser.add_argument('--identity', required=True, help='Developer ID Application certificate SHA-1')
-    parser.add_argument('--team', required=True, help='Apple Developer team ID')
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument('--app', type=Path)
+    source.add_argument('--resume', type=Path, help='Resume the saved staging directory without another upload')
+    parser.add_argument('--output', type=Path)
+    parser.add_argument('--identity', help='Developer ID Application certificate SHA-1')
+    parser.add_argument('--team', help='Apple Developer team ID')
     parser.add_argument('--keychain-profile', required=True, help='Existing notarytool credential profile')
     args = parser.parse_args()
-    print(release(args.app, args.output, args.identity, args.team, args.keychain_profile))
+    if args.resume:
+        if any((args.output, args.identity, args.team)):
+            parser.error('--resume uses the saved output and signing identity')
+        print(resume(args.resume, args.keychain_profile))
+    else:
+        if not all((args.output, args.identity, args.team)):
+            parser.error('--app requires --output, --identity and --team')
+        print(release(args.app, args.output, args.identity, args.team, args.keychain_profile))
 
 
 if __name__ == '__main__':

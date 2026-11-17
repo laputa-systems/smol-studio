@@ -79,37 +79,6 @@ class DistributionTests(unittest.TestCase):
             release.entitlements(Path('app'), lambda _: result(plistlib.dumps(
                 {'com.apple.security.get-task-allow': True})))
 
-    def test_notary_rejection_and_timeout_never_staple_or_assess(self):
-        with tempfile.TemporaryDirectory() as directory:
-            evidence = Path(directory) / 'notary.json'
-            for status in ['Invalid', 'In Progress']:
-                calls = []
-                def execute(args, **kwargs):
-                    calls.append(args)
-                    return result(json.dumps({'id': 'owned-submission', 'status': status}).encode())
-                with self.assertRaises(ValueError):
-                    release.notarize(Path('app.dmg'), 'profile', evidence, execute)
-                self.assertEqual(len(calls), 1)
-                self.assertEqual(json.loads(evidence.read_bytes())['id'], 'owned-submission')
-            def timeout(args, **kwargs):
-                raise subprocess.CalledProcessError(1, args, output=b'{"id":"keep-this-submission"}')
-            with self.assertRaises(subprocess.CalledProcessError):
-                release.notarize(Path('app.dmg'), 'profile', evidence, timeout)
-            self.assertEqual(json.loads(evidence.read_bytes())['id'], 'keep-this-submission')
-
-    def test_notarization_requires_both_stapling_and_gatekeeper(self):
-        with tempfile.TemporaryDirectory() as directory:
-            for failure in ['staple', 'validate', 'spctl']:
-                calls = []
-                def execute(args, **kwargs):
-                    calls.append(args)
-                    if failure in args:
-                        raise subprocess.CalledProcessError(1, args)
-                    return result(b'{"id":"submission","status":"Accepted"}')
-                with self.assertRaises(subprocess.CalledProcessError):
-                    release.notarize(Path('app.dmg'), 'profile', Path(directory) / 'notary.json', execute)
-                self.assertTrue(any(failure in call for call in calls))
-
     def test_code_inventory_rejects_external_links_and_unplanned_nested_bundles(self):
         with tempfile.TemporaryDirectory() as directory:
             app = Path(directory) / 'Smol Studio.app'
@@ -179,7 +148,8 @@ class NativeDistributionTests(unittest.TestCase):
             def verify_local(path, team, hardened, execute):
                 release.run(['codesign', '--verify', '--strict', path])
                 details = release.run(['codesign', '-d', '--verbose=4', path]).stderr
-                self.assertTrue(release.hardened_runtime(details.decode()))
+                if hardened:
+                    self.assertTrue(release.hardened_runtime(details.decode()))
 
             try:
                 with patch.object(release, 'verify_identity', verify_local):
@@ -199,6 +169,31 @@ class NativeDistributionTests(unittest.TestCase):
                              '-srcfolder', contents, '-format', 'UDZO', image])
                 release.verify_image(image, app, root)
                 release.remove_stage(contents)
+                calls = []
+                submission = '12345678-1234-1234-1234-123456789abc'
+                def interrupted_notary(args, **kwargs):
+                    calls.append([str(arg) for arg in args])
+                    if 'notarytool' in args:
+                        if 'wait' in args and sum('wait' in call for call in calls) == 1:
+                            raise subprocess.TimeoutExpired(args, 1250)
+                        return result(json.dumps({'id': submission, 'status': 'Accepted'}).encode())
+                    if 'stapler' in args or 'spctl' in args:
+                        return result()
+                    return local_codesign(args, **kwargs)
+                output = root / 'release'
+                # Apple credentials/notary/ticket/Gatekeeper are mocked here;
+                # actual signing, images, filesystem state and publication run
+                # natively, including recovery after a timed-out wait.
+                with patch.object(release, 'verify_identity', verify_local), patch.object(release, 'identity_available'):
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        release.release(app, output, '-', TEAM, 'fixture', interrupted_notary)
+                    self.assertFalse(output.exists())
+                    work, = root.glob('.studio-distribution-*')
+                    artifact = release.resume(work, 'fixture', interrupted_notary)
+                    self.assertTrue(artifact.is_file())
+                    self.assertEqual(sum('submit' in call for call in calls), 1)
+                    self.assertEqual(sum('wait' in call for call in calls), 2)
+                    self.assertEqual(release.resume(work, 'fixture', interrupted_notary), artifact)
             finally:
                 release.remove_stage(app)
 
