@@ -72,6 +72,9 @@ struct Stage(tempfile::TempDir);
 impl Drop for Stage {
     fn drop(&mut self) {
         #[cfg(windows)]
+        // Windows clears its read-only attribute here; it does not change Unix
+        // permission bits. Only private staging files are visited, without following links.
+        #[allow(clippy::permissions_set_readonly_false)]
         {
             let mut pending = vec![self.0.path().to_path_buf()];
             while let Some(path) = pending.pop() {
@@ -258,5 +261,20 @@ mod publication_tests {
         std::fs::remove_dir(&destination).unwrap();
         publish(&source, &destination).unwrap();
         assert_eq!(std::fs::read(destination.join("file")).unwrap(), b"new");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cancellation_removes_readonly_staging_files_on_windows() {
+        let root = tempfile::tempdir().unwrap();
+        let stage = Stage(tempfile::tempdir_in(root.path()).unwrap());
+        let path = stage.0.path().to_path_buf();
+        let file = path.join("partial");
+        std::fs::write(&file, b"partial copy").unwrap();
+        let mut permissions = file.metadata().unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&file, permissions).unwrap();
+        drop(stage);
+        assert!(!path.exists());
     }
 }
