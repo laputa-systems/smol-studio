@@ -76,11 +76,15 @@ impl Request {
                 guest,
                 local,
             },
-            Self::UploadFolder { .. } => {
-                return Err(
-                    "Uploading whole folders is currently available for containers.".into(),
-                );
-            }
+            Self::UploadFolder {
+                target,
+                guest,
+                local,
+            } => crate::model::Operation::UploadFolder {
+                name: target,
+                guest,
+                local,
+            },
         })
     }
 }

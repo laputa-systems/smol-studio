@@ -273,20 +273,16 @@ impl FilesView {
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_enabled_ui(self.listing.is_some() && self.error.is_none(), |ui| {
-                        if self.container {
-                            ui.menu_button("Upload…", |ui| {
-                                if ui.button("File…").clicked() {
-                                    self.pick_upload(frame, ui.ctx(), false);
-                                    ui.close();
-                                }
-                                if ui.button("Folder…").clicked() {
-                                    self.pick_upload(frame, ui.ctx(), true);
-                                    ui.close();
-                                }
-                            });
-                        } else if ui.add(design::primary(ui, "Upload…")).clicked() {
-                            self.pick_upload(frame, ui.ctx(), false);
-                        }
+                        ui.menu_button("Upload…", |ui| {
+                            if ui.button("File…").clicked() {
+                                self.pick_upload(frame, ui.ctx(), false);
+                                ui.close();
+                            }
+                            if ui.button("Folder…").clicked() {
+                                self.pick_upload(frame, ui.ctx(), true);
+                                ui.close();
+                            }
+                        });
                     });
                 });
             });
@@ -352,11 +348,7 @@ impl FilesView {
                 ));
                 ui.label(
                     RichText::new(if listing.entries.is_empty() {
-                        if self.container {
-                            "Upload files or folders to put them here."
-                        } else {
-                            "Upload a file to put it in this folder."
-                        }
+                        "Upload files or folders to put them here."
                     } else {
                         "Try another name or show hidden files."
                     })
@@ -604,7 +596,7 @@ impl FilesView {
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.label(RichText::new(if transfer.folder && transfer.upload {
-                    "Copy this folder and its contents into the container."
+                    if self.container { "Copy this folder and its contents into the container." } else { "Copy this folder and its contents into the machine." }
                 } else if transfer.upload {
                     if self.container { "Copy a file from your computer into this container." } else { "Copy a file from your computer into this machine." }
                 } else if transfer.folder {

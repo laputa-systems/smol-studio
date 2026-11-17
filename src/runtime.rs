@@ -21,6 +21,8 @@ const ERROR_LIMIT: u64 = 64 * 1024;
 mod checkpoint_import_tests;
 mod file_download;
 mod folder_download;
+#[cfg(all(test, unix))]
+mod folder_upload_live_tests;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Runtime {
@@ -50,6 +52,7 @@ impl Runtime {
                 | Operation::ListFiles { .. }
                 | Operation::TransferFile { .. }
                 | Operation::SaveFolder { .. }
+                | Operation::UploadFolder { .. }
         ) {
             args.push("_engine".into());
         }
@@ -86,6 +89,20 @@ impl Runtime {
                         local.as_os_str().to_owned(),
                     ]);
                 }
+            }
+            Operation::UploadFolder { name, guest, local } => {
+                crate::files::validate_path(guest)?;
+                if !local.is_absolute() || !local.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+                    return Err("Choose an existing local folder; symbolic links are not supported as the source folder.".into());
+                }
+                args.extend([
+                    "files".into(),
+                    "--name".into(),
+                    name.into(),
+                    "upload-folder".into(),
+                    local.as_os_str().to_owned(),
+                    guest.into(),
+                ]);
             }
             Operation::SaveFolder { name, guest, local } => {
                 crate::files::validate_path(guest)?;
@@ -741,7 +758,9 @@ impl Worker {
         let interrupted = Arc::new(AtomicBool::new(false));
         let transfer = matches!(
             operation,
-            Operation::TransferFile { .. } | Operation::SaveFolder { .. }
+            Operation::TransferFile { .. }
+                | Operation::SaveFolder { .. }
+                | Operation::UploadFolder { .. }
         );
         self.requests
             .as_ref()
