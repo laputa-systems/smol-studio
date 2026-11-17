@@ -40,6 +40,8 @@ mod file_download;
 mod folder_download;
 #[cfg(all(test, unix))]
 mod folder_upload_live_tests;
+#[cfg(all(test, unix))]
+mod setup_live_tests;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Runtime {
@@ -284,6 +286,12 @@ impl Runtime {
                 }
                 if m.network || !m.ports.is_empty() {
                     args.push("--net".into());
+                }
+                if m.ssh_agent {
+                    args.push("--ssh-agent".into());
+                }
+                if !m.init_script.trim().is_empty() {
+                    args.push(format!("--init={}", m.init_script).into());
                 }
                 for folder in &m.folders {
                     args.extend([
