@@ -96,6 +96,39 @@ fn main() {
     app.setMainMenu(Some(&bar));
     let ctx = egui::Context::default();
     let menu = desktop_menu::DesktopMenu::new(&ctx);
+    let status_menu = menu.status_item.menu(mtm).expect("Studio menu-bar menu");
+    let status_button = menu
+        .status_item
+        .button(mtm)
+        .expect("Studio menu-bar button");
+    assert_eq!(status_button.title().to_string(), "smol");
+    assert_eq!(status_button.toolTip().unwrap().to_string(), "Smol Studio");
+    assert_eq!(status_menu.numberOfItems(), 4);
+    assert_eq!(
+        status_menu.itemAtIndex(0).unwrap().title().to_string(),
+        "Open Smol Studio"
+    );
+    assert_eq!(
+        status_menu.itemAtIndex(1).unwrap().title().to_string(),
+        "Settings…"
+    );
+    assert_eq!(
+        status_menu.itemAtIndex(3).unwrap().title().to_string(),
+        "Quit Smol Studio"
+    );
+    for index in [0, 1, 3] {
+        assert!(
+            status_menu
+                .itemAtIndex(index)
+                .unwrap()
+                .keyEquivalent()
+                .is_empty()
+        );
+    }
+    menu.set_status_visible(false);
+    assert!(!menu.status_visible());
+    menu.set_status_visible(true);
+    assert!(menu.status_visible());
     if let Some(mode) = std::env::args().nth(1).filter(|mode| {
         matches!(
             mode.as_str(),
@@ -161,9 +194,18 @@ fn main() {
     assert!(!quit.isEnabled());
     assert!(!view.itemAtIndex(0).unwrap().isEnabled());
     assert!(!window.itemAtIndex(0).unwrap().isEnabled());
+    status_menu.update();
+    assert!(
+        status_menu.itemAtIndex(0).unwrap().isEnabled(),
+        "Studio must remain reachable while busy"
+    );
+    assert!(!status_menu.itemAtIndex(1).unwrap().isEnabled());
+    assert!(!status_menu.itemAtIndex(3).unwrap().isEnabled());
     let mut raw = egui::RawInput::default();
     app_menu.performActionForItemAtIndex(1);
     edit.performActionForItemAtIndex(find_index);
+    status_menu.performActionForItemAtIndex(1);
+    status_menu.performActionForItemAtIndex(3);
     assert!(!menu.input(&mut raw));
     assert!(
         raw.events.is_empty(),
@@ -182,6 +224,25 @@ fn main() {
         "busy Docker remains guarded"
     );
     assert!(quit.isEnabled());
+    status_menu.performActionForItemAtIndex(0);
+    assert!(!menu.input(&mut raw));
+    assert!(
+        raw.events.is_empty(),
+        "opening Studio must not inject shell input"
+    );
+    let mut show_output = ctx.run_ui(egui::RawInput::default(), |_| {});
+    let commands = &show_output.viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(commands.contains(&egui::ViewportCommand::Visible(true)));
+    assert!(commands.contains(&egui::ViewportCommand::Minimized(false)));
+    assert!(commands.contains(&egui::ViewportCommand::Focus));
+    show_output.textures_delta.clear();
+    status_menu.performActionForItemAtIndex(1);
+    assert!(!menu.input(&mut raw));
+    assert!(matches!(raw.events.as_slice(), [
+        Event::Key { key: Key::Comma, pressed: true, modifiers, .. },
+        Event::Key { key: Key::Comma, pressed: false, .. },
+    ] if modifiers.mac_cmd && modifiers.command));
+    raw.events.clear();
     app_menu.performActionForItemAtIndex(1);
     assert!(!menu.input(&mut raw));
     assert!(matches!(raw.events.as_slice(), [
@@ -246,6 +307,11 @@ fn main() {
     );
     app_menu.performActionForItemAtIndex(app_menu.numberOfItems() - 1);
     assert!(menu.input(&mut raw), "Quit must enter the same close guard");
+    status_menu.performActionForItemAtIndex(3);
+    assert!(
+        menu.input(&mut raw),
+        "Menu-bar Quit must enter Studio's close guard"
+    );
     for (mode, marker) in [
         ("--native-quit-blocked", "Native quit was cancelled"),
         ("--native-quit-idle", "Native idle quit starting"),

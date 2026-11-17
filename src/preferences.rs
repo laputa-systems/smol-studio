@@ -10,6 +10,8 @@ pub struct Preferences {
     pub smol_cli: Option<PathBuf>,
     #[serde(default)]
     pub use_cli_session: bool,
+    #[serde(default)]
+    pub hide_menu_bar: bool,
 }
 pub(crate) fn directory() -> Result<PathBuf, String> {
     directories::ProjectDirs::from("com", "smolmachines", "studio")
@@ -57,4 +59,24 @@ pub fn instance_lock() -> Result<File, String> {
     fs2::FileExt::try_lock_exclusive(&file)
         .map_err(|_| "Smol Studio is already open.".to_string())?;
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_bar_preference_preserves_existing_runtime_and_account_settings() {
+        let mut preferences: Preferences = serde_json::from_value(serde_json::json!({
+            "smol_cli": "/chosen/smol", "use_cli_session": true
+        }))
+        .unwrap();
+        assert!(!preferences.hide_menu_bar);
+        preferences.hide_menu_bar = true;
+        let restored: Preferences =
+            serde_json::from_slice(&serde_json::to_vec(&preferences).unwrap()).unwrap();
+        assert!(restored.hide_menu_bar);
+        assert!(restored.use_cli_session);
+        assert_eq!(restored.smol_cli, Some(PathBuf::from("/chosen/smol")));
+    }
 }
