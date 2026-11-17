@@ -238,9 +238,13 @@ fn command_worker_owns_the_hold_until_stop_finishes_without_ui_polling() {
         .unwrap();
     until(|| root.path().join("stop-entered").exists());
     let mut observations = Observations::default();
-    observations
+    let wait = observations
         .step(&shared, &path, &AtomicBool::new(false))
         .unwrap();
+    assert!(
+        wait.timeout.is_none(),
+        "an active command owns this hold and wakes its release"
+    );
     assert!(fetch(&url).is_err());
     assert!(
         !root.path().join("entered").exists(),
@@ -440,6 +444,96 @@ fn an_occupied_bookmark_port_is_reported_and_retried_without_changing_the_url() 
         .unwrap();
     assert_eq!(observations.rows[0].1.url, url);
     assert_eq!(fetch(&url).unwrap(), "app");
+}
+
+#[test]
+fn held_apps_sleep_until_release_and_reconnect_without_waiting_for_a_timer() {
+    let app = App::start();
+    let (root, runtime, resource, path) = fixture(app.port);
+    let shared = shared(&runtime);
+    let other = Resource::local(&runtime, "other", 18).unwrap();
+    let url;
+    {
+        let mut apps = shared.load(path.clone()).unwrap();
+        url = apps.local(&resource, 3000, app.port, 42).unwrap();
+        apps.local(&other, 3000, app.port, 43).unwrap();
+        apps.hold(&resource, "move-dev").unwrap();
+        apps.hold(&other, "move-other").unwrap();
+    }
+    let stop = AtomicBool::new(false);
+    let mut observations = Observations::default();
+    // Every held bookmark must be reported before entering an untimed wait.
+    let wait = observations.step(&shared, &path, &stop).unwrap();
+    assert!(
+        wait.timeout.is_none(),
+        "held apps still schedule idle wakeups"
+    );
+    assert_eq!(observations.rows.len(), 2);
+    assert!(observations.rows.iter().all(|(_, row)| row.error.is_some()));
+    assert!(!root.path().join("calls").exists());
+    let (tx, rx) = mpsc::channel();
+    let observer = Observer::new(
+        shared.clone(),
+        path.clone(),
+        runtime,
+        Arc::new(AtomicBool::new(false)),
+        move |rows, error| {
+            let _ = tx.send((rows, error));
+        },
+    );
+    let (rows, error) = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(error.is_none());
+    assert_eq!(rows.len(), 2, "held app statuses must arrive in one update");
+    shared
+        .load(path)
+        .unwrap()
+        .release(&resource, "move-dev")
+        .unwrap();
+    loop {
+        let (rows, error) = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(error.is_none());
+        if rows.iter().any(|row| row.url == url && row.error.is_none()) {
+            break;
+        }
+    }
+    assert_eq!(fetch(&url).unwrap(), "app");
+    let start = Instant::now();
+    drop(observer);
+    assert!(start.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn held_current_scope_keeps_discovery_for_unheld_bookmarks_in_another_scope() {
+    let app = App::start();
+    let (_root, runtime, resource, path) = fixture(app.port);
+    let (_other, _, other_resource, _) = fixture(app.port);
+    let shared = shared(&runtime);
+    {
+        let mut apps = shared.load(path.clone()).unwrap();
+        apps.local(&resource, 3000, app.port, 42).unwrap();
+        apps.local(&other_resource, 3000, app.port, 42).unwrap();
+        apps.hold(&resource, "move-current").unwrap();
+    }
+    let mut observations = Observations::default();
+    assert!(
+        observations
+            .step(&shared, &path, &AtomicBool::new(false))
+            .unwrap()
+            .timeout
+            .is_some()
+    );
+    shared
+        .load(path.clone())
+        .unwrap()
+        .hold(&other_resource, "move-other")
+        .unwrap();
+    assert!(
+        observations
+            .step(&shared, &path, &AtomicBool::new(false))
+            .unwrap()
+            .timeout
+            .is_none()
+    );
 }
 
 #[test]

@@ -12,6 +12,7 @@ use std::{
 
 const PERIOD: Duration = Duration::from_secs(5);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
+const HELD: &str = "This app is paused for a machine operation or transfer.";
 
 pub(crate) struct Observer {
     shared: Shared,
@@ -178,11 +179,25 @@ impl Observations {
         else {
             unreachable!()
         };
-        let has_saved_local_apps = state
-            .saved_apps()
+        let all_saved = state.saved_apps();
+        let has_saved_local_apps = all_saved
             .iter()
             .any(|app| matches!(app.resource, Resource::Local { .. }));
-        let saved: Vec<_> = state.saved_apps().into_iter().filter(|app| {
+        // Holds change through the shared registry and wake this observer.
+        // Include other scopes: an unheld bookmark may become selected after
+        // an external symlink change, which still needs periodic discovery.
+        let all_local_held = all_saved
+            .iter()
+            .filter(|app| matches!(app.resource, Resource::Local { .. }))
+            .all(|app| {
+                app.held
+                    || state
+                        .0
+                        .local_holds
+                        .iter()
+                        .any(|hold| same_local_machine(hold, &app.resource))
+            });
+        let saved: Vec<_> = all_saved.into_iter().filter(|app| {
             matches!(&app.resource, Resource::Local {state_dir, ..} if state_dir == &scope)
         }).collect();
         self.rows.retain(|(resource, status)| {
@@ -204,7 +219,37 @@ impl Observations {
                 // A custom path (or one of its ancestors) can be redirected
                 // to another saved scope without an in-app settings change.
                 // Keep reconciliation while any local bookmark may reappear.
-                timeout: has_saved_local_apps.then_some(PERIOD),
+                timeout: (has_saved_local_apps && !all_local_held).then_some(PERIOD),
+            });
+        }
+        if all_local_held {
+            // Publish every held address in one update, then sleep until a
+            // release, registration, runtime change or shutdown signals us.
+            let pending: Vec<_> = resources
+                .into_iter()
+                .map(|resource| Observation {
+                    runtime: runtime.clone(),
+                    held: state
+                        .0
+                        .local_holds
+                        .iter()
+                        .any(|hold| same_local_machine(hold, &resource)),
+                    apps: saved
+                        .iter()
+                        .filter(|app| app.resource == resource)
+                        .cloned()
+                        .collect(),
+                    resource,
+                    epoch,
+                })
+                .collect();
+            drop(state);
+            for observation in pending {
+                self.apply(shared, path, observation, Err(HELD.into()), stop)?;
+            }
+            return Ok(Wait {
+                epoch,
+                timeout: None,
             });
         }
         self.cursor %= resources.len();
@@ -234,7 +279,7 @@ impl Observations {
         }
         drop(state);
         let checked = if held || observation.apps.iter().all(|app| app.held) {
-            Err("This app is paused for a machine operation or transfer.".into())
+            Err(HELD.into())
         } else {
             read_status(&observation.runtime, &observation.resource, stop)
         };
@@ -291,7 +336,7 @@ impl Observations {
             let pid = checked.as_ref().ok().and_then(|(_, pid)| *pid);
             let result = (|| {
                 if app.held || observation.held {
-                    return Err("This app is paused for a machine operation or transfer.".into());
+                    return Err(HELD.into());
                 }
                 let (settings, pid) = checked.as_ref().map_err(Clone::clone)?;
                 let pid = pid
