@@ -618,7 +618,12 @@ impl FilesView {
                             ui.add_space(12.0);
                         }
                         if let Some(error) = &self.error {
-                            let summary = if error.len() < 240 && !error.contains('\n') {
+                            // CLI progress and its final error can share one line.
+                            // Keep that diagnostic output in the expandable details.
+                            let summary = if error.len() < 240
+                                && !error.contains(['\n', '\r'])
+                                && !error.contains("Error:")
+                            {
                                 error.as_str()
                             } else {
                                 "Transfer failed. Your paths are kept below."
