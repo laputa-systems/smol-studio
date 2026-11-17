@@ -253,6 +253,9 @@ impl Studio {
                     {
                         self.files.transferred(name, *upload, local);
                     }
+                    if let Operation::SaveFolder { name, local, .. } = &done.operation {
+                        self.files.transferred(name, false, local);
+                    }
                     if matches!(done.operation, Operation::UpdateSettings { .. }) {
                         self.editing = None;
                     }
@@ -282,6 +285,14 @@ impl Studio {
                         self.activity = "Transfer stopped.".into();
                         continue;
                     }
+                    if done.cancelled
+                        && let Operation::SaveFolder { name, .. } = &done.operation
+                    {
+                        self.files.transfer_stopped(name, false);
+                        self.error = None;
+                        self.activity = "Transfer stopped.".into();
+                        continue;
+                    }
                     let mut shown_in_editor = false;
                     if matches!(done.operation, Operation::Create(_))
                         && let Some(editor) = &mut self.create
@@ -290,7 +301,8 @@ impl Studio {
                         shown_in_editor = true;
                     }
                     if let Operation::ListFiles { name, .. }
-                    | Operation::TransferFile { name, .. } = &done.operation
+                    | Operation::TransferFile { name, .. }
+                    | Operation::SaveFolder { name, .. } = &done.operation
                     {
                         self.files.failed(name, e.clone());
                         shown_in_editor = true;

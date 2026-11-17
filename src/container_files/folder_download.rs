@@ -6,6 +6,27 @@ use std::{
 };
 
 pub(super) fn download(remote: &str, local: &Path, shutdown: &AtomicBool) -> Result<(), String> {
+    download_with(local, shutdown, |payload| {
+        let mut command = crate::docker::docker_command();
+        command
+            .args(["--context", "smol", "cp"])
+            .arg(remote)
+            .arg(payload);
+        crate::runtime::capture(
+            &mut command,
+            Duration::from_secs(600),
+            1024 * 1024,
+            shutdown,
+        )?;
+        Ok(())
+    })
+}
+
+pub(crate) fn download_with(
+    local: &Path,
+    shutdown: &AtomicBool,
+    copy: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
     if !local.is_absolute() || local.file_name().is_none() {
         return Err("Choose a new folder inside an existing local folder.".into());
     }
@@ -28,17 +49,7 @@ pub(super) fn download(remote: &str, local: &Path, shutdown: &AtomicBool) -> Res
             .map_err(|e| format!("Cannot save in {}: {e}", parent.display()))?,
     );
     let payload = stage.0.path().join("folder");
-    let mut command = crate::docker::docker_command();
-    command
-        .args(["--context", "smol", "cp"])
-        .arg(remote)
-        .arg(&payload);
-    crate::runtime::capture(
-        &mut command,
-        Duration::from_secs(600),
-        1024 * 1024,
-        shutdown,
-    )?;
+    copy(&payload)?;
     if !payload.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return Err(
             "The selected path is no longer a folder. Refresh the file list and try again.".into(),
@@ -60,6 +71,26 @@ pub(super) fn download(remote: &str, local: &Path, shutdown: &AtomicBool) -> Res
 struct Stage(tempfile::TempDir);
 impl Drop for Stage {
     fn drop(&mut self) {
+        #[cfg(windows)]
+        {
+            let mut pending = vec![self.0.path().to_path_buf()];
+            while let Some(path) = pending.pop() {
+                let Ok(metadata) = path.symlink_metadata() else {
+                    continue;
+                };
+                if metadata.file_type().is_symlink() {
+                    continue;
+                }
+                let mut permissions = metadata.permissions();
+                permissions.set_readonly(false);
+                let _ = std::fs::set_permissions(&path, permissions);
+                if metadata.is_dir()
+                    && let Ok(entries) = std::fs::read_dir(&path)
+                {
+                    pending.extend(entries.flatten().map(|entry| entry.path()));
+                }
+            }
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -121,11 +152,40 @@ fn publish(source: &Path, destination: &Path) -> io::Result<()> {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(windows)]
+fn publish(source: &Path, destination: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    fn wide(path: &Path) -> io::Result<Vec<u16>> {
+        let mut value: Vec<u16> = path.as_os_str().encode_wide().collect();
+        if value.contains(&0) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "NUL in path"));
+        }
+        value.push(0);
+        Ok(value)
+    }
+    let source = wide(source)?;
+    let destination = wide(destination)?;
+    // SAFETY: Both paths are live NUL-terminated buffers. No replace-existing
+    // or cross-volume-copy flag: publish must be one exclusive rename.
+    if unsafe {
+        windows_sys::Win32::Storage::FileSystem::MoveFileExW(
+            source.as_ptr(),
+            destination.as_ptr(),
+            0,
+        )
+    } == 0
+    {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn publish(_source: &Path, _destination: &Path) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "Container folder downloads require macOS or Linux.",
+        "Folder downloads require macOS, Linux or Windows.",
     ))
 }
 
@@ -178,5 +238,25 @@ mod tests {
             0o500
         );
         std::fs::set_permissions(outside, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
+mod publication_tests {
+    use super::*;
+    #[test]
+    fn racing_destination_is_never_replaced() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        let destination = root.path().join("destination");
+        std::fs::create_dir(&source).unwrap();
+        std::fs::create_dir(&destination).unwrap();
+        std::fs::write(source.join("file"), b"new").unwrap();
+        assert!(publish(&source, &destination).is_err());
+        assert!(source.join("file").exists());
+        assert_eq!(std::fs::read_dir(&destination).unwrap().count(), 0);
+        std::fs::remove_dir(&destination).unwrap();
+        publish(&source, &destination).unwrap();
+        assert_eq!(std::fs::read(destination.join("file")).unwrap(), b"new");
     }
 }

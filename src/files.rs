@@ -67,9 +67,15 @@ impl Request {
                 local,
                 upload,
             },
-            Self::SaveFolder { .. } => {
-                return Err("Saving whole folders is currently available for containers.".into());
-            }
+            Self::SaveFolder {
+                target,
+                guest,
+                local,
+            } => crate::model::Operation::SaveFolder {
+                name: target,
+                guest,
+                local,
+            },
             Self::UploadFolder { .. } => {
                 return Err(
                     "Uploading whole folders is currently available for containers.".into(),
