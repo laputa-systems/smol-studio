@@ -21,6 +21,7 @@ import uuid
 
 from runtime_bundle import _asset_manifest
 from notarization import accepted, digest, exclusive, save
+from macos_compatibility import inspect_bundle
 
 MACHO = {bytes.fromhex(magic) for magic in (
     'feedface', 'cefaedfe', 'feedfacf', 'cffaedfe',
@@ -183,6 +184,7 @@ def resume(work, profile, execute=run):
                 raise ValueError('Release output belongs to different or changed content.')
         else:
             unchanged_stage(state, image, stage, candidate)
+            inspect_bundle(candidate)
             verify_identity(image, state['team'], False, execute)
             execute(['codesign', '--verify', '--deep', '--strict', candidate])
             submission = notarize(image, profile, work / 'notarization.json', execute)
@@ -211,6 +213,7 @@ def resume(work, profile, execute=run):
                 'release_id': state['release_id'], 'version': state['version'],
                 'architecture': state['architecture'], 'team': state['team'],
                 'certificate': state['certificate'], 'notarization': submission,
+                'compatibility': inspect_bundle(candidate),
                 'sha256': checksum, 'artifact': image_name,
                 'gatekeeper': 'passed', 'ticket': 'stapled', 'input_preserved': True})
             state['artifact_sha256'] = checksum
@@ -282,6 +285,7 @@ def release(app, output, identity, team, profile, execute=run):
     if info.get('CFBundleIdentifier') != 'com.smolmachines.studio' or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version):
         raise ValueError('Unexpected Studio bundle identifier or version.')
     arch = architecture(app, execute)
+    compatibility = inspect_bundle(app)
     output.parent.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix='.studio-distribution-', dir=output.parent))
     # Keep failed staging and notarization evidence; never alter the input app.
@@ -304,6 +308,7 @@ def release(app, output, identity, team, profile, execute=run):
     save(work / 'release-state.json', {
         'release_id': uuid.uuid4().hex, 'phase': 'Prepared',
         'version': version, 'architecture': arch, 'team': team, 'certificate': identity,
+        'compatibility': compatibility,
         'image': image.name, 'image_sha256': digest(image),
         'app_manifest_sha256': manifest_digest(candidate), 'output': str(output.resolve())})
     return resume(work, profile, execute)

@@ -132,7 +132,8 @@ class NativeDistributionTests(unittest.TestCase):
                 release.run([*command, path])
             (app / 'Contents/Info.plist').write_bytes(plistlib.dumps({
                 'CFBundleIdentifier': 'com.smolmachines.studio', 'CFBundleExecutable': 'smol-studio',
-                'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '0.1.0'}))
+                'CFBundlePackageType': 'APPL', 'CFBundleShortVersionString': '0.1.0',
+                'LSMinimumSystemVersion': '99.0'}))
             release.run(['codesign', '--force', '--sign', '-', app])
             for path in paths[1:]:
                 path.chmod(0o555)

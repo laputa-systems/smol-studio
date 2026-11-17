@@ -1,5 +1,7 @@
 from contextlib import ExitStack
 import json
+import plistlib
+import struct
 from pathlib import Path
 import subprocess
 import sys
@@ -117,6 +119,11 @@ class ReleaseRecoveryTests(unittest.TestCase):
         self.app = self.work / 'contents/Smol Studio.app'
         self.app.mkdir(parents=True)
         (self.app / 'owned').write_text('signed application fixture')
+        binary = self.app / 'Contents/MacOS/smol-studio'
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(struct.pack('<IIIIIIII', 0xfeedfacf, 0x0100000c, 0, 2, 1, 24, 0, 0)
+                           + struct.pack('<IIIIII', 0x32, 24, 1, 11 << 16, 27 << 16, 0))
+        (self.app / 'Contents/Info.plist').write_bytes(plistlib.dumps({'LSMinimumSystemVersion': '11.0'}))
         self.image = self.work / 'installer.dmg'
         self.image.write_bytes(b'signed image fixture')
         self.output = root / 'release'

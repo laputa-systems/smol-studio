@@ -15,6 +15,7 @@ import zipfile
 from runtime_bundle import archive_guest_rootfs, seal_runtime, validate_disk_templates, validate_matching_runtimes, extract_runtime_tar, verify_macos_archive
 from docker_tools import bundle as bundle_docker_tools, target, verify_machine
 from linux_install import write_manifest
+from macos_compatibility import inspect_bundle
 
 app = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser(description=__doc__)
@@ -130,6 +131,12 @@ with tempfile.TemporaryDirectory() as temporary:
                                 str(app / 'packaging/smol-studio.png'), '--out', str(iconset / label)],
                                check=True, stdout=subprocess.DEVNULL)
         subprocess.run(['iconutil', '-c', 'icns', str(iconset), '-o', str(resources / 'SmolStudio.icns')], check=True)
+        compatibility = inspect_bundle(bundle, require_declaration=False)
+        info_path = contents / 'Info.plist'
+        info = plistlib.loads(info_path.read_bytes())
+        info['LSMinimumSystemVersion'] = compatibility['minimum_macos']
+        info_path.write_bytes(plistlib.dumps(info))
+        (root / 'macos-compatibility.json').write_text(json.dumps(compatibility, indent=2) + '\n')
         # Distribution signing/notarization is a release step; this enables local testing.
         subprocess.run(['codesign', '--force', '--sign', '-', str(bundle)], check=True)
         subprocess.run(['codesign', '--verify', '--deep', '--strict', str(bundle)], check=True)
