@@ -201,11 +201,6 @@ fn run(
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, String> {
     let mut command = runtime.command_args(args)?;
-    // The selected CLI supplies its bundled engine; ambient SDK overrides must
-    // not silently route a Studio operation to a different local installation.
-    command
-        .env_remove("SMOLVM")
-        .env_remove("SMOLVM_BOOT_BINARY");
     capture(&mut command, timeout, 4 * 1024 * 1024, cancel).map_err(|error| {
         if cancel.load(std::sync::atomic::Ordering::Acquire) {
             "Operation cancelled; the cluster may still be running. Refresh its status before retrying.".into()
@@ -447,11 +442,7 @@ pub fn execute(runtime: &Runtime, action: &Action, cancel: &AtomicBool) -> Resul
             let progress = crate::command_progress::Progress::new(|| {});
             crate::image_archive::apply(&plan, &progress, cancel)?;
             let mut command = runtime.command_args(args(&["kubernetes", "import-images", name]))?;
-            command
-                .arg(&archive)
-                .arg("--cancellation-stdin")
-                .env_remove("SMOLVM")
-                .env_remove("SMOLVM_BOOT_BINARY");
+            command.arg(&archive).arg("--cancellation-stdin");
             crate::runtime::capture_cooperative(
                 &mut command,
                 Duration::from_secs(1810),

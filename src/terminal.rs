@@ -92,6 +92,9 @@ fn nz(v: u16) -> NonZeroU16 {
 impl Terminal {
     pub fn start(runtime: Runtime, name: String, wake: impl Fn() + Send + Sync + 'static) -> Self {
         let mut command = CommandBuilder::new(runtime.executable);
+        for key in crate::runtime::ENGINE_ASSET_OVERRIDES {
+            command.env_remove(key);
+        }
         if let Some(path) = runtime.state_dir {
             command.env("SMOLVM_DATA_DIR", &path);
             #[cfg(target_os = "linux")]
