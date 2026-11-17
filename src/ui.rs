@@ -663,7 +663,7 @@ impl Studio {
                     .show(ui, |ui| crate::usage_ui::show(ui, &self.usage, &m));
             }
             Tab::Files => {
-                if let Some(action) = self.files.show(ui, frame, &m, enabled) {
+                if let Some(action) = self.files.show(ui, frame, &self.runtime, &m, enabled) {
                     self.submit(action);
                 }
             }

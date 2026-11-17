@@ -3,6 +3,7 @@ use eframe::egui::{self, RichText};
 use smol_studio::{
     files::{self, Listing, Request},
     model::{Machine, Operation},
+    runtime::Runtime,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +24,7 @@ struct Pick {
 }
 
 pub struct FilesView {
+    runtime: Option<Runtime>,
     machine: String,
     display_name: String,
     container: bool,
@@ -45,6 +47,7 @@ pub struct FilesView {
 impl Default for FilesView {
     fn default() -> Self {
         Self {
+            runtime: None,
             machine: String::new(),
             display_name: String::new(),
             container: false,
@@ -141,10 +144,20 @@ impl FilesView {
         &mut self,
         ui: &mut egui::Ui,
         frame: &eframe::Frame,
+        runtime: &Runtime,
         machine: &Machine,
         enabled: bool,
     ) -> Option<Operation> {
+        if self.runtime.as_ref() != Some(runtime) {
+            *self = Self::default();
+        }
         self.select_target(&machine.name, &machine.name, false, "/workspace");
+        if self.runtime.is_none() {
+            self.runtime = Some(runtime.clone());
+        }
+        // A replacement/restarted guest can have different files under the
+        // same name. Keep its navigation path, but never reuse its old listing.
+        self.select_generation(format!("{}:{:?}", machine.state, machine.pid));
         if machine.state != "running" {
             ui.add_space(24.0);
             design::empty_state(
@@ -171,6 +184,16 @@ impl FilesView {
         self.display_name = name.into();
     }
 
+    fn select_generation(&mut self, generation: String) {
+        if self.generation != generation {
+            self.generation = generation;
+            self.listing = None;
+            self.attempted = false;
+            self.error = None;
+            self.notice = None;
+        }
+    }
+
     pub fn show_container(
         &mut self,
         ui: &mut egui::Ui,
@@ -179,14 +202,7 @@ impl FilesView {
         enabled: bool,
     ) -> Option<Request> {
         self.select_target(&details.id, &details.name, true, "/");
-        let generation = format!("{}:{}", details.state, details.started_at);
-        if self.generation != generation {
-            self.generation = generation;
-            self.listing = None;
-            self.attempted = false;
-            self.error = None;
-            self.notice = None;
-        }
+        self.select_generation(format!("{}:{}", details.state, details.started_at));
         if !matches!(
             details.state.as_str(),
             "created" | "running" | "paused" | "exited"
@@ -713,6 +729,140 @@ fn byte_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn machine_frame(
+        view: &mut FilesView,
+        runtime: &Runtime,
+        machine: &Machine,
+    ) -> Option<Operation> {
+        let ctx = egui::Context::default();
+        let frame = eframe::Frame::_new_kittest();
+        let mut request = None;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            request = view.show(ui, &frame, runtime, machine, true);
+        });
+        output.textures_delta.clear();
+        request
+    }
+
+    #[test]
+    fn machine_restart_refreshes_files_without_polling_an_unchanged_machine() {
+        let mut machine: Machine = serde_json::from_value(serde_json::json!({
+            "name": "dev", "state": "running", "cpus": 1, "memory_mib": 512, "pid": 100
+        }))
+        .unwrap();
+        let runtime = Runtime {
+            executable: "/fixture/smol".into(),
+            state_dir: None,
+        };
+        let mut view = FilesView::default();
+        assert!(matches!(
+            machine_frame(&mut view, &runtime, &machine),
+            Some(Operation::ListFiles { .. })
+        ));
+        view.receive(
+            "dev",
+            Listing {
+                path: "/workspace".into(),
+                entries: vec![],
+            },
+        );
+        assert!(machine_frame(&mut view, &runtime, &machine).is_none());
+        assert!(view.listing.is_some());
+        machine.pid = Some(200);
+        assert!(
+            matches!(
+                machine_frame(&mut view, &runtime, &machine),
+                Some(Operation::ListFiles { .. })
+            ),
+            "a restarted machine must reload its files"
+        );
+        assert!(
+            view.listing.is_none(),
+            "old files must not remain actionable"
+        );
+        view.path = "/workspace/project".into();
+        view.request();
+        view.receive(
+            "dev",
+            Listing {
+                path: view.path.clone(),
+                entries: vec![],
+            },
+        );
+        machine.state = "stopped".into();
+        assert!(machine_frame(&mut view, &runtime, &machine).is_none());
+        assert!(view.listing.is_none());
+        machine.state = "running".into();
+        assert!(
+            matches!(machine_frame(&mut view, &runtime, &machine), Some(Operation::ListFiles { path, .. }) if path == "/workspace/project")
+        );
+    }
+
+    #[test]
+    fn same_named_machine_in_another_runtime_does_not_reuse_files_or_history() {
+        let machine: Machine = serde_json::from_value(serde_json::json!({
+            "name": "dev", "state": "running", "cpus": 1, "memory_mib": 512, "pid": 100
+        }))
+        .unwrap();
+        let original = Runtime {
+            executable: "/fixture/smol".into(),
+            state_dir: None,
+        };
+        for runtime in [
+            Runtime {
+                executable: "/another/smol".into(),
+                state_dir: None,
+            },
+            Runtime {
+                executable: original.executable.clone(),
+                state_dir: Some("/another/state".into()),
+            },
+        ] {
+            let mut view = FilesView::default();
+            assert!(machine_frame(&mut view, &original, &machine).is_some());
+            view.receive(
+                "dev",
+                Listing {
+                    path: "/workspace".into(),
+                    entries: vec![],
+                },
+            );
+            view.path = "/workspace/old-project".into();
+            view.request();
+            view.receive(
+                "dev",
+                Listing {
+                    path: view.path.clone(),
+                    entries: vec![files::Entry {
+                        name: "old-file".into(),
+                        kind: "file".into(),
+                        size: 10,
+                    }],
+                },
+            );
+            assert!(view.history.back().is_some());
+            assert!(machine_frame(&mut view, &original, &machine).is_none());
+            assert!(
+                matches!(machine_frame(&mut view, &runtime, &machine), Some(Operation::ListFiles { name, path }) if name == "dev" && path == "/workspace")
+            );
+            assert!(view.listing.is_none());
+            assert!(view.history.back().is_none());
+            view.receive(
+                "dev",
+                Listing {
+                    path: "/workspace".into(),
+                    entries: vec![files::Entry {
+                        name: "new-file".into(),
+                        kind: "file".into(),
+                        size: 20,
+                    }],
+                },
+            );
+            assert!(machine_frame(&mut view, &runtime, &machine).is_none());
+            assert_eq!(view.listing.as_ref().unwrap().entries[0].name, "new-file");
+        }
+    }
 
     fn upload_view() -> FilesView {
         FilesView {
