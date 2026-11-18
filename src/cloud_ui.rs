@@ -1,4 +1,5 @@
 mod account;
+mod agent_transfers;
 mod agents;
 mod apps;
 mod console;
@@ -24,6 +25,8 @@ enum Tab {
 
 pub struct CloudView {
     agent: Option<agents::Pending>,
+    transfer_agent: Option<agent_transfers::Pending>,
+    active_transfer: Option<agent_transfers::Active>,
     local_app_status: Vec<smol_studio::app_routes::Status>,
     local_app_error: Option<String>,
     cloud_app_status: Vec<smol_studio::app_routes::Status>,
@@ -62,6 +65,8 @@ impl CloudView {
         let ctx = ctx.clone();
         Self {
             agent: None,
+            transfer_agent: None,
+            active_transfer: None,
             local_app_status: Vec::new(),
             local_app_error: None,
             cloud_app_status: Vec::new(),
@@ -119,7 +124,7 @@ impl CloudView {
             || self.account_open
     }
     pub fn mutating(&self) -> bool {
-        self.agent.is_some() || self.mutation || self.opening_app.is_some()
+        self.agent_active() || self.mutation || self.opening_app.is_some()
     }
     pub fn take_local_change(&mut self) -> bool {
         std::mem::take(&mut self.local_changed)
@@ -215,6 +220,10 @@ impl CloudView {
     }
     pub fn logic(&mut self, ctx: &egui::Context, active: bool) {
         while let Ok(event) = self.worker.events.try_recv() {
+            if let Event::TransferStarted(record) = event {
+                self.transfer_started(record);
+                continue;
+            }
             if let Event::LocalApps { statuses, error } = event {
                 self.local_app_status = statuses;
                 self.local_app_error = error;
@@ -225,13 +234,16 @@ impl CloudView {
                 continue;
             }
             if let Event::ReturnProgress(stage) = event {
+                self.transfer_progress(&stage);
                 self.returning.stage = stage;
                 continue;
             }
             if let Event::MoveProgress(stage) = event {
+                self.transfer_progress(&stage);
                 self.transfer.stage = stage;
                 continue;
             }
+            self.observe_transfer_event(&event);
             let returning = std::mem::take(&mut self.returning.busy);
             let opening_app = self.opening_app.take();
             let mutated = self.mutation;
@@ -244,6 +256,9 @@ impl CloudView {
                 self.finish_agent(event);
                 continue;
             }
+            let Some(event) = self.finish_transfer_agent(event) else {
+                continue;
+            };
             match event {
                 Event::AppOpened { request, url, copy } => {
                     self.app_links.retain(|(key, _)| key != &request);
@@ -258,7 +273,8 @@ impl CloudView {
                         ctx.open_url(egui::OpenUrl::new_tab(url));
                     }
                 }
-                Event::ReturnProgress(_)
+                Event::TransferStarted(_)
+                | Event::ReturnProgress(_)
                 | Event::MoveProgress(_)
                 | Event::CloudApps(_)
                 | Event::LocalApps { .. } => {

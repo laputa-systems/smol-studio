@@ -170,7 +170,7 @@ impl Studio {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.label(design::heading("Agent tools", 16.0));
-                    ui.label("Let your coding agent run projects, manage local and cloud machines, read logs, and obtain private app URLs through Studio.");
+                    ui.label("Let your coding agent run projects, manage and move local and cloud machines, monitor transfers, read logs, and obtain private app URLs through Studio.");
                     if let Some(error) = &self.agent_error {
                         ui.label(error);
                     } else if ui.button("Copy agent configuration").clicked() {

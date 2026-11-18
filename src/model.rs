@@ -76,6 +76,10 @@ impl Machine {
             || (populated("smolvm.engine/base") && populated("smolvm.engine/base-engine"))
     }
 
+    pub(crate) fn visible_machine(&self) -> bool {
+        !self.engine_managed() && !self.managed_cluster()
+    }
+
     pub fn can_start(&self) -> bool {
         matches!(self.state.as_str(), "created" | "stopped" | "failed")
     }
@@ -122,7 +126,7 @@ pub fn parse_machines(bytes: &[u8]) -> Result<Vec<Machine>, String> {
     {
         return Err("The runtime returned an empty or duplicate machine name.".into());
     }
-    machines.retain(|machine| !machine.engine_managed() && !machine.managed_cluster());
+    machines.retain(Machine::visible_machine);
     Ok(machines)
 }
 

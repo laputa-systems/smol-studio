@@ -202,7 +202,11 @@ impl Studio {
             .as_ref()
             .and_then(|bridge| bridge.requests.try_recv().ok())
         {
-            if self.modal_open()
+            let Some(request) = self.cloud.agent_transfer_control(request) else {
+                continue;
+            };
+            if self.non_cloud_modal_open()
+                || self.cloud.agent_modal_blocks(&request.operation)
                 || self.pending.is_some()
                 || self.kubernetes.mutating()
                 || self.cloud.mutating()
@@ -223,6 +227,11 @@ impl Studio {
                 self.submit_machine_agent(request);
             } else if matches!(request.operation, smol_studio::agents::Operation::Cloud(_)) {
                 self.cloud.submit_agent(request);
+            } else if matches!(
+                request.operation,
+                smol_studio::agents::Operation::Transfer(_)
+            ) {
+                self.cloud.submit_transfer_agent(&self.runtime, request);
             } else {
                 self.docker.submit_agent(&self.runtime, request);
             }
@@ -495,13 +504,16 @@ impl Studio {
     }
 
     fn modal_open(&self) -> bool {
+        self.non_cloud_modal_open() || self.cloud.modal_open()
+    }
+
+    fn non_cloud_modal_open(&self) -> bool {
         self.files.modal_open()
             || (self.workspace == Workspace::Kubernetes && self.kubernetes.modal_open())
             || self.create.is_some()
             || self.editing.is_some()
             || self.delete.is_some()
             || self.settings
-            || self.cloud.modal_open()
             // A background Docker operation can finish with a retry dialog.
             // Its hidden form must not disable another workspace.
             || (self.workspace == Workspace::Containers && self.docker.modal_open())
@@ -1314,7 +1326,7 @@ impl eframe::App for Studio {
                     } else if self.docker.agent_active() {
                         format!("Agent · {}", self.docker.status())
                     } else if self.cloud.agent_active() {
-                        "Agent · Managing cloud machine".into()
+                        "Agent · Managing machines and transfers".into()
                     } else if self.machine_agent.is_some() {
                         format!(
                             "Agent · {}",

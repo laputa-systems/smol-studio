@@ -722,3 +722,42 @@ fn ignored_or_unsupported_idle_pause_preserves_owned_machine_without_starting() 
         );
     }
 }
+
+#[test]
+fn transfer_start_notification_is_durable_and_can_stop_before_pausing() {
+    let root = tempfile::tempdir().unwrap();
+    let (url, requests, join) = server(vec![(200, identity("t-team")), (200, "[]".into())]);
+    let plan = fixture(root.path(), &url);
+    let mut b = backend(&url);
+    b.transfer_root = root.path().join("journal");
+    let journal_root = b.transfer_root.clone();
+    let token = smol_cloud::blocking::StreamCancel::new();
+    let cancel = token.clone();
+    let (sent, received) = mpsc::channel();
+    b.transfer_started = Some(Box::new(move |record| {
+        let transfer::TransferRecord::ToCloud(record) = record else {
+            panic!("wrong direction")
+        };
+        let (_, saved) = Journal::load(journal_root.clone(), &record.id).unwrap();
+        assert_eq!(saved.id, record.id);
+        assert!(!saved.complete);
+        assert!(saved.checkpoint_file.is_none());
+        sent.send(record.id.clone()).unwrap();
+        cancel.cancel();
+    }));
+    let record = finished(
+        b.move_machine_cancellable(plan, &mut |_| {}, &token)
+            .unwrap(),
+    );
+    assert_eq!(
+        record.id,
+        received.recv_timeout(Duration::from_secs(2)).unwrap()
+    );
+    assert!(record.stopped);
+    assert!(!record.complete);
+    assert!(record.checkpoint_file.is_none());
+    let commands = fs::read_to_string(root.path().join("commands")).unwrap();
+    assert!(!commands.lines().any(|line| line == "pause"));
+    join.join().unwrap();
+    assert_eq!(requests.try_iter().count(), 2);
+}

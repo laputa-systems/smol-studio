@@ -2,7 +2,9 @@
 //! selected runtime, project records and account remain owned by Studio.
 mod cloud;
 mod machines;
+pub mod transfers;
 pub use cloud::Cloud;
+pub use transfers::Transfer;
 mod transport;
 pub use machines::LocalMachine;
 
@@ -18,6 +20,7 @@ pub use transport::{Bridge, Request, call_desktop, configuration, serve_stdio};
 pub enum Operation {
     LocalMachine(LocalMachine),
     Cloud(Cloud),
+    Transfer(Transfer),
     Projects,
     RunProject(Source),
     StopProject(String),
@@ -55,6 +58,10 @@ impl Operation {
             serde_json::from_value(value).map_err(|e| format!("Invalid tool arguments: {e}"))
         }
         match name {
+            "studio_move_to_cloud"
+            | "studio_move_to_local"
+            | "studio_transfers"
+            | "studio_transfer" => transfers::parse(name, arguments).map(Self::Transfer),
             "studio_cloud_machines" | "studio_create_cloud_machine" | "studio_cloud_machine" => {
                 cloud::parse(name, arguments).map(Self::Cloud)
             }
@@ -97,7 +104,7 @@ impl Operation {
 
     pub fn action(&self) -> Option<Action> {
         Some(match self {
-            Self::LocalMachine(_) | Self::Cloud(_) => return None,
+            Self::LocalMachine(_) | Self::Cloud(_) | Self::Transfer(_) => return None,
             Self::Projects => Action::Projects,
             Self::RunProject(source) => Action::Compose {
                 source: source.clone(),
@@ -165,6 +172,7 @@ pub fn tools() -> Value {
     })).collect::<Vec<_>>();
     tools.extend(machines::tools());
     tools.extend(cloud::tools());
+    tools.extend(transfers::tools());
     json!({"tools":tools})
 }
 

@@ -15,7 +15,7 @@ pub(super) struct Pending {
 
 impl CloudView {
     pub fn agent_active(&self) -> bool {
-        self.agent.is_some()
+        self.agent.is_some() || self.transfer_agent_active()
     }
 
     pub fn submit_agent(&mut self, request: Request) {
@@ -186,7 +186,7 @@ impl CloudView {
         self.send_agent(Action::Refresh { tenant });
     }
 
-    fn apply_agent_snapshot(&mut self, snapshot: Snapshot) {
+    pub(super) fn apply_agent_snapshot(&mut self, snapshot: Snapshot) {
         self.snapshot = snapshot;
         self.valid = true;
         self.last = Instant::now();

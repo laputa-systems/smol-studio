@@ -177,6 +177,7 @@ impl Backend {
         }
         let mut record = Record::new(plan);
         let journal = Journal::create_in(self.transfer_root.clone(), &mut record)?;
+        self.announce_transfer(transfer::TransferRecord::ToCloud(Box::new(record.clone())));
         let result = self.move_stages(&mut record, &journal, report, cancel);
         if let Err(error) = result {
             record.error = Some(error);

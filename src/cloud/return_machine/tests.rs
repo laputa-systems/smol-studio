@@ -26,6 +26,7 @@ struct Server {
     requests: Arc<Mutex<Vec<String>>>,
     pause: Arc<Mutex<Value>>,
     done: Arc<AtomicBool>,
+    hold_pause: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Server {
@@ -41,6 +42,8 @@ impl Server {
         metadata["checkpoint"]["sizeBytes"] = json!(download.len());
         let pause = Arc::new(Mutex::new(metadata));
         let done = Arc::new(AtomicBool::new(false));
+        let hold_pause = Arc::new(AtomicBool::new(false));
+        let pause_gate = hold_pause.clone();
         let (records, state, stop) = (requests.clone(), pause.clone(), done.clone());
         let worker = thread::spawn(move || {
             while !stop.load(Ordering::SeqCst) {
@@ -69,6 +72,11 @@ impl Server {
                     continue;
                 }
                 let line = request.lines().next().unwrap();
+                if line.starts_with("POST /v1/machines/mach-work/pause ") {
+                    while pause_gate.load(Ordering::SeqCst) && !stop.load(Ordering::SeqCst) {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                }
                 let body = if line.contains("/download ") {
                     download.clone()
                 } else {
@@ -101,6 +109,7 @@ impl Server {
             requests,
             pause,
             done,
+            hold_pause,
             worker: Some(worker),
         }
     }
@@ -578,4 +587,41 @@ fn changed_download_bytes_are_not_imported() {
     );
     assert!(next.error.unwrap().contains("downloaded execution changed"));
     assert_eq!(commands(root.path(), "create"), 0);
+}
+
+#[test]
+fn worker_announces_saved_return_identity_before_completion_and_accepts_stop() {
+    let server = Server::new();
+    server.hold_pause.store(true, Ordering::SeqCst);
+    let root = tempfile::tempdir().unwrap();
+    let mut b = backend(&server.url);
+    b.transfer_root = root.path().join("transfers");
+    let journal_root = b.transfer_root.clone();
+    let plan = plan(root.path(), &server.url);
+    let worker = CloudWorker::with_backend(|| {}, move || Ok(b));
+    worker.submit(Action::Return(Box::new(plan))).unwrap();
+    let Event::TransferStarted(crate::machine_transfer::TransferRecord::ToLocal(started)) =
+        worker.events.recv_timeout(Duration::from_secs(5)).unwrap()
+    else {
+        panic!("durable start must be the first transfer event")
+    };
+    let (_, saved) = Journal::load(&journal_root, &started.id).unwrap();
+    assert_eq!(saved.id, started.id);
+    assert!(worker.transfer_can_stop());
+    worker.stop_transfer_upload();
+    server.hold_pause.store(false, Ordering::SeqCst);
+    let finished = loop {
+        match worker.events.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Event::ReturnProgress(_) => {}
+            Event::ReturnFinished(record) => break record,
+            _ => panic!("unexpected transfer event"),
+        }
+    };
+    assert_eq!(finished.id, started.id);
+    assert!(finished.stopped);
+    assert_ne!(finished.phase, Phase::Complete);
+    assert_eq!(commands(root.path(), "create"), 0);
+    assert_eq!(commands(root.path(), "start"), 0);
+    let (_, saved) = Journal::load(&journal_root, &finished.id).unwrap();
+    assert!(saved.stopped);
 }

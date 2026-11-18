@@ -184,6 +184,11 @@ fn parse_source(bytes: &[u8], name: &str) -> Result<Source> {
     {
         return Err("This sandbox is managed by Exo. Its credentials and host workspace need an Exo-aware transfer.".into());
     }
+    let machine: crate::model::Machine = serde_json::from_value(value.clone())
+        .map_err(|_| "Cannot verify the local machine's ownership.")?;
+    if !machine.visible_machine() {
+        return Err("Container, builder and Kubernetes infrastructure cannot be moved as standalone machines.".into());
+    }
     let port_count = value.get("ports").map(|n| n.as_u64());
     let source: Source = serde_json::from_value(value)
         .map_err(|_| "Update the Smol CLI to read this machine's transfer profile.")?;
@@ -553,6 +558,30 @@ mod tests {
 
     fn fixture() -> serde_json::Value {
         serde_json::json!({"name":"dev","created_at":12,"pid":42,"state":"running","cpus":2,"memory_mib":512,"branchable":true,"mounts":0,"image":null})
+    }
+    #[test]
+    fn infrastructure_is_rejected_by_transfer_preflight() {
+        for labels in [
+            serde_json::json!({"smolvm.engine.builder":"buildkit"}),
+            serde_json::json!({"smolvm.engine/container":"a".repeat(64)}),
+            serde_json::json!({"smolvm.engine/base":"base","smolvm.engine/base-engine":"engine"}),
+            serde_json::json!({"smol.workload":"kubernetes","smol.kubernetes.name":"dev","smol.kubernetes.format":"1"}),
+        ] {
+            let mut value = fixture();
+            value["name"] = serde_json::json!("smol-k8s-dev");
+            value["labels"] = labels;
+            assert!(
+                parse_source(&serde_json::to_vec(&value).unwrap(), "smol-k8s-dev")
+                    .unwrap_err()
+                    .contains("infrastructure")
+            );
+        }
+        let mut value = fixture();
+        value["name"] = serde_json::json!("smol-k8s-dev");
+        assert!(
+            parse_source(&serde_json::to_vec(&value).unwrap(), "smol-k8s-dev").is_ok(),
+            "a name alone must not imply infrastructure ownership"
+        );
     }
     #[test]
     fn source_review_does_not_require_branch_mode() {

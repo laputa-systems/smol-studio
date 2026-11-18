@@ -148,6 +148,7 @@ pub enum OutputKind {
 }
 
 pub enum Event {
+    TransferStarted(crate::machine_transfer::TransferRecord),
     LocalApps {
         statuses: Vec<crate::app_routes::Status>,
         error: Option<String>,
@@ -400,6 +401,7 @@ fn segment(id: &str) -> Result<&str> {
     }
 }
 struct Backend {
+    transfer_started: Option<Box<dyn FnMut(crate::machine_transfer::TransferRecord) + Send>>,
     apps: crate::app_routes::Shared,
     app_tenant: Option<String>,
     app_account: Option<String>,
@@ -428,6 +430,7 @@ impl Backend {
         #[cfg(not(test))]
         let transfer_root = crate::preferences::directory()?.join("transfers");
         Ok(Self {
+            transfer_started: None,
             apps: crate::app_routes::Shared::default(),
             app_tenant: None,
             app_account: None,
@@ -447,6 +450,11 @@ impl Backend {
             #[cfg(test)]
             _test_root: test_root,
         })
+    }
+    fn announce_transfer(&mut self, record: crate::machine_transfer::TransferRecord) {
+        if let Some(report) = &mut self.transfer_started {
+            report(record);
+        }
     }
     fn save_pending_session(&mut self) -> Result<()> {
         if self.session_needs_save {
@@ -893,6 +901,12 @@ impl CloudWorker {
                 }
             };
             backend.apps = worker_apps;
+            let started_events = responses.clone();
+            let started_wake = wake.clone();
+            backend.transfer_started = Some(Box::new(move |record| {
+                let _ = started_events.send(Event::TransferStarted(record));
+                started_wake();
+            }));
             let _local = runtime.map(|runtime| {
                 let outgoing = responses.clone();
                 let wake = wake.clone();
@@ -1037,6 +1051,9 @@ impl CloudWorker {
             .map_err(|_| "Cloud worker is busy or unavailable.".to_string())?;
         *self.transfer_cancel.lock().unwrap() = cancellable.then_some(token);
         Ok(())
+    }
+    pub fn transfer_can_stop(&self) -> bool {
+        self.transfer_cancel.lock().unwrap().is_some()
     }
     /// Stop this upload only; future operations receive a fresh token.
     pub fn stop_transfer_upload(&self) {
