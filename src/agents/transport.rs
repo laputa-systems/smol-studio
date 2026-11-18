@@ -17,6 +17,20 @@ use std::{
 
 const MAX_FRAME: u64 = 4 * 1024 * 1024;
 const CALL_TIMEOUT: Duration = Duration::from_secs(900);
+fn timeout(operation: &Operation) -> Duration {
+    if matches!(
+        operation,
+        Operation::Kubernetes(super::Kubernetes::Selected {
+            action: super::kubernetes::Action::ImportImage,
+            ..
+        })
+    ) {
+        // Export and import each permit 30 minutes, plus bounded inventory checks.
+        Duration::from_secs(3900)
+    } else {
+        CALL_TIMEOUT
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -111,6 +125,7 @@ impl Bridge {
                         return Err("Agent authentication failed.".into());
                     }
                     let operation = Operation::parse(&call.name, call.arguments)?;
+                    let limit = timeout(&operation);
                     let (response, reply) = mpsc::sync_channel(1);
                     sender
                         .try_send(Request {
@@ -119,7 +134,7 @@ impl Bridge {
                         })
                         .map_err(|_| "Studio is busy or closing.")?;
                     wake();
-                    let deadline = std::time::Instant::now() + CALL_TIMEOUT;
+                    let deadline = std::time::Instant::now() + limit;
                     loop {
                         if stopped.load(Ordering::Acquire) {
                             return Err(
@@ -200,14 +215,14 @@ pub fn call_desktop(name: &str, arguments: Value) -> Result<Value, String> {
 }
 
 fn call_at(path: &Path, name: &str, arguments: Value) -> Result<Value, String> {
-    Operation::parse(name, arguments.clone())?;
+    let operation = Operation::parse(name, arguments.clone())?;
     let endpoint = read_endpoint(path)?;
     // No hostname or remote address is ever accepted from the descriptor.
     let address = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, endpoint.port));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2))
         .map_err(|_| "Open Smol Studio to connect its agent tools.")?;
     stream
-        .set_read_timeout(Some(CALL_TIMEOUT + Duration::from_secs(5)))
+        .set_read_timeout(Some(timeout(&operation) + Duration::from_secs(5)))
         .map_err(|e| e.to_string())?;
     stream
         .set_write_timeout(Some(Duration::from_secs(2)))
@@ -437,7 +452,7 @@ mod tests {
         assert_eq!(output.len(), 5);
         assert_eq!(output[0]["error"]["code"], -32002);
         assert_eq!(output[1]["result"]["protocolVersion"], "2025-11-25");
-        assert_eq!(output[2]["result"]["tools"].as_array().unwrap().len(), 15);
+        assert_eq!(output[2]["result"]["tools"].as_array().unwrap().len(), 19);
         assert_eq!(output[3]["error"]["code"], -32602);
         assert_eq!(output[4]["result"]["isError"], true);
     }

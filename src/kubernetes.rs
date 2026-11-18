@@ -1,6 +1,6 @@
 //! Kubernetes views and commands through the selected public Smol CLI.
 use crate::runtime::{Runtime, capture};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::BTreeMap, ffi::OsString, path::PathBuf, sync::atomic::AtomicBool, time::Duration,
@@ -8,7 +8,7 @@ use std::{
 
 pub const UNSUPPORTED_RUNTIME: &str = "This runtime is missing Kubernetes support. Update Studio to get its matching runtime, or change a custom runtime in Runtime settings.";
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Cluster {
     pub name: String,
     pub machine: String,
@@ -27,7 +27,7 @@ impl Cluster {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Workload {
     pub namespace: String,
     pub name: String,
@@ -37,7 +37,7 @@ pub struct Workload {
     pub restarts: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Resource {
     pub namespace: String,
     pub name: String,
@@ -45,7 +45,7 @@ pub struct Resource {
     pub summary: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Details {
     pub cluster: Cluster,
     pub workloads: Vec<Workload>,
@@ -55,13 +55,13 @@ pub struct Details {
     pub images_error: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct LocalImages {
     pub mode: ImageMode,
     pub images: Vec<LocalImage>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ImageMode {
     Automatic,
@@ -71,14 +71,14 @@ pub enum ImageMode {
     Unavailable,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct LocalImage {
     pub id: String,
     pub tag: String,
     pub state: ImageState,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ImageState {
     Ready,
@@ -165,6 +165,7 @@ pub enum Output {
         details: Option<Box<Details>>,
     },
     Changed(Option<crate::kubeconfig::Snapshot>),
+    ChangedWithWarning(String),
     Logs(String),
     LocalImages(Vec<crate::container_run::Image>),
     ImageImported {
@@ -186,7 +187,7 @@ pub fn cluster_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn resource_name(name: &str) -> Result<(), String> {
+pub(crate) fn resource_name(name: &str) -> Result<(), String> {
     if name.is_empty()
         || name.len() > 253
         || name.starts_with('-')
@@ -258,7 +259,11 @@ fn kubectl(
     run(runtime, argv, Duration::from_secs(70), cancel)
 }
 
-fn detail(runtime: &Runtime, name: &str, cancel: &AtomicBool) -> Result<Details, String> {
+pub(crate) fn detail(
+    runtime: &Runtime,
+    name: &str,
+    cancel: &AtomicBool,
+) -> Result<Details, String> {
     cluster_name(name)?;
     let cluster: Cluster = decode(&run(
         runtime,
@@ -441,6 +446,23 @@ fn parse_resources(bytes: &[u8]) -> Result<(Vec<Workload>, Vec<Resource>), Strin
     Ok((workloads, resources))
 }
 
+pub(crate) fn list(runtime: &Runtime, cancel: &AtomicBool) -> Result<Vec<Cluster>, String> {
+    let mut clusters: Vec<Cluster> = decode(&run(
+        runtime,
+        args(&["kubernetes", "list"]),
+        Duration::from_secs(45),
+        cancel,
+    )?)?;
+    for cluster in &clusters {
+        check_cluster(cluster)?;
+    }
+    clusters.sort_by(|a, b| a.name.cmp(&b.name));
+    if clusters.windows(2).any(|rows| rows[0].name == rows[1].name) {
+        return Err("The runtime returned duplicate clusters.".into());
+    }
+    Ok(clusters)
+}
+
 pub fn execute(runtime: &Runtime, action: &Action, cancel: &AtomicBool) -> Result<Output, String> {
     let mut timeout = Duration::from_secs(60);
     let argv = match action {
@@ -486,19 +508,7 @@ pub fn execute(runtime: &Runtime, action: &Action, cancel: &AtomicBool) -> Resul
             return Ok(Output::ImageImported { tags: plan.tags });
         }
         Action::Refresh { selected } => {
-            let mut clusters: Vec<Cluster> = decode(&run(
-                runtime,
-                args(&["kubernetes", "list"]),
-                Duration::from_secs(45),
-                cancel,
-            )?)?;
-            for cluster in &clusters {
-                check_cluster(cluster)?;
-            }
-            clusters.sort_by(|a, b| a.name.cmp(&b.name));
-            if clusters.windows(2).any(|rows| rows[0].name == rows[1].name) {
-                return Err("The runtime returned duplicate clusters.".into());
-            }
+            let clusters = list(runtime, cancel)?;
             let selected = selected
                 .as_deref()
                 .filter(|name| clusters.iter().any(|c| c.name == *name))
@@ -596,15 +606,22 @@ pub fn execute(runtime: &Runtime, action: &Action, cancel: &AtomicBool) -> Resul
         }
     };
     run(runtime, argv, timeout, cancel)?;
-    if let Action::Start(name) = action {
-        crate::kubeconfig::refresh_cluster(runtime, name, cancel).map_err(|error| {
-            format!("The cluster started, but its host configuration needs attention: {error}")
-        })?;
+    if let Action::Start(name) = action
+        && let Err(error) = crate::kubeconfig::refresh_cluster(runtime, name, cancel)
+    {
+        return Ok(Output::ChangedWithWarning(format!(
+            "The cluster started, but its host configuration needs attention: {error}"
+        )));
     }
     let contexts = if let Action::Delete(name) = action {
-        crate::kubeconfig::remove_cluster(runtime, name, cancel).map_err(|error| {
-            format!("The cluster was deleted, but host context cleanup needs attention: {error}")
-        })?
+        match crate::kubeconfig::remove_cluster(runtime, name, cancel) {
+            Ok(contexts) => contexts,
+            Err(error) => {
+                return Ok(Output::ChangedWithWarning(format!(
+                    "The cluster was deleted, but host context cleanup needs attention: {error}"
+                )));
+            }
+        }
     } else {
         None
     };
