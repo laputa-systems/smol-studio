@@ -1,5 +1,9 @@
 //! Durable app identities and scoped SDK listeners. The caller verifies the
 //! machine's current identity and published port before activating a route.
+use crate::app_gateway::{
+    AppName,
+    machines::{self, Destination, Feed, Lease},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use smolmachines::Tunnel;
@@ -84,6 +88,8 @@ struct Saved {
     guest: u16,
     resource: Resource,
     hold: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hostname: Option<String>,
 }
 
 #[derive(PartialEq)]
@@ -97,6 +103,8 @@ pub struct Registry {
     saved: Vec<Saved>,
     listeners: HashMap<String, Tunnel>,
     active: HashMap<String, Active>,
+    named: HashMap<String, (Arc<Destination>, Lease)>,
+    named_feed: Feed,
 }
 
 #[derive(Default)]
@@ -110,6 +118,7 @@ struct State {
 pub(crate) struct Shared {
     inner: Arc<Mutex<State>>,
     changed: Arc<Condvar>,
+    named: Feed,
 }
 pub(crate) struct Guard<'a>(MutexGuard<'a, State>, &'a Condvar);
 impl std::ops::Deref for Guard<'_> {
@@ -208,6 +217,9 @@ impl Drop for LocalHold {
     }
 }
 impl Shared {
+    pub fn named_apps(&self) -> Feed {
+        self.named.clone()
+    }
     pub fn set_local_runtime(&self, runtime: crate::runtime::Runtime) -> Result<()> {
         let mut state = self
             .inner
@@ -248,7 +260,9 @@ impl Shared {
             .lock()
             .map_err(|_| "App routing is unavailable.")?;
         if guard.registry.is_none() {
-            guard.registry = Some(Registry::load(path)?);
+            let mut registry = Registry::load(path)?;
+            registry.named_feed = self.named.clone();
+            guard.registry = Some(registry);
         }
         Ok(Guard(guard, &self.changed))
     }
@@ -367,6 +381,14 @@ impl Registry {
                         .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
                     || row.port == 0
                     || row.guest == 0
+                    || row.hostname.as_ref().is_some_and(|name| {
+                        AppName::parse(name).is_err()
+                            || !name.ends_with(&format!(
+                                ".{}.env.{}",
+                                row.id,
+                                crate::app_gateway::DOMAIN
+                            ))
+                    })
                     || saved[..index].iter().any(|other| {
                         other.id == row.id
                             || other.port == row.port
@@ -382,6 +404,8 @@ impl Registry {
             saved,
             listeners: HashMap::new(),
             active: HashMap::new(),
+            named: HashMap::new(),
+            named_feed: Feed::default(),
         })
     }
 
@@ -431,6 +455,7 @@ impl Registry {
                 guest,
                 resource: resource.clone(),
                 hold: None,
+                hostname: Some(machines::address(resource, guest, &id).as_str().into()),
             };
             self.saved.push(row.clone());
             if let Err(error) = self.save() {
@@ -459,14 +484,28 @@ impl Registry {
             return Err("Verify the local app's published TCP port before opening it.".into());
         }
         let id = self.listener(resource, guest)?;
-        let listener = self.listeners.get_mut(&id).unwrap();
-        if self.active.get(&id) != Some(&Active::Local(host, pid)) {
-            listener
+        if self.active.get(&id) != Some(&Active::Local(host, pid)) || !self.named.contains_key(&id)
+        {
+            self.named.remove(&id);
+            self.publish_named();
+            let target = smolmachines::TunnelTarget::local(([127, 0, 0, 1], host).into())
+                .map_err(|e| e.to_string())?;
+            self.listeners
+                .get_mut(&id)
+                .unwrap()
                 .route_local(([127, 0, 0, 1], host).into())
                 .map_err(|e| e.to_string())?;
-            self.active.insert(id, Active::Local(host, pid));
+            self.active.insert(id.clone(), Active::Local(host, pid));
+            self.named.insert(id.clone(), Destination::new(target));
+            self.publish_named();
         }
-        Ok(listener.browser_url().unwrap().into())
+        Ok(self
+            .listeners
+            .get(&id)
+            .unwrap()
+            .browser_url()
+            .unwrap()
+            .into())
     }
 
     pub fn cloud(
@@ -490,43 +529,60 @@ impl Registry {
         }
         let key = self.listener(resource, guest)?;
         let fingerprint = Sha256::digest(client.credentials().api_key().as_bytes()).into();
-        let listener = self.listeners.get_mut(&key).unwrap();
-        if self.active.get(&key) != Some(&Active::Cloud(fingerprint)) {
-            listener
+        if self.active.get(&key) != Some(&Active::Cloud(fingerprint))
+            || !self.named.contains_key(&key)
+        {
+            self.named.remove(&key);
+            self.publish_named();
+            let target =
+                smolmachines::TunnelTarget::cloud(client, id, guest).map_err(|e| e.to_string())?;
+            self.listeners
+                .get_mut(&key)
+                .unwrap()
                 .route_cloud(client, id, guest)
                 .map_err(|e| e.to_string())?;
-            self.active.insert(key, Active::Cloud(fingerprint));
+            self.active.insert(key.clone(), Active::Cloud(fingerprint));
+            self.named.insert(key.clone(), Destination::new(target));
+            self.publish_named();
         }
-        Ok(listener.browser_url().unwrap().into())
+        Ok(self
+            .listeners
+            .get(&key)
+            .unwrap()
+            .browser_url()
+            .unwrap()
+            .into())
     }
 
     /// Disconnect cloud apps before switching credentials or selected account.
     pub fn suspend_cloud(&mut self) -> Result<()> {
-        for row in &self.saved {
-            if matches!(row.resource, Resource::Cloud { .. })
-                && let Some(tunnel) = self.listeners.get_mut(&row.id)
-            {
-                self.active.remove(&row.id);
-                tunnel.suspend().map_err(|e| e.to_string())?;
-            }
-        }
-        Ok(())
+        let ids = self
+            .saved
+            .iter()
+            .filter(|row| matches!(row.resource, Resource::Cloud { .. }))
+            .map(|row| row.id.clone())
+            .collect();
+        self.suspend_ids(ids)
     }
 
     /// Persist the hold before pausing a transfer source, including across restart.
     pub fn hold(&mut self, source: &Resource, transfer: &str) -> Result<()> {
+        if self.saved.iter().any(|row| {
+            &row.resource == source && row.hold.as_deref().is_some_and(|id| id != transfer)
+        }) {
+            return Err("This app belongs to another unfinished transfer.".into());
+        }
+        let ids = self
+            .saved
+            .iter()
+            .filter(|row| &row.resource == source)
+            .map(|row| row.id.clone())
+            .collect();
+        self.suspend_ids(ids)?;
         let old = self.saved.clone();
         let mut changed = false;
         for row in &mut self.saved {
             if &row.resource == source {
-                if let Some(tunnel) = self.listeners.get_mut(&row.id) {
-                    self.active.remove(&row.id);
-                    tunnel.suspend().map_err(|e| e.to_string())?;
-                }
-                if row.hold.as_deref().is_some_and(|id| id != transfer) {
-                    self.saved = old;
-                    return Err("This app belongs to another unfinished transfer.".into());
-                }
                 row.hold = Some(transfer.into());
                 changed = true;
             }
@@ -535,6 +591,7 @@ impl Registry {
             self.saved = old;
             return Err(error);
         }
+        self.publish_named();
         Ok(())
     }
 
@@ -590,6 +647,13 @@ impl Registry {
         let mut changed = false;
         for row in &mut self.saved {
             if &row.resource == source {
+                if row.hostname.is_none() {
+                    row.hostname = Some(
+                        machines::address(&row.resource, row.guest, &row.id)
+                            .as_str()
+                            .into(),
+                    );
+                }
                 row.resource = destination.clone();
                 row.hold = None;
                 changed = true;
@@ -636,19 +700,69 @@ impl Registry {
     }
 
     fn suspend_matching(&mut self, matches: impl Fn(&Saved, &Active) -> bool) -> Result<()> {
-        for row in &self.saved {
-            if self
-                .active
-                .get(&row.id)
-                .is_some_and(|active| matches(row, active))
+        let ids = self
+            .saved
+            .iter()
+            .filter(|row| {
+                self.active
+                    .get(&row.id)
+                    .is_some_and(|active| matches(row, active))
+            })
+            .map(|row| row.id.clone())
+            .collect();
+        self.suspend_ids(ids)
+    }
+
+    fn suspend_ids(&mut self, ids: Vec<String>) -> Result<()> {
+        // Revocation must cover every selected app even if an old compatibility
+        // listener has already exited or fails to acknowledge suspension.
+        for id in &ids {
+            self.active.remove(id);
+            self.named.remove(id);
+        }
+        self.publish_named();
+        let mut failure = None;
+        for id in ids {
+            if let Some(listener) = self.listeners.get_mut(&id)
+                && let Err(error) = listener.suspend()
             {
-                self.active.remove(&row.id);
-                if let Some(listener) = self.listeners.get_mut(&row.id) {
-                    listener.suspend().map_err(|e| e.to_string())?;
-                }
+                failure.get_or_insert_with(|| error.to_string());
             }
         }
-        Ok(())
+        failure.map_or(Ok(()), Err)
+    }
+
+    fn publish_named(&self) {
+        let apps = self
+            .saved
+            .iter()
+            .filter(|row| row.hold.is_none())
+            .filter_map(|row| {
+                let (destination, _) = self.named.get(&row.id)?;
+                if !destination.live() {
+                    return None;
+                }
+                Some(machines::App {
+                    name: row
+                        .hostname
+                        .as_deref()
+                        .map(|name| AppName::parse(name).expect("validated saved name"))
+                        .unwrap_or_else(|| machines::address(&row.resource, row.guest, &row.id)),
+                    resource: row.resource.clone(),
+                    guest: row.guest,
+                    destination: destination.clone(),
+                    legacy_url: format!("http://smol-{}.localhost:{}/", row.id, row.port),
+                })
+            })
+            .collect();
+        self.named_feed.publish(apps);
+    }
+}
+
+impl Drop for Registry {
+    fn drop(&mut self) {
+        self.named.clear();
+        self.named_feed.publish(Vec::new());
     }
 }
 
@@ -738,6 +852,136 @@ mod tests {
             account: "owner".into(),
             id: "machine-owned".into(),
         }
+    }
+
+    #[test]
+    fn signout_revokes_every_named_app_even_if_a_legacy_listener_has_exited() {
+        let root = tempfile::tempdir().unwrap();
+        let mut registry = Registry::load(root.path().join("apps.json")).unwrap();
+        let client = smol_cloud::blocking::Client::new(smol_cloud::Credentials::new(
+            "https://cloud.example.invalid",
+            "owned-test-token",
+        ))
+        .unwrap()
+        .with_tenant("owner")
+        .unwrap();
+        registry.cloud(&cloud(), 8080, &client).unwrap();
+        registry.cloud(&cloud(), 8081, &client).unwrap();
+        let feed = registry.named_feed.subscribe();
+        let before = feed.borrow().clone();
+        assert_eq!(before.len(), 2);
+        let first = registry.saved[0].id.clone();
+        registry.listeners.get_mut(&first).unwrap().close();
+        assert!(registry.suspend_cloud().is_err());
+        assert!(registry.active.is_empty());
+        assert!(feed.borrow().is_empty());
+        assert!(before.iter().all(|app| !app.destination.live()));
+    }
+
+    #[test]
+    fn named_identity_survives_local_cloud_and_return_while_old_destinations_are_revoked() {
+        let root = tempfile::tempdir().unwrap();
+        let app = App::start();
+        let source = local("build-worker", 1);
+        let destination = cloud();
+        let client = smol_cloud::blocking::Client::new(smol_cloud::Credentials::new(
+            "https://cloud.example.invalid",
+            "owned-test-token",
+        ))
+        .unwrap()
+        .with_tenant("owner")
+        .unwrap();
+        let mut registry = Registry::load(root.path().join("apps.json")).unwrap();
+        let feed = registry.named_feed.subscribe();
+        assert!(feed.borrow().is_empty());
+        let legacy = registry.local(&source, 8080, app.port, 42).unwrap();
+        let original = feed.borrow()[0].clone();
+        assert!(original.url().starts_with("https://build-worker-8080."));
+        assert!(original.destination.live());
+        registry.local(&source, 8080, app.port, 42).unwrap();
+        assert!(Arc::ptr_eq(
+            &original.destination,
+            &feed.borrow()[0].destination
+        ));
+
+        registry.hold(&source, "outbound").unwrap();
+        assert!(
+            !original.destination.live(),
+            "a retained snapshot cannot preserve access during transfer"
+        );
+        assert!(feed.borrow().is_empty());
+        registry
+            .hand_off(&source, &destination, "outbound")
+            .unwrap();
+        assert_eq!(registry.cloud(&destination, 8080, &client).unwrap(), legacy);
+        let moved = feed.borrow()[0].clone();
+        assert_eq!(moved.name, original.name);
+        assert_eq!(moved.resource, destination);
+        registry.suspend_cloud().unwrap();
+        assert!(
+            !moved.destination.live(),
+            "account sign-out revokes copied destinations immediately"
+        );
+        assert!(feed.borrow().is_empty());
+        registry.cloud(&destination, 8080, &client).unwrap();
+        let reconnected = feed.borrow()[0].clone();
+        assert!(reconnected.destination.live());
+        assert_eq!(reconnected.name, original.name);
+        registry.hold(&destination, "returning").unwrap();
+        assert!(!reconnected.destination.live());
+        let returned = local("returned-worker", 2);
+        registry
+            .hand_off(&destination, &returned, "returning")
+            .unwrap();
+        assert_eq!(
+            registry.local(&returned, 8080, app.port, 43).unwrap(),
+            legacy
+        );
+        let restored = feed.borrow()[0].clone();
+        assert_eq!(restored.name, original.name);
+        assert!(restored.destination.live());
+        drop(registry);
+        assert!(!restored.destination.live());
+        assert!(feed.borrow().is_empty());
+    }
+
+    #[test]
+    fn legacy_saved_addresses_gain_stable_names_on_handoff_without_changing_the_old_url() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("apps.json");
+        let id = "a".repeat(32);
+        fs::write(
+            &path,
+            serde_json::to_vec(&serde_json::json!([{
+                "id": id, "port": 12345, "guest": 8080,
+                "resource": local("Legacy_環境", 1), "hold": "owned-move"
+            }]))
+            .unwrap(),
+        )
+        .unwrap();
+        let before = fs::read(&path).unwrap();
+        let mut registry = Registry::load(path.clone()).unwrap();
+        assert_eq!(
+            fs::read(&path).unwrap(),
+            before,
+            "loading never rewrites a legacy address"
+        );
+        let expected = machines::address(&local("Legacy_環境", 1), 8080, &id);
+        let url = registry.saved_apps()[0].url.clone();
+        registry
+            .hand_off(&local("Legacy_環境", 1), &cloud(), "owned-move")
+            .unwrap();
+        assert_eq!(
+            registry.saved[0].hostname.as_deref(),
+            Some(expected.as_str())
+        );
+        drop(registry);
+        let registry = Registry::load(path).unwrap();
+        assert_eq!(registry.saved_apps()[0].url, url);
+        assert_eq!(
+            registry.saved[0].hostname.as_deref(),
+            Some(expected.as_str())
+        );
     }
 
     #[test]

@@ -621,7 +621,12 @@ impl CloudView {
             design::notice(ui, warning);
         }
     }
-    pub fn details(&mut self, ui: &mut egui::Ui, runtime: &smol_studio::runtime::Runtime) {
+    pub fn details(
+        &mut self,
+        ui: &mut egui::Ui,
+        runtime: &smol_studio::runtime::Runtime,
+        addresses: &mut crate::local_apps_ui::View,
+    ) {
         let ctx = ui.ctx().clone();
         let Some(identity) = self.snapshot.identity.clone() else {
             return;
@@ -800,6 +805,7 @@ impl CloudView {
                             && machine.is_ready()
                             && identity.allows("machine:exec"),
                         requests,
+                        addresses,
                     );
                     if let Some(endpoint) = machine
                         .url

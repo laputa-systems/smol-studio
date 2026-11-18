@@ -101,9 +101,39 @@ impl Gateway {
         signer: super::certificates::Signer,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> io::Result<(Self, super::session::Session)> {
+        Self::start_with_machines(
+            listeners,
+            Some(client),
+            signer,
+            super::machines::Feed::default(),
+            wake,
+        )
+        .map(|(gateway, session, _)| (gateway, session))
+    }
+
+    /// Machine and container routes share one gateway while their lifecycles
+    /// remain independent. Cloud apps do not require a local container engine.
+    #[cfg(unix)]
+    pub fn start_with_machines(
+        listeners: Vec<Listener>,
+        client: Option<super::engine::Client>,
+        signer: super::certificates::Signer,
+        machines: super::machines::Feed,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> io::Result<(Self, super::session::Session, super::machines::Session)> {
         let routes = Routes::default();
-        let (session, worker) = super::session::create(client, signer, routes.clone(), wake);
-        Self::start_task(listeners, routes, worker).map(|gateway| (gateway, session))
+        let wake = Arc::new(wake);
+        let notify = wake.clone();
+        let (session, discovery) =
+            super::session::create_dynamic(client, signer.clone(), routes.clone(), move || {
+                notify()
+            });
+        let (machines, publish) =
+            super::machines::create(machines, signer, routes.clone(), move || wake());
+        Self::start_task(listeners, routes, async move {
+            tokio::join!(discovery, publish);
+        })
+        .map(|gateway| (gateway, session, machines))
     }
 
     fn start_task(
@@ -199,7 +229,7 @@ async fn accept(
                 };
                 if let Ok(Some((stream, route))) = timeout(HANDSHAKE, handshake).await {
                     tokio::select! {
-                        _ = cancelled(route.cancellation()) => {},
+                        _ = route.disconnected() => {},
                         _ = serve(stream, Some(route.clone()), routes, local.port(), peer.ip(), permit) => {},
                     }
                 }
@@ -372,9 +402,9 @@ async fn forward(
             .handshake(TokioIo::new(stream))
             .await
             .map_err(|_| ())?;
-        let signal = route.cancellation();
+        let signal = route.disconnected();
         let driver = Driver(tokio::spawn(async move {
-            tokio::select! { _ = cancelled(signal) => {}, _ = connection.with_upgrades() => {} }
+            tokio::select! { _ = signal => {}, _ = connection.with_upgrades() => {} }
         }));
         let mut upstream = timeout(RESPONSE, sender.send_request(request))
             .await
@@ -389,7 +419,7 @@ async fn forward(
             }
             let upstream_upgrade = hyper::upgrade::on(&mut upstream);
             let downstream_upgrade = downstream_upgrade.ok_or(())?;
-            let signal = route.cancellation();
+            let signal = route.disconnected();
             tokio::spawn(async move {
                 // Retain the connection quota through the entire WebSocket.
                 let _permit = permit;
@@ -406,7 +436,7 @@ async fn forward(
                     )
                     .await;
                 };
-                tokio::select! { _ = cancelled(signal) => {}, _ = relay => {} }
+                tokio::select! { _ = signal => {}, _ = relay => {} }
             });
             clean_hop_headers(upstream.headers_mut());
             upstream
@@ -429,7 +459,7 @@ async fn forward(
     };
     tokio::select! {
         biased;
-        _ = cancelled(route.cancellation()) => response(StatusCode::SERVICE_UNAVAILABLE, "This app has stopped or changed.\n"),
+        _ = route.disconnected() => response(StatusCode::SERVICE_UNAVAILABLE, "This app has stopped or changed.\n"),
         result = operation => result.unwrap_or_else(|()| response(StatusCode::BAD_GATEWAY, "Studio could not reach this app.\n")),
     }
 }

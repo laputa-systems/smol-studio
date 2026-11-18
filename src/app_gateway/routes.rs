@@ -16,7 +16,7 @@ pub enum Target {
     Loopback(SocketAddr),
     /// The SDK owns local/cloud transport; the gateway retains HTTP identity
     /// and serves every workload on its existing async runtime.
-    Machine(Arc<smolmachines::TunnelTarget>),
+    Machine(Arc<super::machines::Destination>),
     #[cfg(unix)]
     Container {
         socket: std::path::PathBuf,
@@ -72,6 +72,22 @@ impl Route {
     pub fn cancellation(&self) -> watch::Receiver<bool> {
         self.revoked.subscribe()
     }
+    pub fn disconnected(&self) -> impl Future<Output = ()> + Send + 'static {
+        let revoked = self.cancellation();
+        let machine = match &self.target {
+            Target::Machine(destination) => Some(destination.disconnected()),
+            _ => None,
+        };
+        async move {
+            match machine {
+                Some(machine) => tokio::select! {
+                    _ = cancelled(revoked) => {},
+                    _ = machine => {},
+                },
+                None => cancelled(revoked).await,
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -124,7 +140,7 @@ impl Routes {
             } = registration;
             let valid_target = match &target {
                 Target::Loopback(addr) => addr.ip().is_loopback() && addr.port() != 0,
-                Target::Machine(_) => true,
+                Target::Machine(destination) => destination.live(),
                 #[cfg(unix)]
                 Target::Container {
                     socket,
@@ -236,7 +252,9 @@ impl Routes {
             .get(&(Source::Containers, name.clone()))
             .or_else(|| current.get(&(Source::Machines, name.clone())))?
             .clone();
-        (route.expires_unix > time::OffsetDateTime::now_utc().unix_timestamp()).then_some(route)
+        (route.expires_unix > time::OffsetDateTime::now_utc().unix_timestamp()
+            && !matches!(&route.target, Target::Machine(destination) if !destination.live()))
+        .then_some(route)
     }
 }
 fn invalid() -> io::Error {

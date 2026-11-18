@@ -416,6 +416,7 @@ fn an_occupied_bookmark_port_is_reported_and_retried_without_changing_the_url() 
     let id = "e".repeat(32);
     let url = format!("http://smol-{id}.localhost:{port}/");
     let saved = serde_json::to_vec(&vec![Saved {
+        hostname: None,
         id,
         port,
         guest: 3000,

@@ -149,6 +149,10 @@ impl Backend {
                 return Err(error);
             }
         };
+        let url = self
+            .apps
+            .named_apps()
+            .wait_url(&url, std::time::Duration::from_secs(2));
         Ok(Event::AppOpened { request, url, copy })
     }
 

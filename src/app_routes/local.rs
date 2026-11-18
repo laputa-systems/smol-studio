@@ -136,9 +136,11 @@ impl Shared {
             for row in &registry.saved {
                 if matches!(row.resource, Resource::Local { .. }) {
                     registry.active.remove(&row.id);
+                    registry.named.remove(&row.id);
                     registry.listeners.remove(&row.id);
                 }
             }
+            registry.publish_named();
         }
     }
 }

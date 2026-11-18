@@ -1075,6 +1075,9 @@ impl CloudWorker {
     ) -> Result<crate::app_routes::LocalHold> {
         self.apps.hold_local(runtime, name)
     }
+    pub fn named_apps(&self) -> crate::app_gateway::machines::Feed {
+        self.apps.named_apps()
+    }
     pub fn set_local_runtime(&self, runtime: crate::runtime::Runtime) -> Result<()> {
         self.apps.set_local_runtime(runtime)
     }

@@ -50,7 +50,8 @@ impl Drop for Fake {
 impl Platform for Fake {
     fn start(
         &mut self,
-        client: Client,
+        client: Option<Client>,
+        _: machines::Feed,
         _: &AtomicBool,
         authorize: bool,
         _: Wake,
@@ -58,7 +59,9 @@ impl Platform for Fake {
         self.0.authorizations.lock().unwrap().push(authorize);
         self.wait();
         Err(Problem::Failure(
-            client.socket().to_string_lossy().into_owned(),
+            client
+                .map(|client| client.socket().to_string_lossy().into_owned())
+                .unwrap_or_else(|| "machine apps".into()),
         ))
     }
     fn setup(&mut self, _: &AtomicBool) -> Result<(), Problem> {
@@ -67,7 +70,7 @@ impl Platform for Fake {
     }
 }
 #[test]
-fn setup_remains_a_mutation_until_a_cancelled_prompt_returns() {
+fn changing_container_selection_does_not_cancel_shared_app_setup() {
     let gate = Arc::new(Gate::default());
     let mut controller = Controller::with_platform(Fake(gate.clone()), Arc::new(|| {})).unwrap();
     controller.select(Some("unix:///local.sock"));
@@ -81,12 +84,12 @@ fn setup_remains_a_mutation_until_a_cancelled_prompt_returns() {
     assert!(controller.setting_up());
     until(|| gate.entered.load(Ordering::SeqCst) == 2);
     controller.select(None);
-    assert_eq!(controller.phase(), &Phase::Waiting);
+    assert_eq!(controller.phase(), &Phase::Starting);
     assert!(controller.setting_up());
     drop(release);
     until(|| !controller.setting_up());
     controller.poll();
-    assert_eq!(controller.phase(), &Phase::Waiting);
+    assert_eq!(controller.phase(), &Phase::RestartRequired);
 }
 
 #[test]
@@ -140,19 +143,19 @@ fn stale_start_is_discarded_and_many_target_changes_coalesce_to_the_latest() {
     });
     assert_eq!(gate.entered.load(Ordering::SeqCst), 2);
     controller.select(Some("tcp://remote.example:2375"));
-    assert_eq!(controller.phase(), &Phase::Waiting);
-    controller.poll();
-    assert_eq!(controller.phase(), &Phase::Waiting);
+    until(|| {
+        controller.poll();
+        matches!(controller.phase(), Phase::Failed(error) if error == "machine apps")
+    });
 }
 #[test]
-fn setup_requires_a_selected_local_engine_and_drop_never_joins_a_prompt() {
+fn setup_without_a_container_engine_and_drop_never_joins_a_prompt() {
     let gate = Arc::new(Gate::default());
     *gate.blocked.lock().unwrap() = true;
     let mut controller = Controller::with_platform(Fake(gate.clone()), Arc::new(|| {})).unwrap();
     let release = Unblock(gate.clone());
     controller.setup();
-    assert_eq!(controller.phase(), &Phase::Waiting);
-    controller.select(Some("unix:///local.sock"));
+    assert_eq!(controller.phase(), &Phase::Starting);
     until(|| gate.entered.load(Ordering::SeqCst) == 1);
     let start = std::time::Instant::now();
     drop(controller);
@@ -209,12 +212,6 @@ fn explicit_authorization_does_not_carry_over_to_automatic_starts() {
         controller.phase() == &Phase::RestartRequired
     });
     controller.select(Some("unix:///local.sock"));
-    until(|| {
-        controller.poll();
-        matches!(controller.phase(), Phase::Failed(_))
-    });
-    assert_eq!(
-        *gate.authorizations.lock().unwrap(),
-        [false, true, false, false]
-    );
+    assert_eq!(controller.phase(), &Phase::RestartRequired);
+    assert_eq!(*gate.authorizations.lock().unwrap(), [false, true, false]);
 }

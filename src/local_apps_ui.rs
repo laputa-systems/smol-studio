@@ -43,17 +43,17 @@ impl View {
         }
         vec![]
     }
-    pub fn new(ctx: &egui::Context) -> Self {
+    pub fn new(ctx: &egui::Context, machines: smol_studio::app_gateway::machines::Feed) -> Self {
         #[cfg(target_os = "macos")]
         let (controller, error) = {
             let ctx = ctx.clone();
-            match Controller::native(move || ctx.request_repaint()) {
+            match Controller::native(machines, move || ctx.request_repaint()) {
                 Ok(c) => (Some(c), None),
                 Err(e) => (None, Some(e.to_string())),
             }
         };
         #[cfg(not(target_os = "macos"))]
-        let _ = ctx;
+        let _ = (ctx, machines);
         Self {
             #[cfg(target_os = "macos")]
             controller,
@@ -131,6 +131,49 @@ impl View {
                 "Automatic app addresses are not available on this platform; use published ports.",
             )
         }
+    }
+    /// Use the same setup and retry controls from environment app cards, so
+    /// local/cloud machine users never have to visit the container workspace.
+    pub fn machine_controls(&mut self, ui: &mut egui::Ui) {
+        #[cfg(target_os = "macos")]
+        {
+            let phase = self
+                .controller
+                .as_ref()
+                .map(|c| c.phase().clone())
+                .unwrap_or(Phase::Waiting);
+            let mut action = None;
+            if phase == Phase::Ready {
+                if let Some(problem) = self
+                    .controller
+                    .as_ref()
+                    .and_then(Controller::machine_apps)
+                    .and_then(|s| s.problem)
+                {
+                    ui.label(problem);
+                    if ui.button("Retry addresses").clicked() {
+                        action = Some(Action::Refresh);
+                    }
+                }
+            } else {
+                if let Some(error) = &self.error {
+                    ui.colored_label(design::palette(ui).red, error);
+                }
+                action = preparation(
+                    ui,
+                    &Status {
+                        phase: &phase,
+                        session: None,
+                        error: self.error.as_deref(),
+                        restarting: self.restart,
+                    },
+                );
+            }
+            self.apply_action(action);
+            self.setup_dialog(ui.ctx());
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = ui;
     }
     pub fn show(&mut self, ui: &mut egui::Ui, details: &ContainerDetails, published: &[Endpoint]) {
         #[cfg(not(target_os = "macos"))]
@@ -376,9 +419,7 @@ fn preparation(ui: &mut egui::Ui, status: &Status<'_>) -> Option<Action> {
     let mut action = None;
     match status.phase {
         Phase::NeedsSetup => {
-            ui.label(
-                "Open local web apps using private HTTPS addresses, without publishing ports.",
-            );
+            ui.label("Give your apps private HTTPS addresses that work from this computer.");
             if ui
                 .add(design::primary(ui, "Enable local app addresses…"))
                 .clicked()

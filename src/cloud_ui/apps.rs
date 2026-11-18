@@ -2,6 +2,9 @@ use super::*;
 use smol_studio::app_routes::Request;
 
 impl CloudView {
+    pub fn named_apps(&self) -> smol_studio::app_gateway::machines::Feed {
+        self.worker.named_apps()
+    }
     pub fn hold_local_apps(
         &self,
         runtime: &smol_studio::runtime::Runtime,
@@ -25,6 +28,7 @@ impl CloudView {
         runtime: &smol_studio::runtime::Runtime,
         machine: &smol_studio::model::Machine,
         enabled: bool,
+        addresses: &mut crate::local_apps_ui::View,
     ) {
         let requests = machine
             .port_mappings
@@ -41,13 +45,24 @@ impl CloudView {
                 guest: port.guest,
             })
             .collect();
-        self.app_access(ui, enabled && machine.state == "running", requests);
+        self.app_access(
+            ui,
+            enabled && machine.state == "running",
+            requests,
+            addresses,
+        );
         if let Some(error) = &self.local_app_error {
             ui.colored_label(design::palette(ui).red, error);
         }
     }
 
-    pub(super) fn app_access(&mut self, ui: &mut egui::Ui, running: bool, requests: Vec<Request>) {
+    pub(super) fn app_access(
+        &mut self,
+        ui: &mut egui::Ui,
+        running: bool,
+        requests: Vec<Request>,
+        addresses: &mut crate::local_apps_ui::View,
+    ) {
         let mut selected = None;
         design::card(ui.ctx()).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -72,7 +87,8 @@ impl CloudView {
                     });
                     let background = self.cloud_app_status.iter().chain(&self.local_app_status).find(|status| same_app(&status.request, request));
                     if let Some(url) = background.map(|status| &status.url).or_else(|| self.app_links.iter().find(|(key, _)| key == request).map(|(_, url)| url)) {
-                        ui.add(egui::Label::new(RichText::new(url).monospace().size(11.5)).truncate()).on_hover_text(url);
+                        let url = self.named_apps().ready_url(url).unwrap_or_else(|| url.clone());
+                        ui.add(egui::Label::new(RichText::new(&url).monospace().size(11.5)).truncate()).on_hover_text(url);
                     } else {
                         ui.label(RichText::new("A private address is saved when you open or copy it.").size(11.5).color(design::palette(ui).muted));
                     }
@@ -85,7 +101,8 @@ impl CloudView {
             }
             if !requests.is_empty() {
                 ui.add_space(6.0);
-                ui.label(RichText::new("Available while Studio is open.").size(11.5).color(design::palette(ui).muted));
+                addresses.machine_controls(ui);
+                ui.label(RichText::new("Saved addresses follow this environment between this computer and Smol Cloud, while Studio is open.").size(11.5).color(design::palette(ui).muted));
             }
         });
         if let Some((request, copy)) = selected {

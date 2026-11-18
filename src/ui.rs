@@ -145,6 +145,9 @@ impl Studio {
         let ctx = cc.egui_ctx.clone();
         let resources = smol_studio::resource_monitor::Monitor::new(move || ctx.request_repaint());
         let runtime_path = runtime.executable.to_string_lossy().into_owned();
+        let cloud = crate::cloud_ui::CloudView::new(&cc.egui_ctx, runtime.clone());
+        let docker =
+            crate::docker_ui::DockerView::with_machine_apps(&cc.egui_ctx, cloud.named_apps());
         let mut app = Self {
             agent_bridge: None,
             agent_error: None,
@@ -154,11 +157,11 @@ impl Studio {
             visibility: crate::visibility::Visibility::new(&cc.egui_ctx),
             desktop_menu: crate::desktop_menu::DesktopMenu::new(&cc.egui_ctx),
             switcher: crate::navigation_ui::Switcher::default(),
-            cloud: crate::cloud_ui::CloudView::new(&cc.egui_ctx, runtime.clone()),
+            cloud,
             workspace: Workspace::Home,
             terminals: crate::terminal_ui::Terminals::default(),
             editor: crate::editor_ui::Editor::default(),
-            docker: crate::docker_ui::DockerView::new(&cc.egui_ctx),
+            docker,
             kubernetes: crate::kubernetes_ui::KubernetesView::default(),
             runtime,
             worker,
@@ -953,7 +956,8 @@ impl Studio {
     }
 
     fn machine_overview(&mut self, ui: &mut egui::Ui, m: &Machine, enabled: bool) {
-        self.cloud.local_app_access(ui, &self.runtime, m, enabled);
+        self.cloud
+            .local_app_access(ui, &self.runtime, m, enabled, self.docker.app_addresses());
         ui.add_space(16.0);
         ui.horizontal(|ui| {
             ui.label(design::heading("Resources", 14.0));
@@ -1549,7 +1553,8 @@ impl eframe::App for Studio {
                     )
                     .show(ui, |ui| {
                         if self.selected_cloud && self.cloud.selected().is_some() {
-                            self.cloud.details(ui, &self.runtime);
+                            self.cloud
+                                .details(ui, &self.runtime, self.docker.app_addresses());
                         } else if self.selected.is_some() && !self.selected_cloud {
                             self.details(ui, frame);
                         } else if !self.machines.is_empty() || !self.cloud.inventory().is_empty() {
