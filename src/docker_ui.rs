@@ -23,6 +23,7 @@ use smol_studio::{
 
 #[derive(Clone, Copy)]
 enum PickMode {
+    Folder,
     New,
     Replace,
     Append,
@@ -114,6 +115,37 @@ impl DockerView {
     fn select_compose_files(&mut self, paths: &[std::path::PathBuf]) {
         self.compose = true;
         self.compose_import = true;
+        if matches!(self.pick_mode, PickMode::Folder)
+            || (matches!(self.pick_mode, PickMode::New | PickMode::Replace)
+                && paths.len() == 1
+                && paths[0].is_dir())
+        {
+            self.compose_name = None;
+            self.compose_env_files.clear();
+            self.compose_profiles.clear();
+            self.compose_project_dir.clear();
+            self.compose_discovered = false;
+            self.compose_files.clear();
+            let source = paths
+                .first()
+                .filter(|_| paths.len() == 1)
+                .ok_or_else(|| "Choose one project folder.".to_owned())
+                .and_then(|path| smol_studio::compose::Source::from_directory(path));
+            match source {
+                Ok(source) => {
+                    self.compose_files = source
+                        .files
+                        .iter()
+                        .map(|p| p.to_str().unwrap().to_owned())
+                        .collect();
+                    self.compose_project_dir =
+                        source.project_dir.unwrap().to_str().unwrap().to_owned();
+                    self.file_error = None;
+                }
+                Err(error) => self.file_error = Some(error),
+            }
+            return;
+        }
         if paths.is_empty()
             || paths.len() > 32
             || paths
@@ -129,6 +161,7 @@ impl DockerView {
             .map(|p| p.to_str().unwrap().to_owned())
             .collect();
         match self.pick_mode {
+            PickMode::Folder => unreachable!("folder selections handled above"),
             PickMode::New => {
                 self.compose_name = None;
                 self.compose_env_files.clear();
@@ -268,9 +301,17 @@ impl DockerView {
         self.pending.is_some()
     }
 
+    fn can_choose_project(&self) -> bool {
+        self.pending.is_none()
+            || matches!(
+                self.pending,
+                Some(Action::Prepare | Action::Status | Action::ContainerInventory)
+            )
+    }
+
     pub fn open_project(&mut self, frame: &eframe::Frame, ctx: &egui::Context) {
-        self.pick_mode = PickMode::New;
-        self.file_picker.open_compose(frame, "", ctx);
+        self.pick_mode = PickMode::Folder;
+        self.file_picker.open_project(frame, ctx);
     }
 
     pub fn import_desktop(&mut self, runtime: &Runtime) {
@@ -1651,7 +1692,7 @@ impl DockerView {
                     .collect::<Vec<_>>(),
             );
         }
-        if self.kind == Kind::Containers && ui.is_enabled() && self.pending.is_none() {
+        if self.kind == Kind::Containers && ui.is_enabled() && self.can_choose_project() {
             let dropped = ctx.input(|i| i.raw.dropped_files.clone());
             if !dropped.is_empty() {
                 self.pick_mode = if self.compose_import {
@@ -1773,17 +1814,12 @@ impl DockerView {
                         if self.kind == Kind::Containers && !cfg!(windows) {
                             if ui
                                 .add_enabled(
-                                    self.pending.is_none() && self.connected(),
+                                    self.can_choose_project(),
                                     design::primary(ui, "Open project…"),
                                 )
                                 .clicked()
                             {
-                                self.pick_mode = PickMode::New;
-                                self.file_picker.open_compose(
-                                    frame,
-                                    self.compose_files.first().map(String::as_str).unwrap_or(""),
-                                    &ctx,
-                                );
+                                self.open_project(frame, &ctx);
                             }
                         } else if matches!(self.kind, Kind::Images | Kind::Volumes)
                             && !cfg!(windows)
@@ -1887,6 +1923,10 @@ impl DockerView {
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(design::palette(ui).base).inner_margin(24)).show(ui,|ui| {
             if cfg!(windows){ui.label("The Docker API is available on macOS and Linux. Local and cloud machines are available on Windows.");return;}
+            if self.compose_import {
+                self.project_form(ui, frame, runtime);
+                return;
+            }
             if !self.connected() && !cfg!(windows) {
                 self.connection_content(ui, runtime);
                 return;
@@ -1913,7 +1953,7 @@ impl DockerView {
                 ui.add_space(70.0);
                 ui.vertical_centered(|ui| {
                     ui.heading(if !query.is_empty() && self.valid {"No matching resources"}else if self.valid && self.kind == Kind::Containers {"Run your first project"}else if self.valid {"Nothing here yet"}else if self.pending.is_some() {"Loading containers…"}else{"Couldn’t load containers"});
-                    ui.label(RichText::new(if !query.is_empty() && self.valid {"Try a different name or clear your search."}else if self.valid {"Run a container or open a Compose file to start your app."}else{"Check the connection details above, then refresh to try again."}).color(design::palette(ui).muted));
+                    ui.label(RichText::new(if !query.is_empty() && self.valid {"Try a different name or clear your search."}else if self.valid {"Open your project folder or run a container to start your app."}else{"Check the connection details above, then refresh to try again."}).color(design::palette(ui).muted));
                     ui.add_space(16.0);
                     if self.valid && self.kind == Kind::Containers && query.is_empty() {
                         if ui.add_enabled(self.pending.is_none(),design::primary(ui, "Open project…")).clicked() { self.open_project(frame, &ctx); }
@@ -2040,4 +2080,130 @@ fn text(row: &Value, key: &str) -> String {
 
 fn count(n: usize, noun: &str) -> String {
     format!("{n} {noun}{}", if n == 1 { "" } else { "s" })
+}
+
+#[cfg(test)]
+mod project_start_tests {
+    use super::*;
+
+    #[test]
+    fn project_selection_survives_startup_and_inventory_refresh() {
+        let ctx = egui::Context::default();
+        let mut view = DockerView::new(&ctx);
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("compose.yaml"), "services: {}").unwrap();
+        view.pending = Some(Action::Prepare);
+        assert!(view.can_choose_project());
+        view.pick_mode = PickMode::Folder;
+        view.select_compose_files(&[folder.path().to_owned()]);
+        let selected = view.compose_source();
+        assert!(view.compose_import);
+        assert!(selected.args().is_ok());
+        view.pending = None;
+        view.error = Some("Startup failed".into());
+        assert_eq!(view.compose_source(), selected);
+        let runtime = Runtime {
+            executable: folder.path().join("unused"),
+            state_dir: Some(folder.path().join("state")),
+        };
+        view.receive_container_inventory(
+            &runtime,
+            smol_studio::container_inventory::Inventory {
+                rows: vec![],
+                projects: vec![],
+            },
+            None,
+        );
+        assert!(view.compose_import && view.compose);
+        assert_eq!(view.compose_source(), selected);
+        view.pending = Some(Action::Compose {
+            source: selected,
+            up: true,
+        });
+        assert!(!view.can_choose_project());
+    }
+
+    #[test]
+    fn project_form_remains_visible_during_startup_and_failure() {
+        fn text(shape: &egui::epaint::Shape, output: &mut String) {
+            match shape {
+                egui::epaint::Shape::Text(shape) => {
+                    output.push_str(shape.galley.text());
+                    output.push('\n');
+                }
+                egui::epaint::Shape::Vec(shapes) => {
+                    for shape in shapes {
+                        text(shape, output);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut view = DockerView::new(&ctx);
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("compose.yaml"), "services: {}").unwrap();
+        view.pick_mode = PickMode::Folder;
+        view.select_compose_files(&[folder.path().to_owned()]);
+        view.opened = true;
+        let runtime = Runtime {
+            executable: folder.path().join("unused"),
+            state_dir: Some(folder.path().join("state")),
+        };
+        let frame = eframe::Frame::_new_kittest();
+        for preparing in [true, false] {
+            view.pending = preparing.then_some(Action::Prepare);
+            view.error = (!preparing).then(|| "Fixture startup failure".into());
+            let mut rendered = String::new();
+            for _ in 0..2 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1100.0, 760.0),
+                    )),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(raw, |ui| view.ui(ui, &runtime, &frame));
+                output.textures_delta.clear();
+                rendered.clear();
+                for shape in &output.shapes {
+                    text(&shape.shape, &mut rendered);
+                }
+            }
+            assert!(rendered.contains("compose.yaml"), "{rendered}");
+            assert!(rendered.contains("Run project"), "{rendered}");
+            assert!(
+                rendered.contains(if preparing {
+                    "Getting your workspace ready"
+                } else {
+                    "Your project selection is still here"
+                }),
+                "{rendered}"
+            );
+            assert_eq!(view.compose_files.len(), 1);
+        }
+    }
+
+    #[test]
+    fn missing_project_cannot_run_previous_selection_and_manual_file_recovers() {
+        let ctx = egui::Context::default();
+        let mut view = DockerView::new(&ctx);
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("custom.yaml");
+        std::fs::write(&file, "services: {}").unwrap();
+        view.pick_mode = PickMode::New;
+        view.select_compose_files(std::slice::from_ref(&file));
+        view.compose_name = Some("previous".into());
+        view.compose_profiles = "production".into();
+        view.pick_mode = PickMode::Folder;
+        view.select_compose_files(&[folder.path().to_owned()]);
+        assert!(view.file_error.is_some());
+        assert!(view.compose_source().validate().is_err());
+        assert!(view.compose_name.is_none());
+        assert!(view.compose_profiles.is_empty());
+        view.pick_mode = PickMode::New;
+        view.select_compose_files(std::slice::from_ref(&file));
+        assert!(view.file_error.is_none());
+        assert!(view.compose_source().args().is_ok());
+    }
 }
