@@ -311,6 +311,9 @@ pub(crate) fn app_card(
                                     .size(12.0)
                                     .color(design::palette(ui).muted),
                             );
+                            if ui.button("Retry addresses").clicked() {
+                                action = Some(Action::Refresh);
+                            }
                         }
                     }
                 } else {

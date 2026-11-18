@@ -1,6 +1,8 @@
 #[cfg(unix)]
 mod signer;
 #[cfg(unix)]
+pub(in crate::app_gateway) use signer::CredentialRetry;
+#[cfg(unix)]
 pub use signer::Signer;
 
 use super::{AppName, DOMAIN};
@@ -24,6 +26,7 @@ const MAX_KEY: usize = 16 * 1024;
 pub enum Error {
     InvalidName,
     StoreUnavailable,
+    AuthorizationInterrupted,
     InvalidSavedAuthority,
     ExpiredAuthority,
     CertificateUnavailable,
@@ -33,6 +36,9 @@ impl std::fmt::Display for Error {
         f.write_str(match self {
             Self::InvalidName => "Use a valid name inside smol.localhost.",
             Self::StoreUnavailable => "Unlock your system credential store to use local HTTPS.",
+            Self::AuthorizationInterrupted => {
+                "A workload change interrupted local HTTPS authorization. Choose Retry addresses to continue."
+            }
             Self::InvalidSavedAuthority => {
                 "The saved local HTTPS authority could not be verified; it was not replaced."
             }

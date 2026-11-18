@@ -778,10 +778,17 @@ async fn credential_prompt_keeps_requests_and_stop_events_responsive_and_discard
         2,
         "cancelled batch kept reading the credential store"
     );
-    // The same worker remains usable for a new container generation.
+    // A new generation must not reopen the cancelled credential prompt.
     *fixture.records.lock().unwrap() = json!([record('a', "web", "shop", "web")]);
     *fixture.generation.lock().unwrap() = "run-2".into();
     fixture.emit("start");
+    wait_state(&mut session, |s| {
+        !s.refreshing && !s.snapshot.unavailable.is_empty()
+    })
+    .await;
+    assert_eq!(gate.loads.load(std::sync::atomic::Ordering::SeqCst), 2);
+    // The same worker remains usable after an explicit user retry.
+    session.refresh();
     wait_state(&mut session, |s| {
         !s.refreshing
             && s.snapshot.apps.len() == 6
@@ -831,12 +838,12 @@ async fn gateway_drop_does_not_wait_for_an_os_credential_prompt() {
 }
 
 #[tokio::test]
-async fn credential_store_failure_preserves_healthy_apps_and_retries_new_aliases() {
+async fn credential_store_failure_preserves_healthy_apps_and_waits_for_explicit_retry() {
     let fixture = Fake::new();
     let routes = Routes::default();
     let (signer, gate) = slow_signer();
     gate.release();
-    let mut catalog = Catalog::new(signer, routes.clone());
+    let mut catalog = Catalog::new(signer.clone(), routes.clone());
     catalog.refresh(&fixture.client).await.unwrap();
     assert_eq!(
         gate.loads.load(std::sync::atomic::Ordering::SeqCst),
@@ -848,6 +855,18 @@ async fn credential_store_failure_preserves_healthy_apps_and_retries_new_aliases
         gate.loads.load(std::sync::atomic::Ordering::SeqCst),
         2,
         "unchanged routes must not read the credential store"
+    );
+    catalog.clear();
+    assert!(
+        routes
+            .get(&AppName::parse("web.smol.localhost").unwrap())
+            .is_none()
+    );
+    catalog.refresh(&fixture.client).await.unwrap();
+    assert_eq!(
+        gate.loads.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "reconnecting the engine must reuse valid leaf certificates"
     );
     let name = AppName::parse("web.smol.localhost").unwrap();
     let original = routes.get(&name).unwrap();
@@ -864,7 +883,33 @@ async fn credential_store_failure_preserves_healthy_apps_and_retries_new_aliases
             .get(&AppName::parse("web.new-project.smol.localhost").unwrap())
             .is_none()
     );
+    let reads_after_denial = gate.loads.load(std::sync::atomic::Ordering::SeqCst);
     gate.fail.store(false, std::sync::atomic::Ordering::SeqCst);
+    // Import/lifecycle events and unlocking the store must not silently request
+    // access again after denial; only an explicit retry may do that.
+    for _ in 0..3 {
+        let snapshot = catalog.refresh(&fixture.client).await.unwrap();
+        assert_eq!(snapshot.apps.len(), 3);
+        assert_eq!(
+            gate.loads.load(std::sync::atomic::Ordering::SeqCst),
+            reads_after_denial
+        );
+        assert!(!*cancellation.borrow());
+    }
+    let mut reconnected = Catalog::new(signer.clone(), Routes::default());
+    assert!(
+        reconnected
+            .refresh(&fixture.client)
+            .await
+            .unwrap()
+            .apps
+            .is_empty()
+    );
+    assert_eq!(
+        gate.loads.load(std::sync::atomic::Ordering::SeqCst),
+        reads_after_denial
+    );
+    signer.credential_retry().request();
     let snapshot = catalog.refresh(&fixture.client).await.unwrap();
     assert_eq!(snapshot.apps.len(), 6);
     assert!(snapshot.unavailable.is_empty());

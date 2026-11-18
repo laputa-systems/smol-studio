@@ -3,6 +3,47 @@ use crate::app_gateway::{
     certificates::{Authority, Error, SecretStore, Signer},
 };
 
+/// Keep authorization failures across engine reconnects until user retry.
+#[derive(Default)]
+pub(super) struct Access {
+    identity: Option<Identity>,
+    denied: Option<String>,
+}
+impl Access {
+    pub fn open<S: SecretStore + Send + 'static>(
+        &mut self,
+        now: i64,
+        open: impl FnOnce() -> Result<Authority<S>, Error>,
+    ) -> Result<(), String> {
+        if let Some(error) = &self.denied {
+            return Err(error.clone());
+        }
+        let result = if let Some(identity) = &mut self.identity {
+            identity.refresh(now, open)
+        } else {
+            open()
+                .map_err(|e| e.to_string())
+                .and_then(Identity::new)
+                .map(|identity| {
+                    self.identity = Some(identity);
+                })
+        };
+        if let Err(error) = &result {
+            self.denied = Some(error.clone());
+        }
+        result
+    }
+    pub fn current(&self) -> &Identity {
+        self.identity.as_ref().expect("identity opened before use")
+    }
+    pub fn retry(&mut self) {
+        self.denied = None;
+        if let Some(identity) = &self.identity {
+            identity.signer.credential_retry().request();
+        }
+    }
+}
+
 pub(super) struct Identity {
     pub signer: Signer,
     pub ca: Vec<u8>,
@@ -60,6 +101,42 @@ mod tests {
             *self.0.lock().unwrap() = Some(Zeroizing::new(bytes.to_vec()));
             Ok(())
         }
+    }
+    #[test]
+    fn denied_startup_and_renewal_wait_for_explicit_retry() {
+        let mut access = Access::default();
+        let mut reads = 0;
+        for _ in 0..4 {
+            assert!(
+                access
+                    .open::<Memory>(0, || {
+                        reads += 1;
+                        Err(Error::StoreUnavailable)
+                    })
+                    .is_err()
+            );
+        }
+        assert_eq!(reads, 1, "engine reconnects must not reopen OS prompts");
+        access.retry();
+        access
+            .open(0, || Authority::open(Memory::default()))
+            .unwrap();
+        let root = access.current().ca.clone();
+        assert!(
+            access
+                .open::<Memory>(i64::MAX, || Err(Error::StoreUnavailable))
+                .is_err()
+        );
+        assert!(
+            access
+                .open::<Memory>(0, || panic!("renewal denial was forgotten"))
+                .is_err()
+        );
+        access.retry();
+        access
+            .open::<Memory>(0, || panic!("fresh identity should be reused"))
+            .unwrap();
+        assert_eq!(access.current().ca, root);
     }
     #[test]
     fn trust_probe_renews_without_changing_the_root_or_reopening_on_every_retry() {

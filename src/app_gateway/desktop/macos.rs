@@ -27,7 +27,7 @@ type ReservedSockets = Result<Vec<TcpListener>, String>;
 static SOCKETS: OnceLock<Mutex<Option<ReservedSockets>>> = OnceLock::new();
 
 mod acl;
-use super::identity::Identity;
+use super::identity::Access;
 
 /// Must run in main before eframe, native credential stores or other workers.
 /// Darwin cannot atomically set CLOEXEC on SCM_RIGHTS descriptors. All four
@@ -145,7 +145,7 @@ fn reserve() -> Result<Vec<TcpListener>, String> {
 
 pub(super) struct Platform {
     sockets: ReservedSockets,
-    identity: Option<Identity>,
+    identity: Access,
 }
 impl Platform {
     pub fn new() -> Self {
@@ -154,21 +154,19 @@ impl Platform {
                 .get()
                 .and_then(|s| s.lock().unwrap().take())
                 .unwrap_or_else(|| Err("Restart Studio to activate local app addresses.".into())),
-            identity: None,
+            identity: Access::default(),
         }
     }
     fn identity(&mut self) -> Result<(), Problem> {
         // Native-store calls stay on the setup worker, including rare renewal.
-        let open = || Authority::open(NativeStore::new()?);
-        if let Some(identity) = &mut self.identity {
-            identity.refresh(time::OffsetDateTime::now_utc().unix_timestamp(), open)?;
-        } else {
-            self.identity = Some(Identity::new(open().map_err(|e| e.to_string())?)?);
-        }
+        self.identity
+            .open(time::OffsetDateTime::now_utc().unix_timestamp(), || {
+                Authority::open(NativeStore::new()?)
+            })?;
         Ok(())
     }
     fn trusted(&self, cancel: &AtomicBool) -> Result<bool, Problem> {
-        let identity = self.identity.as_ref().unwrap();
+        let identity = self.identity.current();
         let ca = certificate_file(&identity.ca)?;
         let leaf = certificate_file(&identity.probe)?;
         let mut command = Command::new("/usr/bin/security");
@@ -192,6 +190,9 @@ impl Platform {
     }
 }
 impl super::Platform for Platform {
+    fn retry_credentials(&mut self) {
+        self.identity.retry();
+    }
     fn start(
         &mut self,
         client: Client,
@@ -225,7 +226,7 @@ impl super::Platform for Platform {
             })
             .collect::<io::Result<Vec<_>>>()
             .map_err(|e| e.to_string())?;
-        let signer = self.identity.as_ref().unwrap().signer.clone();
+        let signer = self.identity.current().signer.clone();
         let (gateway, session) =
             Gateway::start_local_with_signer(listeners, client, signer, move || wake())
                 .map_err(|e| e.to_string())?;
@@ -249,7 +250,7 @@ impl super::Platform for Platform {
         }
         self.identity()?;
         if !self.trusted(cancel)? {
-            let certificate = certificate_file(&self.identity.as_ref().unwrap().ca)?;
+            let certificate = certificate_file(&self.identity.current().ca)?;
             let home = directories::BaseDirs::new()
                 .ok_or_else(|| Problem::Failure("Cannot locate your login keychain.".into()))?
                 .home_dir()
@@ -296,12 +297,15 @@ mod tests {
     #[test]
     fn native_tls_policy_requires_trust_and_checks_the_hostname() {
         // No Keychain writes, helper installation or system trust changes.
-        let identity = Identity::new(Authority::open(Memory::default()).unwrap()).unwrap();
-        let ca = certificate_file(&identity.ca).unwrap();
-        let leaf = certificate_file(&identity.probe).unwrap();
+        let mut identity = Access::default();
+        identity
+            .open(0, || Authority::open(Memory::default()))
+            .unwrap();
+        let ca = certificate_file(&identity.current().ca).unwrap();
+        let leaf = certificate_file(&identity.current().probe).unwrap();
         let platform = Platform {
             sockets: Err("unused in certificate policy test".into()),
-            identity: Some(identity),
+            identity,
         };
         let cancel = AtomicBool::new(false);
         assert!(!platform.trusted(&cancel).unwrap());

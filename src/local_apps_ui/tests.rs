@@ -97,6 +97,47 @@ fn context() -> egui::Context {
     ctx
 }
 #[test]
+fn unavailable_certificate_retries_only_after_the_user_clicks() {
+    let ctx = context();
+    let details = details();
+    let mut state = state(&details);
+    Arc::make_mut(&mut state.snapshot)
+        .unavailable
+        .insert(details.id.clone(), "Credential access was denied.".into());
+    let mut action = None;
+    let mut render = |ui: &mut egui::Ui| {
+        action = app_card(
+            ui,
+            &details,
+            &[],
+            Status {
+                phase: &Phase::Ready,
+                session: Some(&state),
+                error: None,
+                restarting: false,
+            },
+        );
+    };
+    frame(&ctx, vec![], &mut render);
+    let output = frame(&ctx, vec![], &mut render);
+    let button = label(&output, "Retry addresses").unwrap().center();
+    assert!(action.is_none());
+    frame(&ctx, click(button), |ui| {
+        action = app_card(
+            ui,
+            &details,
+            &[],
+            Status {
+                phase: &Phase::Ready,
+                session: Some(&state),
+                error: None,
+                restarting: false,
+            },
+        );
+    });
+    assert_eq!(action, Some(Action::Refresh));
+}
+#[test]
 fn narrow_app_card_keeps_open_and_copy_reachable_and_uses_the_current_generation() {
     let ctx = context();
     let details = details();

@@ -2,7 +2,7 @@
 //! A healthy idle connection has no refresh timer; only certificate renewal
 //! has a deadline. Transport failures reconnect with bounded backoff.
 use super::{
-    certificates::Signer,
+    certificates::{CredentialRetry, Signer},
     discovery::{self, Catalog, Snapshot},
     engine::{Client, Event, Events},
     routes::Routes,
@@ -21,12 +21,14 @@ pub struct State {
 pub struct Session {
     state: watch::Receiver<State>,
     refresh: Arc<Notify>,
+    credential_retry: CredentialRetry,
 }
 impl Session {
     pub fn state(&self) -> State {
         self.state.borrow().clone()
     }
     pub fn refresh(&self) {
+        self.credential_retry.request();
         self.refresh.notify_one();
     }
     pub async fn changed(&mut self) -> bool {
@@ -45,6 +47,7 @@ pub(super) fn create(
     let session = Session {
         state: receiver,
         refresh: refresh.clone(),
+        credential_retry: signer.credential_retry(),
     };
     let worker = async move {
         let mut catalog = Catalog::new(signer, routes.clone());

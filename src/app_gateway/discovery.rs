@@ -409,7 +409,9 @@ impl Catalog {
     }
     pub fn clear(&mut self) {
         self.routes.clear();
-        self.certificates.clear();
+        // A transport reconnect revokes destinations, not valid certificates.
+        // Keep the bounded leaf cache so it cannot reopen credential prompts;
+        // the next fresh inventory still controls every published route.
     }
     /// Prepare certificates without changing routes or the retained cache.
     /// Dropping this future discards its result even if a credential call is

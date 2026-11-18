@@ -63,6 +63,7 @@ pub(crate) struct Running {
 pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) trait Platform: Send + 'static {
+    fn retry_credentials(&mut self) {}
     fn start(
         &mut self,
         client: Client,
@@ -75,6 +76,7 @@ struct Command {
     revision: u64,
     socket: PathBuf,
     setup: bool,
+    retry_credentials: bool,
     cancel: Arc<AtomicBool>,
 }
 struct Mailbox {
@@ -129,6 +131,9 @@ impl Controller {
                         state.setting_up = command.setup;
                         command
                     };
+                    if command.retry_credentials {
+                        platform.retry_credentials();
+                    }
                     let result = if command.setup {
                         platform.setup(&command.cancel).map(|()| None)
                     } else {
@@ -176,15 +181,15 @@ impl Controller {
         self.cancel.store(true, Ordering::Release);
         self.running = None;
         self.target = socket;
-        self.request(false);
+        self.request(false, false);
     }
     pub fn retry(&mut self) {
-        self.request(false);
+        self.request(false, true);
     }
     pub fn setup(&mut self) {
-        self.request(true);
+        self.request(true, true);
     }
-    fn request(&mut self, setup: bool) {
+    fn request(&mut self, setup: bool, retry_credentials: bool) {
         self.cancel.store(true, Ordering::Release);
         self.cancel = Arc::new(AtomicBool::new(false));
         self.running = None;
@@ -195,6 +200,7 @@ impl Controller {
             revision: state.revision,
             socket,
             setup,
+            retry_credentials,
             cancel: self.cancel.clone(),
         });
         self.phase = if state.command.is_some() {
