@@ -220,7 +220,10 @@ impl Backend {
         let mut record = recovery.record;
         record.error = None;
         record.stopped = false;
-        self.announce_transfer(transfer::TransferRecord::ToCloud(Box::new(record.clone())));
+        self.announce_transfer(
+            transfer::TransferRecord::ToCloud(Box::new(record.clone())),
+            "Checking cloud recovery",
+        );
         let result = self.continue_move_stages(&mut record, &journal, continuation, report);
         if let Err(error) = result {
             record.error = Some(error);

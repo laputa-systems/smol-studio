@@ -613,7 +613,22 @@ fn upload_cleanup_uses_saved_account_and_confirms_absence_without_touching_local
     let (mut b, record) = owned(root.path(), &url, "Uploading saved execution", false);
     fs::remove_file(root.path().join("status.json")).unwrap();
     let before = fs::read(root.path().join("commands")).unwrap();
+    let root_path = b.transfer_root.clone();
+    let (sent, received) = mpsc::channel();
+    b.transfer_started = Some(Box::new(move |record, stage| {
+        let transfer::TransferRecord::ToCloud(record) = record else {
+            panic!("unexpected direction")
+        };
+        assert_eq!(stage, "Removing saved upload");
+        let (_, saved) = Journal::load(root_path.clone(), &record.id).unwrap();
+        assert!(!saved.upload_removed);
+        sent.send(record.id).unwrap();
+    }));
     let result = finished(b.remove_move_upload(&record.id).unwrap());
+    assert_eq!(
+        received.recv_timeout(Duration::from_secs(2)).unwrap(),
+        result.id
+    );
     assert!(result.upload_removed);
     assert_eq!(result.checkpoint_id, record.checkpoint_id);
     assert!(journal(&b.transfer_root).upload_removed);
@@ -1228,4 +1243,39 @@ fn lost_resume_reply_is_reconciled_without_replaying_resume() {
     assert_eq!(rows.iter().filter(|r| r.starts_with("POST ")).count(), 1);
     assert!(rows[4].contains("/restore-owned/resume "));
     assert!(rows[5..].iter().all(|r| r.starts_with("GET ")));
+}
+
+#[test]
+fn local_recovery_announces_its_durable_id_before_resuming() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut b, record) = owned(
+        root.path(),
+        "http://127.0.0.1:9",
+        "Uploading saved execution",
+        false,
+    );
+    let path = root.path().to_path_buf();
+    let journal_root = b.transfer_root.clone();
+    let expected = record.id.clone();
+    let (sent, received) = mpsc::channel();
+    b.transfer_started = Some(Box::new(move |record, stage| {
+        let transfer::TransferRecord::ToCloud(record) = record else {
+            panic!("unexpected direction")
+        };
+        assert_eq!(stage, "Checking local recovery");
+        assert_eq!(record.id, expected);
+        let (_, saved) = Journal::load(journal_root.clone(), &record.id).unwrap();
+        assert_eq!(saved.id, record.id);
+        let commands = fs::read_to_string(path.join("commands")).unwrap();
+        assert!(!commands.lines().any(|s| s == "resume"));
+        sent.send(record.id).unwrap();
+    }));
+    let result = finished(b.keep_move_local(&record.id).unwrap());
+    assert_eq!(
+        received.recv_timeout(Duration::from_secs(2)).unwrap(),
+        result.id
+    );
+    assert!(result.kept_local);
+    assert!(result.error.is_none());
+    assert_eq!(result.stage, "Running locally");
 }

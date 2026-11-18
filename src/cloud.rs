@@ -148,7 +148,10 @@ pub enum OutputKind {
 }
 
 pub enum Event {
-    TransferStarted(crate::machine_transfer::TransferRecord),
+    TransferStarted {
+        record: crate::machine_transfer::TransferRecord,
+        stage: &'static str,
+    },
     LocalApps {
         statuses: Vec<crate::app_routes::Status>,
         error: Option<String>,
@@ -401,7 +404,8 @@ fn segment(id: &str) -> Result<&str> {
     }
 }
 struct Backend {
-    transfer_started: Option<Box<dyn FnMut(crate::machine_transfer::TransferRecord) + Send>>,
+    transfer_started:
+        Option<Box<dyn FnMut(crate::machine_transfer::TransferRecord, &'static str) + Send>>,
     apps: crate::app_routes::Shared,
     app_tenant: Option<String>,
     app_account: Option<String>,
@@ -451,9 +455,13 @@ impl Backend {
             _test_root: test_root,
         })
     }
-    fn announce_transfer(&mut self, record: crate::machine_transfer::TransferRecord) {
+    fn announce_transfer(
+        &mut self,
+        record: crate::machine_transfer::TransferRecord,
+        stage: &'static str,
+    ) {
         if let Some(report) = &mut self.transfer_started {
-            report(record);
+            report(record, stage);
         }
     }
     fn save_pending_session(&mut self) -> Result<()> {
@@ -903,8 +911,8 @@ impl CloudWorker {
             backend.apps = worker_apps;
             let started_events = responses.clone();
             let started_wake = wake.clone();
-            backend.transfer_started = Some(Box::new(move |record| {
-                let _ = started_events.send(Event::TransferStarted(record));
+            backend.transfer_started = Some(Box::new(move |record, stage| {
+                let _ = started_events.send(Event::TransferStarted { record, stage });
                 started_wake();
             }));
             let _local = runtime.map(|runtime| {

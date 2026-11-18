@@ -734,7 +734,8 @@ fn transfer_start_notification_is_durable_and_can_stop_before_pausing() {
     let token = smol_cloud::blocking::StreamCancel::new();
     let cancel = token.clone();
     let (sent, received) = mpsc::channel();
-    b.transfer_started = Some(Box::new(move |record| {
+    b.transfer_started = Some(Box::new(move |record, stage| {
+        assert_eq!(stage, "Preparing move to cloud");
         let transfer::TransferRecord::ToCloud(record) = record else {
             panic!("wrong direction")
         };

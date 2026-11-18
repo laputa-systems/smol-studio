@@ -220,8 +220,8 @@ impl CloudView {
     }
     pub fn logic(&mut self, ctx: &egui::Context, active: bool) {
         while let Ok(event) = self.worker.events.try_recv() {
-            if let Event::TransferStarted(record) = event {
-                self.transfer_started(record);
+            if let Event::TransferStarted { record, stage } = event {
+                self.transfer_started(record, stage);
                 continue;
             }
             if let Event::LocalApps { statuses, error } = event {
@@ -273,7 +273,7 @@ impl CloudView {
                         ctx.open_url(egui::OpenUrl::new_tab(url));
                     }
                 }
-                Event::TransferStarted(_)
+                Event::TransferStarted { .. }
                 | Event::ReturnProgress(_)
                 | Event::MoveProgress(_)
                 | Event::CloudApps(_)

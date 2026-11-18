@@ -132,7 +132,7 @@ fn transfer_id_releases_the_bridge_for_status_stop_and_disconnected_clients() {
     view.pending = true;
     view.mutation = true;
     assert!(!reply.is_finished());
-    view.transfer_started(active);
+    view.transfer_started(active, "Preparing move to cloud");
     let started = reply.join().unwrap().unwrap();
     assert_eq!(started["id"], "move-owned");
     assert_eq!(started["running"], true);
@@ -177,7 +177,10 @@ fn transfer_id_releases_the_bridge_for_status_stop_and_disconnected_clients() {
         runtime: runtime.clone(),
         stage: Stage::Run,
     });
-    view.transfer_started(record(runtime, "move-disconnected"));
+    view.transfer_started(
+        record(runtime.clone(), "move-disconnected"),
+        "Preparing move to cloud",
+    );
     let status = control(&bridge, &mut view, "team", "move-disconnected", "inspect").unwrap();
     assert_eq!(status["running"], true);
     assert_eq!(status["id"], "move-disconnected");
@@ -191,4 +194,30 @@ fn transfer_id_releases_the_bridge_for_status_stop_and_disconnected_clients() {
             .unwrap_err()
             .contains("cannot be interrupted")
     );
+    let mut old = record(runtime.clone(), "move-recovery");
+    let TransferRecord::ToCloud(saved) = &mut old else {
+        unreachable!()
+    };
+    saved.stopped = true;
+    saved.error = Some("Previous upload failed".into());
+    view.worker
+        .submit(Action::KeepMoveLocal("move-recovery".into()))
+        .unwrap();
+    let (request, reply) = self::request(
+        &bridge,
+        "studio_transfer",
+        json!({"account":"team","id":"move-recovery","action":"keep_local"}),
+    );
+    view.transfer_agent = Some(Pending {
+        request,
+        runtime,
+        stage: Stage::Run,
+    });
+    view.transfer_started(old, "Checking local recovery");
+    let running = reply.join().unwrap().unwrap();
+    assert_eq!(running["running"], true);
+    assert_eq!(running["stopped"], false);
+    assert_eq!(running["error"], Value::Null);
+    assert_eq!(running["stage"], "Checking local recovery");
+    assert_eq!(running["can_stop"], false);
 }

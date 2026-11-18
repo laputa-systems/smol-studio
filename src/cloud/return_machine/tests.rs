@@ -600,8 +600,10 @@ fn worker_announces_saved_return_identity_before_completion_and_accepts_stop() {
     let plan = plan(root.path(), &server.url);
     let worker = CloudWorker::with_backend(|| {}, move || Ok(b));
     worker.submit(Action::Return(Box::new(plan))).unwrap();
-    let Event::TransferStarted(crate::machine_transfer::TransferRecord::ToLocal(started)) =
-        worker.events.recv_timeout(Duration::from_secs(5)).unwrap()
+    let Event::TransferStarted {
+        record: crate::machine_transfer::TransferRecord::ToLocal(started),
+        stage: "Preparing return",
+    } = worker.events.recv_timeout(Duration::from_secs(5)).unwrap()
     else {
         panic!("durable start must be the first transfer event")
     };

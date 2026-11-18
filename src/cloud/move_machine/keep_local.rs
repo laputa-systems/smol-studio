@@ -13,6 +13,10 @@ impl Backend {
                     .into(),
             );
         }
+        self.announce_transfer(
+            transfer::TransferRecord::ToCloud(Box::new(record.clone())),
+            "Checking local recovery",
+        );
         let result = self.keep_local_stages(&journal, &mut record);
         if let Err(error) = result {
             record.error = Some(error);

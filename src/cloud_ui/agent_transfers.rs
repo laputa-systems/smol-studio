@@ -38,6 +38,8 @@ impl Active {
         value["can_stop"] = json!(self.running && self.cancellable && !self.stopping);
         if self.running {
             value["completed"] = json!(false);
+            value["stopped"] = json!(false);
+            value["error"] = Value::Null;
             value["can_keep_local"] = json!(false);
             value["can_remove_upload"] = json!(false);
         }
@@ -164,7 +166,7 @@ impl CloudView {
                 })));
         }
     }
-    pub(super) fn transfer_started(&mut self, record: TransferRecord) {
+    pub(super) fn transfer_started(&mut self, record: TransferRecord, stage: &str) {
         let continuing_cloud = matches!(self.transfer_agent.as_ref().map(|p|&p.request.operation),Some(Operation::Transfer(Transfer::Saved{action:TransferAction::Continue,id,..})) if id.starts_with("move-"));
         // Existing cloud recovery does not expose a safe cancellation boundary;
         // initial upload and return operations already own cancellable tokens.
@@ -172,10 +174,7 @@ impl CloudView {
             TransferRecord::ToCloud(_) => !continuing_cloud && self.worker.transfer_can_stop(),
             TransferRecord::ToLocal(_) => self.worker.transfer_can_stop(),
         };
-        let stage = transfers::value(&record)["stage"]
-            .as_str()
-            .unwrap_or("Starting transfer")
-            .to_owned();
+        let stage = stage.to_owned();
         let mut active = Active {
             record,
             stage,
