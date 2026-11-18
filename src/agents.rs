@@ -3,7 +3,9 @@
 mod cloud;
 mod containers;
 pub use containers::inspect as container_inspect;
+mod kubernetes;
 mod machines;
+pub use kubernetes::Kubernetes;
 pub mod transfers;
 pub use cloud::Cloud;
 pub use transfers::Transfer;
@@ -20,6 +22,7 @@ pub use transport::{Bridge, Request, call_desktop, configuration, serve_stdio};
 
 #[derive(Clone, Debug)]
 pub enum Operation {
+    Kubernetes(Kubernetes),
     LocalMachine(LocalMachine),
     Cloud(Cloud),
     Transfer(Transfer),
@@ -33,6 +36,9 @@ pub enum Operation {
 impl Operation {
     /// Presentation hint for quiet background queries, not an authorization rule.
     pub fn is_observation(&self) -> bool {
+        if let Self::Kubernetes(operation) = self {
+            return operation.is_observation();
+        }
         matches!(
             self,
             Self::Projects
@@ -91,6 +97,12 @@ impl Operation {
             serde_json::from_value(value).map_err(|e| format!("Invalid tool arguments: {e}"))
         }
         match name {
+            "studio_kubernetes_clusters"
+            | "studio_kubernetes_images"
+            | "studio_create_kubernetes_cluster"
+            | "studio_kubernetes_cluster" => {
+                kubernetes::parse(name, arguments).map(Self::Kubernetes)
+            }
             "studio_move_to_cloud"
             | "studio_move_to_local"
             | "studio_transfers"
@@ -137,7 +149,9 @@ impl Operation {
 
     pub fn action(&self) -> Option<Action> {
         Some(match self {
-            Self::LocalMachine(_) | Self::Cloud(_) | Self::Transfer(_) => return None,
+            Self::LocalMachine(_) | Self::Cloud(_) | Self::Transfer(_) | Self::Kubernetes(_) => {
+                return None;
+            }
             Self::Projects => Action::Projects,
             Self::RunProject(source) => Action::Compose {
                 source: source.clone(),
@@ -206,6 +220,7 @@ pub fn tools() -> Value {
     tools.extend(machines::tools());
     tools.extend(cloud::tools());
     tools.extend(transfers::tools());
+    tools.extend(kubernetes::tools());
     json!({"tools":tools})
 }
 

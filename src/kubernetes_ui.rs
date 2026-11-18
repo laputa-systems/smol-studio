@@ -1,3 +1,4 @@
+mod agents;
 mod contexts;
 use crate::{
     design::{self, Icon},
@@ -63,6 +64,7 @@ enum DetailTab {
 
 #[derive(Default)]
 pub struct KubernetesView {
+    agent: Option<agents::Pending>,
     host_contexts: contexts::View,
     runtime: Option<Runtime>,
     clusters: Arc<[Cluster]>,
@@ -108,7 +110,9 @@ impl KubernetesView {
     }
 
     pub fn mutating(&self) -> bool {
-        self.host_contexts.mutating() || self.pending.as_ref().is_some_and(|p| p.action.mutating())
+        self.agent_progress_active()
+            || self.host_contexts.mutating()
+            || self.pending.as_ref().is_some_and(|p| p.action.mutating())
     }
     pub fn modal_open(&self) -> bool {
         self.create.is_some()
@@ -124,9 +128,11 @@ impl KubernetesView {
     }
 
     fn foreground_available(&self) -> bool {
-        self.pending
-            .as_ref()
-            .is_none_or(|p| matches!(p.action, Action::Refresh { .. }))
+        self.agent.is_none()
+            && self
+                .pending
+                .as_ref()
+                .is_none_or(|p| matches!(p.action, Action::Refresh { .. }))
     }
 
     fn can_create(&self) -> bool {
@@ -167,6 +173,7 @@ impl KubernetesView {
     }
 
     pub fn logic(&mut self, ctx: &egui::Context, runtime: &Runtime, visible: bool) {
+        self.poll_agent(ctx, runtime);
         self.host_contexts.logic(ctx, visible);
         if self.runtime.as_ref() != Some(runtime) && !self.mutating() {
             self.pending = None;
@@ -199,7 +206,16 @@ impl KubernetesView {
             let pending = self.pending.take().unwrap();
             if pending.runtime == *runtime {
                 self.last_refresh = Some(Instant::now());
+                let result = match result {
+                    Ok(Output::ChangedWithWarning(warning)) => {
+                        self.error = Some(warning);
+                        self.refresh_error = false;
+                        Ok(Output::Changed(None))
+                    }
+                    result => result,
+                };
                 match result {
+                    Ok(Output::ChangedWithWarning(_)) => unreachable!("normalized above"),
                     Ok(Output::HostAccess(snapshot)) => {
                         self.activity =
                             format!("{} is ready for kubectl and host tools", snapshot.current);
@@ -376,6 +392,14 @@ impl KubernetesView {
                         }
                     });
                 });
+                if self.agent_progress_active() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(&self.activity);
+                        if ui.button("Stop operation").clicked() {
+                            self.stop_agent();
+                        }
+                    });
+                }
                 ui.add_enabled_ui(!self.mutating(), |ui| self.host_contexts.ui(ui));
             });
         egui::Panel::left("kubernetes-clusters")
@@ -1065,6 +1089,26 @@ mod tests {
         assert_eq!(menu.choices.len(), 1);
         assert_eq!(menu.choices[0].title, "prod");
         assert!(!menu.choices[0].checked);
+    }
+
+    #[test]
+    fn applied_deletion_with_host_cleanup_warning_keeps_its_completion() {
+        let mut view = KubernetesView {
+            selected: Some("dev".into()),
+            delete: Some("dev".into()),
+            ..Default::default()
+        };
+        let warning = "The cluster was deleted, but host context cleanup needs attention";
+        complete(
+            &mut view,
+            Action::Delete("dev".into()),
+            Ok(Output::ChangedWithWarning(warning.into())),
+        );
+        assert!(view.selected.is_none() && view.delete.is_none());
+        assert_eq!(view.error.as_deref(), Some(warning));
+        refresh(&mut view, empty_snapshot());
+        assert!(view.valid);
+        assert_eq!(view.error.as_deref(), Some(warning));
     }
 
     #[test]

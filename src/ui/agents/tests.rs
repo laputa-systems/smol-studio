@@ -9,8 +9,9 @@ fn call(app: &mut Studio, name: &str, arguments: Value) -> Result<Value, String>
     let ctx = egui::Context::default();
     while !request.is_finished() {
         app.receive();
-        app.receive_agents();
+        app.receive_agents(&ctx);
         app.cloud.logic(&ctx, false);
+        app.kubernetes.logic(&ctx, &app.runtime, false);
         assert!(Instant::now() < deadline, "agent call timed out");
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -333,4 +334,169 @@ fn fetch(url: &str) -> String {
         .unwrap()
         .text()
         .unwrap()
+}
+
+#[test]
+fn kubernetes_tools_use_the_desktop_runtime_and_keep_applied_mutations_successful() {
+    const CHILD: &str = "SMOL_STUDIO_KUBE_AGENT_TEST";
+    let Some(root) = std::env::var_os(CHILD) else {
+        let root = tempfile::tempdir().unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "ui::agents::tests::kubernetes_tools_use_the_desktop_runtime_and_keep_applied_mutations_successful", "--nocapture"]);
+        for (key, _) in std::env::vars_os() {
+            let name = key.to_string_lossy();
+            if name.starts_with("SMOL") || name.starts_with("DOCKER_") {
+                command.env_remove(key);
+            }
+        }
+        command
+            .env(CHILD, root.path())
+            .env("XDG_CONFIG_HOME", root.path().join("config"))
+            .env("XDG_DATA_HOME", root.path().join("data"))
+            .env("XDG_CACHE_HOME", root.path().join("cache"))
+            .env("KUBECONFIG", root.path().join("kubeconfig"))
+            .env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                "unix:path=/nonexistent-studio-agent-test-bus",
+            );
+        let output = command.output().unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let cli = root.join("smol");
+    fs::write(&cli,r#"#!/bin/sh
+set -eu
+d=$SMOLVM_DATA_DIR
+cluster() { printf '{"name":"dev","machine":"smol-k8s-dev","phase":"%s","version":"test"}' "$(cat "$d/state")"; }
+case "$*" in
+ 'machine ls --local --json') echo '[]' ;;
+ 'kubernetes list') [ ! -f "$d/fail-list" ] || exit 7; printf '['; if [ -f "$d/state" ]; then cluster; fi; printf ']\n' ;;
+ 'kubernetes status dev') cluster ;;
+ 'kubernetes images dev') echo '{"mode":"automatic","images":[]}' ;;
+ 'kubernetes kubectl dev -- get '*) echo '{"items":[]}' ;;
+ 'kubernetes create dev '*) echo ready > "$d/state" ;;
+ 'kubernetes stop dev') touch "$d/stop-entered"; if [ -f "$d/slow-stop" ]; then sleep 20; fi; echo stopped > "$d/state" ;;
+ 'kubernetes start dev') echo ready > "$d/state" ;;
+ 'kubernetes delete dev --yes') rm "$d/state"; touch "$d/fail-list" ;;
+ 'kubernetes logs dev --lines 200') printf 'server-log-marker\n' ;;
+ 'kubernetes kubectl dev -- logs app --namespace default --container app --tail=200 --timestamps=true') printf 'pod-log-marker\n' ;;
+ *) echo 'unexpected fixture operation' >&2; exit 3 ;;
+esac
+"#).unwrap();
+    fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    let runtime = Runtime {
+        executable: cli,
+        state_dir: Some(root.clone()),
+    };
+    let ctx = egui::Context::default();
+    let mut app =
+        Studio::new(&eframe::CreationContext::_new_kittest(ctx.clone()), runtime).with_agents(&ctx);
+    assert!(app.agent_error.is_none());
+    assert_eq!(
+        call(&mut app, "studio_kubernetes_clusters", json!({})).unwrap()["clusters"],
+        json!([])
+    );
+    assert!(
+        call(
+            &mut app,
+            "studio_kubernetes_cluster",
+            json!({"name":"foreign","action":"delete"})
+        )
+        .is_err()
+    );
+    let created = call(
+        &mut app,
+        "studio_create_kubernetes_cluster",
+        json!({"name":"dev"}),
+    )
+    .unwrap();
+    assert_eq!(created["completed"], true);
+    assert_eq!(created["clusters"][0]["phase"], "ready");
+    let details = call(
+        &mut app,
+        "studio_kubernetes_cluster",
+        json!({"name":"dev","action":"inspect"}),
+    )
+    .unwrap();
+    assert_eq!(details["details"]["cluster"]["name"], "dev");
+    assert!(details.to_string().find("client-key").is_none());
+    fs::write(root.join("slow-stop"), b"owned cancellation fixture").unwrap();
+    let stopping = std::thread::spawn(|| {
+        smol_studio::agents::call_desktop(
+            "studio_kubernetes_cluster",
+            json!({"name":"dev","action":"stop"}),
+        )
+    });
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !root.join("stop-entered").exists() {
+        app.receive();
+        app.receive_agents(&ctx);
+        app.kubernetes.logic(&ctx, &app.runtime, false);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.kubernetes.mutating() && app.kubernetes.agent_active());
+    app.kubernetes.stop_agent();
+    while !stopping.is_finished() {
+        app.kubernetes.logic(&ctx, &app.runtime, false);
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(stopping.join().unwrap().is_err());
+    assert_eq!(
+        fs::read_to_string(root.join("state")).unwrap().trim(),
+        "ready"
+    );
+    assert!(!app.kubernetes.mutating() && !app.kubernetes.agent_active());
+    fs::remove_file(root.join("slow-stop")).unwrap();
+    let pod = call(
+        &mut app,
+        "studio_kubernetes_cluster",
+        json!({"name":"dev","action":"logs","namespace":"default","pod":"app","container":"app"}),
+    )
+    .unwrap();
+    assert!(pod["text"].as_str().unwrap().contains("pod-log-marker"));
+    call(
+        &mut app,
+        "studio_kubernetes_cluster",
+        json!({"name":"dev","action":"stop"}),
+    )
+    .unwrap();
+    assert!(
+        call(
+            &mut app,
+            "studio_kubernetes_cluster",
+            json!({"name":"dev","action":"host_access"})
+        )
+        .is_err()
+    );
+    // An invalid existing host identity makes host repair fail after a successful
+    // lifecycle command; agents must not retry the already-applied mutation.
+    let private = root.join("config/studio/kubernetes-private");
+    fs::create_dir_all(&private).unwrap();
+    fs::write(private.join("installation-id"), b"invalid").unwrap();
+    let started = call(
+        &mut app,
+        "studio_kubernetes_cluster",
+        json!({"name":"dev","action":"start"}),
+    )
+    .unwrap();
+    assert_eq!(started["completed"], true);
+    assert!(started["warning"].as_str().unwrap().contains("started"));
+    let removed = call(
+        &mut app,
+        "studio_kubernetes_cluster",
+        json!({"name":"dev","action":"delete"}),
+    )
+    .unwrap();
+    assert_eq!(removed["completed"], true);
+    assert!(removed["warning"].as_str().unwrap().contains("deleted"));
+    assert!(removed["inventory_error"].is_string());
+    assert!(!root.join("state").exists());
 }

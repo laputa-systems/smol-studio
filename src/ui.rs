@@ -220,7 +220,7 @@ impl Studio {
         self
     }
 
-    fn receive_agents(&mut self) {
+    fn receive_agents(&mut self, ctx: &egui::Context) {
         while let Some(request) = self
             .agent_bridge
             .as_ref()
@@ -233,6 +233,7 @@ impl Studio {
                 || self.cloud.agent_modal_blocks(&request.operation)
                 || self.pending.is_some()
                 || self.kubernetes.mutating()
+                || self.kubernetes.agent_active()
                 || self.cloud.mutating()
                 || self.docker.mutating()
                 || self.docker.agent_active()
@@ -245,6 +246,11 @@ impl Studio {
                 continue;
             }
             if matches!(
+                request.operation,
+                smol_studio::agents::Operation::Kubernetes(_)
+            ) {
+                self.kubernetes.submit_agent(ctx, &self.runtime, request);
+            } else if matches!(
                 request.operation,
                 smol_studio::agents::Operation::LocalMachine(_)
             ) {
@@ -1232,7 +1238,7 @@ impl eframe::App for Studio {
                 && visible,
         );
         self.docker.logic(&self.runtime);
-        self.receive_agents();
+        self.receive_agents(ctx);
         self.receive_workload_menu(ctx);
         self.kubernetes.logic(
             ctx,
@@ -1412,6 +1418,8 @@ impl eframe::App for Studio {
                         format!("Agent · {}", self.docker.status())
                     } else if self.cloud.agent_progress_active() {
                         "Agent · Managing machines and transfers".into()
+                    } else if self.kubernetes.agent_progress_active() {
+                        format!("Agent · {}", self.kubernetes.status())
                     } else if self
                         .machine_agent
                         .as_ref()
@@ -1439,6 +1447,7 @@ impl eframe::App for Studio {
                         }
                     };
                     if self.docker.agent_progress_active()
+                        || self.kubernetes.agent_progress_active()
                         || self.cloud.agent_progress_active()
                         || self
                             .machine_agent
