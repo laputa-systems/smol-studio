@@ -44,7 +44,7 @@ fn code() -> Result<Command, String> {
                 return Ok(command);
             }
         }
-        return Err("Install Visual Studio Code to open this environment in the editor.".into());
+        Err("Install Visual Studio Code to open this environment in the editor.".into())
     }
     #[cfg(not(windows))]
     Ok(Command::new(runtime::find_tool("code")))
