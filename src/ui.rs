@@ -221,6 +221,8 @@ impl Studio {
                 smol_studio::agents::Operation::LocalMachine(_)
             ) {
                 self.submit_machine_agent(request);
+            } else if matches!(request.operation, smol_studio::agents::Operation::Cloud(_)) {
+                self.cloud.submit_agent(request);
             } else {
                 self.docker.submit_agent(&self.runtime, request);
             }
@@ -1311,6 +1313,8 @@ impl eframe::App for Studio {
                         }
                     } else if self.docker.agent_active() {
                         format!("Agent · {}", self.docker.status())
+                    } else if self.cloud.agent_active() {
+                        "Agent · Managing cloud machine".into()
                     } else if self.machine_agent.is_some() {
                         format!(
                             "Agent · {}",
@@ -1332,6 +1336,7 @@ impl eframe::App for Studio {
                         }
                     };
                     if self.docker.agent_active()
+                        || self.cloud.agent_active()
                         || self.machine_agent.is_some()
                         || (self.workspace == Workspace::Machines && self.pending.is_some())
                     {

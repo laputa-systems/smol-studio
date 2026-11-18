@@ -1,4 +1,5 @@
 mod account;
+mod agents;
 mod apps;
 mod console;
 mod create;
@@ -7,7 +8,6 @@ mod transfer;
 
 use crate::design;
 use eframe::egui::{self, Color32, RichText};
-use smol_cloud::types::{CreateMachine, Network, Resources, Source};
 use smol_studio::{
     cloud::{Action, CloudWorker, Event, MachineAction, OutputKind, Snapshot},
     model::NewMachine,
@@ -23,6 +23,7 @@ enum Tab {
 }
 
 pub struct CloudView {
+    agent: Option<agents::Pending>,
     local_app_status: Vec<smol_studio::app_routes::Status>,
     local_app_error: Option<String>,
     cloud_app_status: Vec<smol_studio::app_routes::Status>,
@@ -60,6 +61,7 @@ impl CloudView {
     pub fn new(ctx: &egui::Context, runtime: smol_studio::runtime::Runtime) -> Self {
         let ctx = ctx.clone();
         Self {
+            agent: None,
             local_app_status: Vec::new(),
             local_app_error: None,
             cloud_app_status: Vec::new(),
@@ -117,7 +119,7 @@ impl CloudView {
             || self.account_open
     }
     pub fn mutating(&self) -> bool {
-        self.mutation || self.opening_app.is_some()
+        self.agent.is_some() || self.mutation || self.opening_app.is_some()
     }
     pub fn take_local_change(&mut self) -> bool {
         std::mem::take(&mut self.local_changed)
@@ -171,7 +173,7 @@ impl CloudView {
         match self.worker.submit(action) {
             Ok(()) => {
                 self.opening_app = opening_app;
-                if command {
+                if command && self.agent.is_none() {
                     self.console.begin();
                 }
                 self.pending = true;
@@ -238,6 +240,10 @@ impl CloudView {
             self.pending = false;
             self.loading_logs = false;
             self.mutation = false;
+            if self.agent.is_some() {
+                self.finish_agent(event);
+                continue;
+            }
             match event {
                 Event::AppOpened { request, url, copy } => {
                     self.app_links.retain(|(key, _)| key != &request);

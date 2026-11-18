@@ -1,6 +1,8 @@
 //! Agent requests are executed by the desktop's existing workers, so the
 //! selected runtime, project records and account remain owned by Studio.
+mod cloud;
 mod machines;
+pub use cloud::Cloud;
 mod transport;
 pub use machines::LocalMachine;
 
@@ -15,6 +17,7 @@ pub use transport::{Bridge, Request, call_desktop, configuration, serve_stdio};
 #[derive(Clone, Debug)]
 pub enum Operation {
     LocalMachine(LocalMachine),
+    Cloud(Cloud),
     Projects,
     RunProject(Source),
     StopProject(String),
@@ -52,6 +55,9 @@ impl Operation {
             serde_json::from_value(value).map_err(|e| format!("Invalid tool arguments: {e}"))
         }
         match name {
+            "studio_cloud_machines" | "studio_create_cloud_machine" | "studio_cloud_machine" => {
+                cloud::parse(name, arguments).map(Self::Cloud)
+            }
             "studio_local_machines" | "studio_local_machine" | "studio_create_local_machine" => {
                 machines::parse(name, arguments).map(Self::LocalMachine)
             }
@@ -91,7 +97,7 @@ impl Operation {
 
     pub fn action(&self) -> Option<Action> {
         Some(match self {
-            Self::LocalMachine(_) => return None,
+            Self::LocalMachine(_) | Self::Cloud(_) => return None,
             Self::Projects => Action::Projects,
             Self::RunProject(source) => Action::Compose {
                 source: source.clone(),
@@ -158,6 +164,7 @@ pub fn tools() -> Value {
         "annotations":{"readOnlyHint":read_only,"destructiveHint":!read_only,"openWorldHint":true}
     })).collect::<Vec<_>>();
     tools.extend(machines::tools());
+    tools.extend(cloud::tools());
     json!({"tools":tools})
 }
 
