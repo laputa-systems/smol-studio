@@ -65,12 +65,14 @@ impl Store {
             .parent()
             .ok_or("Cannot locate Kubernetes credential storage.")?;
         fs::create_dir_all(parent).map_err(|_| "Cannot create Kubernetes credential storage.")?;
-        let mut builder = fs::DirBuilder::new();
+        let builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let builder = {
             use std::os::unix::fs::DirBuilderExt;
+            let mut builder = builder;
             builder.mode(0o700);
-        }
+            builder
+        };
         match builder.create(&root) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -200,6 +202,7 @@ mod tests {
         assert!(store.key(b"fixture private key").is_err());
         assert_eq!(fs::read(&key).unwrap(), b"external edit");
         let stage = store.temporary().unwrap();
+        assert!(stage.path().is_dir());
         #[cfg(unix)]
         {
             use std::os::unix::fs::{PermissionsExt, symlink};

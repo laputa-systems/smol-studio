@@ -86,7 +86,17 @@ fn registration_keeps_private_key_out_of_shared_config_and_preserves_comments() 
     );
     assert!(!text.contains("PRIVATE KEY") && !text.contains("client-key-data"));
     let key = f.store.key(&credentials.key).unwrap();
-    assert!(text.contains(key.to_str().unwrap()));
+    // Windows backslashes are escaped in YAML; compare the decoded path.
+    let (_, config) = yaml::parse(&text).unwrap();
+    let users = config.as_mapping().unwrap()["users"].as_sequence().unwrap();
+    let user = users
+        .iter()
+        .find(|user| user.as_mapping().unwrap()["name"].as_str() == Some("smol-dev"))
+        .unwrap();
+    let referenced_key = user.as_mapping().unwrap()["user"].as_mapping().unwrap()["client-key"]
+        .as_str()
+        .unwrap();
+    assert_eq!(Path::new(referenced_key), key);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
