@@ -1,3 +1,4 @@
+mod contexts;
 use crate::{
     design::{self, Icon},
     file_picker::FilePicker,
@@ -62,6 +63,7 @@ enum DetailTab {
 
 #[derive(Default)]
 pub struct KubernetesView {
+    host_contexts: contexts::View,
     runtime: Option<Runtime>,
     clusters: Arc<[Cluster]>,
     details: Option<Arc<Details>>,
@@ -86,8 +88,25 @@ pub struct KubernetesView {
 }
 
 impl KubernetesView {
+    pub fn context_menu(&self, enabled: bool) -> crate::desktop_menu::model::ContextMenu {
+        self.host_contexts.menu(enabled)
+    }
+    pub fn refresh_contexts(&mut self, ctx: &egui::Context) {
+        self.host_contexts.refresh(ctx);
+    }
+    pub fn select_context(
+        &mut self,
+        ctx: &egui::Context,
+        selection: smol_studio::kubeconfig::Selection,
+    ) {
+        self.host_contexts.select(ctx, selection);
+    }
+    pub fn take_context_failure(&mut self) -> bool {
+        self.host_contexts.take_menu_failure()
+    }
+
     pub fn mutating(&self) -> bool {
-        self.pending.as_ref().is_some_and(|p| p.action.mutating())
+        self.host_contexts.mutating() || self.pending.as_ref().is_some_and(|p| p.action.mutating())
     }
     pub fn modal_open(&self) -> bool {
         self.create.is_some()
@@ -146,6 +165,7 @@ impl KubernetesView {
     }
 
     pub fn logic(&mut self, ctx: &egui::Context, runtime: &Runtime, visible: bool) {
+        self.host_contexts.logic(ctx, visible);
         if self.runtime.as_ref() != Some(runtime) && !self.mutating() {
             self.pending = None;
             self.runtime = Some(runtime.clone());
@@ -345,6 +365,7 @@ impl KubernetesView {
                         }
                     });
                 });
+                self.host_contexts.ui(ui);
             });
         egui::Panel::left("kubernetes-clusters")
             .resizable(true)
