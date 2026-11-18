@@ -322,7 +322,7 @@ fn serve_with(
                     };
                     result(
                         id,
-                        json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"smol-studio","version":env!("CARGO_PKG_VERSION")},"instructions":"Control the projects visible in Smol Studio; the desktop must be open. Tools use its selected local engine and preserve the global Docker context."}),
+                        json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"smol-studio","version":env!("CARGO_PKG_VERSION")},"instructions":"Control local projects, containers and Linux machines visible in Smol Studio; the desktop must be open. Tools use its selected runtime and preserve the global Docker context. Machine tools explicitly target local machines, not cloud machines."}),
                     )
                 }
             }
@@ -437,7 +437,7 @@ mod tests {
         assert_eq!(output.len(), 5);
         assert_eq!(output[0]["error"]["code"], -32002);
         assert_eq!(output[1]["result"]["protocolVersion"], "2025-11-25");
-        assert_eq!(output[2]["result"]["tools"].as_array().unwrap().len(), 5);
+        assert_eq!(output[2]["result"]["tools"].as_array().unwrap().len(), 8);
         assert_eq!(output[3]["error"]["code"], -32602);
         assert_eq!(output[4]["result"]["isError"], true);
     }

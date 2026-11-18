@@ -1,0 +1,268 @@
+use crate::model::{Machine, NewMachine, Operation, PublishedPort, SharedFolder};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+#[derive(Clone, Debug)]
+pub enum LocalMachine {
+    List,
+    Create(NewMachine),
+    Selected {
+        name: String,
+        action: Action,
+        command: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Inspect,
+    Start,
+    Stop,
+    Pause,
+    Resume,
+    Delete,
+    Logs,
+    Exec,
+}
+
+pub(super) fn parse(tool: &str, arguments: Value) -> Result<LocalMachine, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Empty {}
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Selected {
+        name: String,
+        action: Action,
+        command: Option<String>,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Folder {
+        host: String,
+        guest: String,
+        #[serde(default)]
+        read_only: bool,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Port {
+        host: u16,
+        guest: u16,
+        protocol: crate::machine_settings::Protocol,
+    }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Create {
+        name: String,
+        image: String,
+        cpus: Option<u16>,
+        memory_mib: Option<u32>,
+        network: Option<bool>,
+        #[serde(default)]
+        ssh_agent: bool,
+        #[serde(default)]
+        init_script: String,
+        #[serde(default)]
+        folders: Vec<Folder>,
+        #[serde(default)]
+        ports: Vec<Port>,
+    }
+    fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, String> {
+        serde_json::from_value(value).map_err(|e| format!("Invalid tool arguments: {e}"))
+    }
+    match tool {
+        "studio_local_machines" => {
+            let _: Empty = decode(arguments)?;
+            Ok(LocalMachine::List)
+        }
+        "studio_create_local_machine" => {
+            let c: Create = decode(arguments)?;
+            let machine = NewMachine {
+                name: c.name,
+                image: c.image,
+                cpus: c.cpus.unwrap_or(2),
+                memory_mib: c.memory_mib.unwrap_or(2048),
+                network: c.network.unwrap_or(true),
+                ssh_agent: c.ssh_agent,
+                init_script: c.init_script,
+                folders: c
+                    .folders
+                    .into_iter()
+                    .map(|f| SharedFolder {
+                        host: f.host,
+                        guest: f.guest,
+                        read_only: f.read_only,
+                    })
+                    .collect(),
+                ports: c
+                    .ports
+                    .into_iter()
+                    .map(|p| PublishedPort {
+                        host: p.host,
+                        guest: p.guest,
+                        protocol: p.protocol,
+                    })
+                    .collect(),
+            };
+            machine.validate_local()?;
+            Ok(LocalMachine::Create(machine))
+        }
+        "studio_local_machine" => {
+            let c: Selected = decode(arguments)?;
+            NewMachine {
+                name: c.name.clone(),
+                ..Default::default()
+            }
+            .validate_local()?;
+            if c.action == Action::Exec {
+                let command = c.command.as_deref().unwrap_or("");
+                if command.trim().is_empty() || command.len() > 16 * 1024 || command.contains('\0')
+                {
+                    return Err(
+                        "Supply a nonempty command of at most 16 KiB without null characters."
+                            .into(),
+                    );
+                }
+            } else if c.command.is_some() {
+                return Err("Only the exec action accepts a command.".into());
+            }
+            Ok(LocalMachine::Selected {
+                name: c.name,
+                action: c.action,
+                command: c.command,
+            })
+        }
+        _ => Err("Unknown local machine tool.".into()),
+    }
+}
+
+impl LocalMachine {
+    /// Always resolve against a fresh, filtered desktop inventory. Container,
+    /// builder and cluster VMs are deliberately absent from that inventory.
+    pub fn prepare(&self, machines: &[Machine]) -> Result<Option<Operation>, String> {
+        match self {
+            Self::List => Ok(None),
+            Self::Create(machine) => {
+                if machines.iter().any(|m| m.name == machine.name) {
+                    return Err("A local machine with this name already exists.".into());
+                }
+                Ok(Some(Operation::Create(machine.clone())))
+            }
+            Self::Selected {
+                name,
+                action,
+                command,
+            } => {
+                let m = machines.iter().find(|m| &m.name == name)
+                    .ok_or("Machine is not in Studio's local Machines inventory; list local machines again.")?;
+                let allowed = match action {
+                    Action::Inspect | Action::Logs => true,
+                    Action::Start => m.can_start(),
+                    Action::Stop => m.can_stop(),
+                    Action::Delete => m.can_delete(),
+                    Action::Pause | Action::Exec => m.state == "running",
+                    Action::Resume => m.state == "paused",
+                };
+                if !allowed {
+                    return Err(format!("Cannot {action:?} a machine in state {}.", m.state));
+                }
+                Ok(Some(match action {
+                    Action::Inspect => return Ok(None),
+                    Action::Start => Operation::Start(name.clone()),
+                    Action::Stop => Operation::Stop(name.clone()),
+                    Action::Pause => Operation::Pause(name.clone()),
+                    Action::Resume => Operation::Resume(name.clone()),
+                    Action::Delete => Operation::Delete(name.clone()),
+                    Action::Logs => Operation::Logs(name.clone()),
+                    Action::Exec => Operation::Exec {
+                        name: name.clone(),
+                        command: command.clone().ok_or("Missing command.")?,
+                    },
+                }))
+            }
+        }
+    }
+
+    pub fn inventory(&self, machines: &[Machine]) -> Value {
+        fn value(m: &Machine) -> Value {
+            json!({"name":m.name,"location":"local","state":m.state,"state_reason":m.state_reason,
+                "cpus":m.cpus,"memory_mib":m.memory_mib,"image":m.image,
+                "network":m.network,"storage_gb":m.storage_gb,"overlay_gb":m.overlay_gb,
+                "ports":m.port_mappings})
+        }
+        match self {
+            Self::List => json!({"machines":machines.iter().map(value).collect::<Vec<_>>()}),
+            Self::Create(m) => {
+                json!({"machine":machines.iter().find(|row| row.name == m.name).map(value)})
+            }
+            Self::Selected { name, .. } => {
+                json!({"machine":machines.iter().find(|m| &m.name == name).map(value)})
+            }
+        }
+    }
+}
+
+pub(super) fn tools() -> Vec<Value> {
+    let string = json!({"type":"string"});
+    [
+        ("studio_local_machines", "List local machines", "List fresh local Linux machine state and published ports from Studio's selected runtime; excludes container, builder and Kubernetes infrastructure.", json!({}), json!([]), true),
+        ("studio_local_machine", "Control local machine", "Inspect, start, stop, pause, resume, delete, read logs or execute a shell command in an existing local machine by its exact inventory name. Delete requires a stopped machine. Exec output includes its exit status and is bounded to 75 seconds; stop and pause preserve storage. Mutations reuse Studio's app-route holds.", json!({"name":string,"action":{"type":"string","enum":["inspect","start","stop","pause","resume","delete","logs","exec"]},"command":string}), json!(["name","action"]), false),
+        ("studio_create_local_machine", "Create local machine", "Create a local Linux machine through Studio; then start it with studio_local_machine. Defaults: 2 CPUs, 2048 MiB RAM, networking enabled, SSH agent disabled. Returns refreshed inventory after completion.", json!({"name":string,"image":string,"cpus":{"type":"integer","minimum":1,"maximum":64},"memory_mib":{"type":"integer","minimum":256,"maximum":262144},"network":{"type":"boolean"},"ssh_agent":{"type":"boolean"},"init_script":string,"folders":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["host","guest"],"properties":{"host":string,"guest":string,"read_only":{"type":"boolean"}}}},"ports":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["host","guest","protocol"],"properties":{"host":{"type":"integer","minimum":1,"maximum":65535},"guest":{"type":"integer","minimum":1,"maximum":65535},"protocol":{"type":"string","enum":["tcp","udp"]}}}}}), json!(["name","image"]), false),
+    ].into_iter().map(|(name,title,description,properties,required,read_only)| json!({
+        "name":name,"title":title,"description":description,
+        "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
+        "annotations":{"readOnlyHint":read_only,"destructiveHint":!read_only,"openWorldHint":true}
+    })).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_ambiguous_targets_and_invalid_commands() {
+        for arguments in [
+            json!({"name":"--help","action":"start"}),
+            json!({"name":"vm","action":"exec"}),
+            json!({"name":"vm","action":"stop","command":"echo ignored"}),
+            json!({"name":"vm","action":"start","tenant":"other"}),
+        ] {
+            assert!(parse("studio_local_machine", arguments).is_err());
+        }
+        assert!(
+            parse(
+                "studio_create_local_machine",
+                json!({"name":"vm","image":"alpine","cpus":0})
+            )
+            .is_err()
+        );
+        assert!(parse("studio_create_local_machine", json!({"name":"vm","image":"alpine","folders":[{"host":"relative","guest":"/shared"}]})).is_err());
+    }
+
+    #[test]
+    fn fresh_inventory_rejects_running_delete_and_managed_targets() {
+        let raw = json!([
+            {"name":"vm","state":"running","cpus":1,"memory_mib":512},
+            {"name":"builder","state":"stopped","cpus":1,"memory_mib":512,"labels":{"smolvm.engine.builder":"yes"}}
+        ]);
+        let rows = crate::model::parse_machines(&serde_json::to_vec(&raw).unwrap()).unwrap();
+        for name in ["vm", "builder", "missing"] {
+            let op = parse(
+                "studio_local_machine",
+                json!({"name":name,"action":"delete"}),
+            )
+            .unwrap();
+            assert!(op.prepare(&rows).is_err());
+        }
+        let op = parse(
+            "studio_local_machine",
+            json!({"name":"vm","action":"exec","command":"printf ok; exit 7"}),
+        )
+        .unwrap();
+        assert!(
+            matches!(op.prepare(&rows).unwrap(),Some(Operation::Exec{command,..}) if command == "printf ok; exit 7")
+        );
+    }
+}

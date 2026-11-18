@@ -1,3 +1,4 @@
+mod agents;
 mod machines;
 mod settings;
 mod start;
@@ -41,6 +42,7 @@ enum Workspace {
 pub struct Studio {
     agent_bridge: Option<smol_studio::agents::Bridge>,
     agent_error: Option<String>,
+    machine_agent: Option<agents::Pending>,
     brand: egui::TextureHandle,
     appearance: crate::appearance::Appearance,
     visibility: crate::visibility::Visibility,
@@ -125,6 +127,7 @@ impl Studio {
         let mut app = Self {
             agent_bridge: None,
             agent_error: None,
+            machine_agent: None,
             brand: design::brand_texture(&cc.egui_ctx),
             appearance: crate::appearance::Appearance::new(&cc.egui_ctx),
             visibility: crate::visibility::Visibility::new(&cc.egui_ctx),
@@ -202,6 +205,10 @@ impl Studio {
             if self.modal_open()
                 || self.pending.is_some()
                 || self.kubernetes.mutating()
+                || self.cloud.mutating()
+                || self.docker.mutating()
+                || self.docker.agent_active()
+                || self.machine_agent.is_some()
                 || self.settings_candidate.is_some()
             {
                 request.complete(Err(
@@ -209,7 +216,14 @@ impl Studio {
                 ));
                 continue;
             }
-            self.docker.submit_agent(&self.runtime, request);
+            if matches!(
+                request.operation,
+                smol_studio::agents::Operation::LocalMachine(_)
+            ) {
+                self.submit_machine_agent(request);
+            } else {
+                self.docker.submit_agent(&self.runtime, request);
+            }
         }
     }
 
@@ -270,6 +284,7 @@ impl Studio {
     fn receive(&mut self) {
         while let Ok(done) = self.worker.responses.try_recv() {
             self.pending = None;
+            self.finish_machine_agent(&done.result);
             if matches!(done.operation, Operation::Refresh)
                 && let Some(candidate) = self.settings_candidate.take()
             {
@@ -1296,6 +1311,14 @@ impl eframe::App for Studio {
                         }
                     } else if self.docker.agent_active() {
                         format!("Agent · {}", self.docker.status())
+                    } else if self.machine_agent.is_some() {
+                        format!(
+                            "Agent · {}",
+                            self.pending
+                                .as_ref()
+                                .map(Operation::label)
+                                .unwrap_or_else(|| "Managing local machine".into())
+                        )
                     } else {
                         match self.workspace {
                             Workspace::Home => "Your workspace".to_owned(),
@@ -1309,6 +1332,7 @@ impl eframe::App for Studio {
                         }
                     };
                     if self.docker.agent_active()
+                        || self.machine_agent.is_some()
                         || (self.workspace == Workspace::Machines && self.pending.is_some())
                     {
                         ui.spinner();
