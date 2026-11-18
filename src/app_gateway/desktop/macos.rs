@@ -157,11 +157,15 @@ impl Platform {
             identity: Access::default(),
         }
     }
-    fn identity(&mut self) -> Result<(), Problem> {
+    fn identity(&mut self, authorize: bool) -> Result<(), Problem> {
         // Native-store calls stay on the setup worker, including rare renewal.
         self.identity
             .open(time::OffsetDateTime::now_utc().unix_timestamp(), || {
-                Authority::open(NativeStore::new()?)
+                Authority::open(if authorize {
+                    NativeStore::authorized()?
+                } else {
+                    NativeStore::new()?
+                })
             })?;
         Ok(())
     }
@@ -197,6 +201,7 @@ impl super::Platform for Platform {
         &mut self,
         client: Client,
         cancel: &AtomicBool,
+        authorize: bool,
         wake: Wake,
     ) -> Result<Running, Problem> {
         let source = bundled_helper()?;
@@ -206,7 +211,7 @@ impl super::Platform for Platform {
         if let Err(error) = &self.sockets {
             return Err(Problem::Failure(error.clone()));
         }
-        self.identity()?;
+        self.identity(authorize)?;
         if !self.trusted(cancel)? {
             return Err(Problem::Setup);
         }
@@ -248,7 +253,7 @@ impl super::Platform for Platform {
                     .into());
             }
         }
-        self.identity()?;
+        self.identity(true)?;
         if !self.trusted(cancel)? {
             let certificate = certificate_file(&self.identity.current().ca)?;
             let home = directories::BaseDirs::new()
