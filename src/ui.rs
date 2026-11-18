@@ -39,6 +39,8 @@ enum Workspace {
 }
 
 pub struct Studio {
+    agent_bridge: Option<smol_studio::agents::Bridge>,
+    agent_error: Option<String>,
     brand: egui::TextureHandle,
     appearance: crate::appearance::Appearance,
     visibility: crate::visibility::Visibility,
@@ -121,6 +123,8 @@ impl Studio {
         let usage = smol_studio::usage::Usage::new(move || ctx.request_repaint());
         let runtime_path = runtime.executable.to_string_lossy().into_owned();
         let mut app = Self {
+            agent_bridge: None,
+            agent_error: None,
             brand: design::brand_texture(&cc.egui_ctx),
             appearance: crate::appearance::Appearance::new(&cc.egui_ctx),
             visibility: crate::visibility::Visibility::new(&cc.egui_ctx),
@@ -178,6 +182,35 @@ impl Studio {
         app.cloud.restore();
         app.refresh_inventory();
         app
+    }
+
+    pub fn with_agents(mut self, ctx: &egui::Context) -> Self {
+        let ctx = ctx.clone();
+        match smol_studio::agents::Bridge::start(move || ctx.request_repaint()) {
+            Ok(bridge) => self.agent_bridge = Some(bridge),
+            Err(error) => self.agent_error = Some(error),
+        }
+        self
+    }
+
+    fn receive_agents(&mut self) {
+        while let Some(request) = self
+            .agent_bridge
+            .as_ref()
+            .and_then(|bridge| bridge.requests.try_recv().ok())
+        {
+            if self.modal_open()
+                || self.pending.is_some()
+                || self.kubernetes.mutating()
+                || self.settings_candidate.is_some()
+            {
+                request.complete(Err(
+                    "Studio is busy; finish the current operation or dialog, then retry.".into(),
+                ));
+                continue;
+            }
+            self.docker.submit_agent(&self.runtime, request);
+        }
     }
 
     fn submit(&mut self, op: Operation) {
@@ -490,56 +523,81 @@ impl Studio {
                     self.switcher.open();
                 }
                 ui.add_space(12.0);
-                design::nav_group(ui, "Workspace");
-                if design::nav(ui, self.workspace == Workspace::Home, Icon::Project, "Home")
-                    .clicked()
-                {
-                    self.workspace = Workspace::Home;
-                }
-                if design::nav(
-                    ui,
-                    self.workspace == Workspace::Machines,
-                    Icon::Machine,
-                    "Machines",
-                )
-                .clicked()
-                {
-                    self.workspace = Workspace::Machines;
-                }
-                if design::nav(
-                    ui,
-                    self.workspace == Workspace::Kubernetes,
-                    Icon::Network,
-                    "Kubernetes",
-                )
-                .clicked()
-                {
-                    self.workspace = Workspace::Kubernetes;
-                }
-                ui.add_enabled_ui(!self.docker.navigating(), |ui| {
-                    let selected = self.workspace == Workspace::Containers
-                        && self.docker.destination() == Kind::Containers;
-                    if design::nav(ui, selected, Icon::Containers, "Containers").clicked()
-                        && !selected
-                    {
-                        self.workspace = Workspace::Containers;
-                        self.docker.navigate(&self.runtime, Kind::Containers);
-                    }
-                    ui.add_space(12.0);
-                    design::nav_group(ui, "Resources");
-                    for (kind, icon, label) in [
-                        (Kind::Images, Icon::Image, "Images"),
-                        (Kind::Volumes, Icon::Volume, "Volumes"),
-                        (Kind::Networks, Icon::Network, "Networks"),
-                    ] {
-                        let selected = self.workspace == Workspace::Containers
-                            && self.docker.destination() == kind;
-                        if design::nav(ui, selected, icon, label).clicked() && !selected {
-                            self.workspace = Workspace::Containers;
-                            self.docker.navigate(&self.runtime, kind);
+                egui::ScrollArea::vertical()
+                    .id_salt("navigation-sections")
+                    .max_height((ui.available_height() - 68.0).max(0.0))
+                    .show(ui, |ui| {
+                        if design::nav(ui, self.workspace == Workspace::Home, Icon::Project, "Home")
+                            .clicked()
+                        {
+                            self.workspace = Workspace::Home;
                         }
-                    }
-                });
+                        ui.add_space(12.0);
+                        design::nav_group(ui, "Docker");
+                        ui.add_enabled_ui(!self.docker.navigating(), |ui| {
+                            for (kind, icon, label, description) in [
+                                (
+                                    Kind::Containers,
+                                    Icon::Containers,
+                                    "Containers",
+                                    "Compose projects and individual containers",
+                                ),
+                                (
+                                    Kind::Images,
+                                    Icon::Image,
+                                    "Images",
+                                    "Images available to run on this computer",
+                                ),
+                                (
+                                    Kind::Volumes,
+                                    Icon::Volume,
+                                    "Volumes",
+                                    "Persistent data used by your containers",
+                                ),
+                                (
+                                    Kind::Networks,
+                                    Icon::Network,
+                                    "Networks",
+                                    "Connections between your containers",
+                                ),
+                            ] {
+                                let selected = self.workspace == Workspace::Containers
+                                    && self.docker.destination() == kind;
+                                if design::nav(ui, selected, icon, label)
+                                    .on_hover_text(description)
+                                    .clicked()
+                                    && !selected
+                                {
+                                    self.workspace = Workspace::Containers;
+                                    self.docker.navigate(&self.runtime, kind);
+                                }
+                            }
+                        });
+                        ui.add_space(12.0);
+                        design::nav_group(ui, "Environments");
+                        if design::nav(
+                            ui,
+                            self.workspace == Workspace::Machines,
+                            Icon::Machine,
+                            "Machines",
+                        )
+                        .on_hover_text("Linux environments on this computer and in the cloud")
+                        .clicked()
+                        {
+                            self.workspace = Workspace::Machines;
+                        }
+                        if design::nav(
+                            ui,
+                            self.workspace == Workspace::Kubernetes,
+                            Icon::Network,
+                            "Kubernetes",
+                        )
+                        .on_hover_text("Clusters, workloads and services")
+                        .clicked()
+                        {
+                            self.workspace = Workspace::Kubernetes;
+                        }
+                    });
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.add_space(4.0);
                     if design::nav(ui, self.settings, Icon::Settings, "Settings").clicked() {
@@ -1105,6 +1163,7 @@ impl eframe::App for Studio {
                 && visible,
         );
         self.docker.logic(&self.runtime);
+        self.receive_agents();
         self.kubernetes.logic(
             ctx,
             &self.runtime,
@@ -1235,6 +1294,8 @@ impl eframe::App for Studio {
                         } else {
                             "You can now close Studio.".to_owned()
                         }
+                    } else if self.docker.agent_active() {
+                        format!("Agent · {}", self.docker.status())
                     } else {
                         match self.workspace {
                             Workspace::Home => "Your workspace".to_owned(),
@@ -1247,7 +1308,9 @@ impl eframe::App for Studio {
                                 .unwrap_or_else(|| self.activity.clone()),
                         }
                     };
-                    if self.workspace == Workspace::Machines && self.pending.is_some() {
+                    if self.docker.agent_active()
+                        || (self.workspace == Workspace::Machines && self.pending.is_some())
+                    {
                         ui.spinner();
                     }
                     ui.label(

@@ -19,6 +19,9 @@ impl DockerView {
         self.submit(runtime, Action::ScanDesktop);
     }
     pub(super) fn migration_dialog(&mut self, ctx: &egui::Context, runtime: &Runtime) {
+        if self.registry_signins.is_some() {
+            return;
+        }
         let Some(mut form) = self.migration.take() else {
             return;
         };
@@ -26,6 +29,7 @@ impl DockerView {
         let importing = matches!(self.pending, Some(Action::ImportDesktop(_)));
         let mut open = true;
         let mut scan = false;
+        let mut registry_access = false;
         let mut apply = None;
         let mut close = false;
         let mut window = egui::Window::new("Import from Docker Desktop")
@@ -76,6 +80,13 @@ impl DockerView {
                 }
                 if let Some(error) = &form.error {ui.add_space(10.0);design::error_notice(ui,"Import needs attention",error);}
             });
+            ui.add_space(12.0);
+            if !busy {
+                ui.collapsing("Private registry access", |ui| {
+                    ui.label("If you use private images, you can preserve registry credentials saved in Docker Desktop; this is not required to browse local resources or import containers.");
+                    registry_access = ui.button("Import saved registry access…").clicked();
+                });
+            }
             ui.add_space(12.0);ui.separator();ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
                 if busy {ui.spinner();ui.label(self.status());}
@@ -114,6 +125,9 @@ impl DockerView {
             form.selected.clear();
         }
         self.migration = Some(form);
+        if registry_access {
+            self.open_registry_signins(runtime);
+        }
         if scan {
             self.submit(runtime, Action::ScanDesktop);
         }

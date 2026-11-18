@@ -74,7 +74,7 @@ impl DockerView {
                     } else {
                         self.connection
                             .as_ref()
-                            .map_or("Check your Docker connection", Connection::title)
+                            .map_or("Local engine", Connection::title)
                     },
                     14.0,
                 ));
@@ -83,7 +83,7 @@ impl DockerView {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(self.connection.as_ref().map_or(
-                        "Connect Smol to manage containers, images and Compose projects.",
+                        "Studio prepares its included engine when you open local workloads.",
                         Connection::description,
                     ))
                     .size(12.0)
@@ -102,37 +102,68 @@ impl DockerView {
     }
     fn connection_actions(&mut self, ui: &mut egui::Ui, runtime: &Runtime) {
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(self.pending.is_none(), egui::Button::new("Registry sign-ins…")).clicked() {
-                self.open_registry_signins(runtime);
+            if !self.connected()
+                && ui
+                    .add_enabled(
+                        self.pending.is_none(),
+                        design::primary(ui, "Retry local engine"),
+                    )
+                    .clicked()
+            {
+                self.refresh(runtime);
             }
-            match self.connection.as_ref().map(|c| c.state) {
-                Some(State::MissingCli) => {
-                    if ui.add(design::primary(ui, "Get Docker CLI")).clicked() {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(
-                            if cfg!(target_os = "macos") { "https://docs.docker.com/engine/install/binaries/#install-client-binaries-on-macos" } else { "https://docs.docker.com/engine/install/binaries/" },
-                        ));
-                    }
-                }
-                Some(state) if state != State::Ready && ui.add_enabled(self.pending.is_none(), design::primary(ui,
-                        if matches!(state, State::MissingContext | State::MissingTools) { "Set up Docker…" } else { "Restore connection…" },
-                    )).clicked() => {
-                    self.connection_open = false;
-                    self.confirm = Some(Action::Configure);
-                }
-                _ => {}
-            }
-            if self.connected() && ui.add_enabled(self.pending.is_none(), egui::Button::new("Import from Docker Desktop…")).clicked() {
+            if self.connected()
+                && ui
+                    .add_enabled(
+                        self.pending.is_none(),
+                        egui::Button::new("Import from Docker Desktop…"),
+                    )
+                    .clicked()
+            {
                 self.open_migration(runtime);
             }
-            if self.connected() && ui.add_enabled(self.pending.is_none(), egui::Button::new(
-                if self.connection.as_ref().is_some_and(|report| !report.terminal_tools_installed) { "Install terminal tools…" } else { "Remove terminal tools…" }
-            )).clicked() {
-                self.confirm = Some(if self.connection.as_ref().is_some_and(|report| !report.terminal_tools_installed) { Action::InstallTerminalTools } else { Action::RemoveTerminalTools });
+            if self.connected()
+                && ui
+                    .add_enabled(
+                        self.pending.is_none(),
+                        egui::Button::new(
+                            if self
+                                .connection
+                                .as_ref()
+                                .is_some_and(|report| !report.terminal_tools_installed)
+                            {
+                                "Install terminal tools…"
+                            } else {
+                                "Remove terminal tools…"
+                            },
+                        ),
+                    )
+                    .clicked()
+            {
+                self.confirm = Some(
+                    if self
+                        .connection
+                        .as_ref()
+                        .is_some_and(|report| !report.terminal_tools_installed)
+                    {
+                        Action::InstallTerminalTools
+                    } else {
+                        Action::RemoveTerminalTools
+                    },
+                );
                 self.connection_open = false;
             }
-            if ui.add_enabled(self.pending.is_none(), egui::Button::new(
-                if self.connection.is_some() { "Check again" } else { "Check connection" },
-            )).clicked() {
+            if ui
+                .add_enabled(
+                    self.pending.is_none(),
+                    egui::Button::new(if self.connection.is_some() {
+                        "Check again"
+                    } else {
+                        "Check connection"
+                    }),
+                )
+                .clicked()
+            {
                 self.check_connection(runtime, true);
             }
         });
@@ -143,7 +174,7 @@ impl DockerView {
             ui.add_space(12.0);
         }
         if let Some(error) = &self.connection_error {
-            design::error_notice(ui, "Docker setup could not complete.", error);
+            design::error_notice(ui, "The local tools need attention.", error);
             ui.add_space(12.0);
         }
         let Some(report) = &self.connection else {
@@ -223,57 +254,6 @@ impl DockerView {
             });
         self.connection_open &= open;
     }
-    pub(super) fn connection_setup_dialog(&mut self, ctx: &egui::Context, runtime: &Runtime) {
-        if !matches!(self.confirm, Some(Action::Configure)) {
-            return;
-        }
-        let mut open = true;
-        let mut apply = false;
-        let mut cancel = false;
-        egui::Window::new("Set up Docker with Smol")
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .default_width(510.0)
-            .resizable(false)
-            .collapsible(false)
-            .open(&mut open)
-            .show(ctx, |ui| {
-                ui.label(RichText::new("Connect your local development tools to Smol.").size(12.0).color(design::palette(ui).muted));
-                ui.add_space(16.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("docker-connection-setup")
-                    .max_height((ctx.content_rect().height() - 270.0).clamp(160.0, 360.0))
-                    .show(ui, |ui| {
-                        design::card(ui.ctx()).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            setup_item(ui, "Docker & Compose", "Select smol as your default Docker context. Docker commands in your terminal will use Smol.");
-                            ui.separator();
-                            setup_item(ui, "Included tools", "Install Docker and its credential helper in your user account, add them to your shell’s PATH, and set up Compose and Buildx. Existing tools keep their precedence; Studio updates only its own copies.");
-                            ui.separator();
-                            setup_item(ui, "Buildx", "Register Smol’s build service and configure its builder.");
-                            ui.separator();
-                            setup_item(ui, "Testcontainers", "Configure Smol’s socket when no other engine is already configured.");
-                        });
-                        ui.add_space(12.0);
-                        ui.label(RichText::new("Smol starts its Docker adapter on demand. Your machines keep running when you close Studio.").size(12.0).color(design::palette(ui).muted));
-                    });
-                ui.add_space(12.0);
-                ui.separator();
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        apply = ui.add_enabled(self.pending.is_none(), design::primary(ui, "Set up Docker")).clicked();
-                        cancel = ui.button("Cancel").clicked();
-                    });
-                });
-            });
-        if apply {
-            self.confirm = None;
-            self.submit(runtime, Action::Configure);
-        } else if cancel || !open {
-            self.confirm = None;
-            self.connection_open = true;
-        }
-    }
 }
 
 fn command_row(ui: &mut egui::Ui, label: &str, command: &str) {
@@ -301,16 +281,4 @@ fn command_row(ui: &mut egui::Ui, label: &str, command: &str) {
             });
         });
     });
-}
-
-fn setup_item(ui: &mut egui::Ui, title: &str, description: &str) {
-    ui.add_space(6.0);
-    ui.label(design::heading(title, 13.0));
-    ui.add_space(4.0);
-    ui.label(
-        RichText::new(description)
-            .size(12.0)
-            .color(design::palette(ui).muted),
-    );
-    ui.add_space(8.0);
 }

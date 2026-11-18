@@ -26,9 +26,9 @@ impl Connection {
     pub fn title(&self) -> &'static str {
         match self.state {
             State::Ready => "Connected to Smol",
-            State::MissingCli => "Docker CLI is missing",
-            State::MissingContext => "Connect your Docker tools",
-            State::MissingTools => "Finish setting up Docker tools",
+            State::MissingCli => "Bundled container tools are missing",
+            State::MissingContext => "Local engine is not prepared",
+            State::MissingTools => "Bundled plugins need attention",
             State::Unavailable => "Smol could not be reached",
             State::WrongEngine => "The smol context points to another engine",
         }
@@ -36,17 +36,15 @@ impl Connection {
     pub fn description(&self) -> &'static str {
         match self.state {
             State::Ready => "Docker commands in Studio use your Smol engine.",
-            State::MissingCli => "Install the Docker CLI, then check the connection again.",
-            State::MissingContext => {
-                "Set up Smol once to use Docker, Compose and Buildx with your machines."
-            }
+            State::MissingCli => "Reinstall Studio to restore its included container tools.",
+            State::MissingContext => "Retry to let Studio prepare its local engine automatically.",
             State::MissingTools => {
-                "Set up the Docker, Compose and Buildx tools included with Studio."
+                "Retry to prepare the Compose and Buildx plugins included with Studio."
             }
-            State::Unavailable => {
-                "Check the connection again, or restore Smol’s Docker setup if the socket is no longer registered."
+            State::Unavailable => "Retry to restore Studio’s local engine connection.",
+            State::WrongEngine => {
+                "The existing smol Docker context targets another engine and has been left unchanged."
             }
-            State::WrongEngine => "Restore Smol’s connection before managing containers here.",
         }
     }
     pub fn diagnostics(&self) -> String {

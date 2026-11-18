@@ -26,7 +26,7 @@ impl DockerView {
         let mut close = false;
         let mut review = false;
         let mut apply = None;
-        let mut window = egui::Window::new("Registry sign-ins")
+        let mut window = egui::Window::new("Import saved registry access")
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .default_width(510.0)
             .resizable(false)
@@ -80,7 +80,6 @@ impl DockerView {
             });
         });
         if !busy && (close || !open || ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
-            self.connection_open = true;
             return;
         }
         if review {
