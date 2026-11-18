@@ -1,4 +1,6 @@
+#[cfg(unix)]
 mod signer;
+#[cfg(unix)]
 pub use signer::Signer;
 
 use super::{AppName, DOMAIN};
