@@ -68,12 +68,14 @@ pub(super) fn install(home: &Path, generated: &Path) -> Result<(), String> {
         return Err("The environment's SSH configuration is missing.".into());
     }
     let ssh = home.join(".ssh");
-    let mut builder = fs::DirBuilder::new();
+    let builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
         builder.mode(0o700);
-    }
+        builder
+    };
     match builder.create(&ssh) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && ssh.is_dir() => {}
