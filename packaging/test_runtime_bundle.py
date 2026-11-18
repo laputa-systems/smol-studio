@@ -53,7 +53,7 @@ exit 7
                                     capture_output=True, text=True)
             self.assertEqual(result.returncode, 7)
             lines = result.stdout.splitlines()
-            self.assertEqual(Path(lines[0]).resolve(), moved / 'engine/smolvm')
+            self.assertEqual(Path(lines[0]).resolve(), (moved / 'engine/smolvm').resolve())
             self.assertEqual(lines[1:], ['machine', 'name with spaces'])
 
     def test_unrecognized_or_missing_pair_fails_without_changing_launcher(self):
