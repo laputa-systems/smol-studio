@@ -49,12 +49,29 @@ impl DockerView {
             return vec![];
         }
         let ready = enabled && self.menu_valid && self.pending.is_none() && !self.modal_open();
+        let mut app_links = std::collections::HashMap::<_, Vec<_>>::new();
+        for link in self.local_apps.menu_links() {
+            app_links
+                .entry(link.container.clone())
+                .or_default()
+                .push(link);
+        }
         let container = |row: &Value| {
             let id = field(row, "ID");
             let name = field(row, "Names");
             let state = field(row, "State");
             let target = Target::Container(runtime.clone(), id.into());
             let mut entry = Entry::new(name, "Container", state);
+            if state == "running" {
+                add_app_links(
+                    &mut entry,
+                    runtime,
+                    id,
+                    name,
+                    app_links.get(id).map(Vec::as_slice).unwrap_or_default(),
+                    ready,
+                );
+            }
             entry.add("Open in Studio", &target, Verb::Open, ready);
             if matches!(state, "created" | "exited") {
                 entry.add("Start", &target, Verb::Start, ready);
@@ -190,6 +207,39 @@ impl DockerView {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+fn add_app_links(
+    entry: &mut Entry,
+    runtime: &Runtime,
+    id: &str,
+    name: &str,
+    links: &[crate::local_apps_ui::Link],
+    enabled: bool,
+) {
+    let mut links: Vec<_> = links.iter().filter(|link| link.container == id).collect();
+    links.sort_by(|a, b| {
+        b.primary_for(name)
+            .cmp(&a.primary_for(name))
+            .then(a.url.cmp(&b.url))
+    });
+    for (index, link) in links.into_iter().enumerate() {
+        let target = Target::App {
+            runtime: runtime.clone(),
+            container: id.into(),
+            started_at: link.started_at.clone(),
+            url: link.url.clone(),
+        };
+        if index == 0 {
+            entry.add("Open app", &target, Verb::OpenApp, enabled);
+            entry.add("Copy app URL", &target, Verb::CopyApp, enabled);
+        } else {
+            let mut alias = Entry::notice(&link.url);
+            alias.add("Open in browser", &target, Verb::OpenApp, enabled);
+            alias.add("Copy URL", &target, Verb::CopyApp, enabled);
+            entry.children.push(alias);
         }
     }
 }

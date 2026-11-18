@@ -431,7 +431,22 @@ fn main() {
     };
     for target in [
         Target::Container(runtime.clone(), "exact-container-id".into()),
-        Target::Project(runtime, "project".into()),
+        Target::Project(runtime.clone(), "project".into()),
+        Target::App {
+            runtime: runtime.clone(),
+            container: "a".repeat(64),
+            started_at: "current".into(),
+            url: "https://web.smol.localhost/".into(),
+        },
+        Target::MachineApp {
+            subject: None,
+            request: smol_studio::app_routes::Request::Local {
+                runtime,
+                name: "machine".into(),
+                pid: Some(1),
+                guest: 3000,
+            },
+        },
         Target::Cloud {
             subject: "account-a".into(),
             tenant: Some("org-a".into()),
@@ -446,6 +461,8 @@ fn main() {
             Verb::Files,
             Verb::Logs,
             Verb::Copy,
+            Verb::OpenApp,
+            Verb::CopyApp,
         ];
         for verb in verbs {
             entry.add("Action", &target, verb, true);
@@ -560,6 +577,25 @@ fn winit_menu_probe(root: std::path::PathBuf) {
                 );
                 self.checked("copy action arrived without restoring the hidden window");
                 self.phase = 14;
+            } else if matches!(self.phase, 15 | 17) && !actions.is_empty() {
+                assert_eq!(actions.len(), 1);
+                assert_eq!(
+                    actions[0].verb,
+                    if self.phase == 15 {
+                        desktop_menu::model::Verb::OpenApp
+                    } else {
+                        desktop_menu::model::Verb::CopyApp
+                    }
+                );
+                assert!(
+                    NSApplication::sharedApplication(MainThreadMarker::new().unwrap()).isHidden()
+                );
+                self.checked(if self.phase == 15 {
+                    "browser action arrived without restoring Studio"
+                } else {
+                    "app URL copy arrived without restoring Studio"
+                });
+                self.phase += 1;
             } else if self.phase == 11 && !actions.is_empty() {
                 assert_eq!(actions.len(), 1);
                 assert_eq!(actions[0].verb, desktop_menu::model::Verb::Open);
@@ -647,6 +683,17 @@ fn winit_menu_probe(root: std::path::PathBuf) {
                         let mut entry = Entry::new("native-probe", "Local", "stopped");
                         entry.add("Open in Studio", &target, Verb::Open, true);
                         entry.add("Copy name", &target, Verb::Copy, true);
+                        let app_target = Target::App {
+                            runtime: smol_studio::runtime::Runtime {
+                                executable: "/fixture/smol".into(),
+                                state_dir: None,
+                            },
+                            container: "a".repeat(64),
+                            started_at: "current".into(),
+                            url: "https://web.smol.localhost/".into(),
+                        };
+                        entry.add("Open app", &app_target, Verb::OpenApp, true);
+                        entry.add("Copy app URL", &app_target, Verb::CopyApp, true);
                         self.menu.workloads(Snapshot {
                             environments: vec![entry],
                             containers: vec![],
@@ -667,7 +714,24 @@ fn winit_menu_probe(root: std::path::PathBuf) {
                             .performActionForItemAtIndex(1);
                         self.phase = 13;
                     }
-                    14 => {
+                    phase @ (14 | 16) => {
+                        let menu = self
+                            .menu
+                            .status_item
+                            .menu(MainThreadMarker::new().unwrap())
+                            .unwrap();
+                        menu.itemAtIndex(1)
+                            .unwrap()
+                            .submenu()
+                            .unwrap()
+                            .itemAtIndex(2)
+                            .unwrap()
+                            .submenu()
+                            .unwrap()
+                            .performActionForItemAtIndex(if phase == 14 { 2 } else { 3 });
+                        self.phase = phase + 1;
+                    }
+                    18 => {
                         let menu = self
                             .menu
                             .status_item
@@ -698,7 +762,7 @@ fn winit_menu_probe(root: std::path::PathBuf) {
                     _ => {}
                 }
             }
-            if self.phase != 13 {
+            if !matches!(self.phase, 13 | 15 | 17) {
                 ctx.request_repaint_after(Duration::from_millis(50));
             }
         }

@@ -8,6 +8,9 @@ use eframe::egui::RichText;
 use smol_studio::app_gateway::desktop::{Controller, Phase};
 use smol_studio::{app_access::Endpoint, container_details::ContainerDetails};
 
+mod menu;
+pub use menu::Link;
+
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
 
@@ -23,6 +26,21 @@ pub struct View {
     restart_consumed: bool,
 }
 impl View {
+    /// Read the running gateway's already-published routes; never request setup,
+    /// refresh certificates, or read credentials just to populate a menu.
+    pub fn menu_links(&self) -> Vec<Link> {
+        #[cfg(target_os = "macos")]
+        if let Some(controller) = &self.controller
+            && controller.phase() == &Phase::Ready
+        {
+            return controller
+                .session()
+                .as_ref()
+                .map(menu::links)
+                .unwrap_or_default();
+        }
+        vec![]
+    }
     pub fn new(ctx: &egui::Context) -> Self {
         #[cfg(target_os = "macos")]
         let (controller, error) = {

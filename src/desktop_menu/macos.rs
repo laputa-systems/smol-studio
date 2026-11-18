@@ -1,4 +1,4 @@
-use super::model::{Action, Entry, Snapshot, Verb};
+use super::model::{Action, Entry, Snapshot};
 use eframe::egui::{self, Event, Key, Modifiers};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel};
@@ -147,15 +147,8 @@ define_class!(
         fn activate(&self, item: &NSMenuItem) {
             if !self.ivars().active.get() || !item.isEnabled() { return; }
             let Some(command) = self.ivars().commands.get(item.tag() as usize).cloned() else { return; };
-            if matches!(command, Command::Show | Command::Settings | Command::ShowKey(_)) || matches!(&command, Command::Workload(action) if action.verb != Verb::Copy) {
-                let app = NSApplication::sharedApplication(self.mtm());
-                app.unhide(None);
-                // Keep macOS 13 support; activate() was introduced in macOS 14.
-                #[allow(deprecated)]
-                app.activateIgnoringOtherApps(true);
-                self.ivars().ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                self.ivars().ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                self.ivars().ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            if matches!(command, Command::Show | Command::Settings | Command::ShowKey(_)) || matches!(&command, Command::Workload(action) if action.verb.opens_studio()) {
+                super::reveal(&self.ivars().ctx);
             }
             // Native sheets own their text editing. Try the responder chain before
             // sending editing events to egui's custom view, which has no Cocoa editor.
@@ -181,6 +174,16 @@ define_class!(
         }
     }
 );
+
+pub(super) fn reveal() {
+    let app = NSApplication::sharedApplication(
+        MainThreadMarker::new().expect("Studio UI runs on the main thread"),
+    );
+    app.unhide(None);
+    // Keep macOS 13 support; activate() was introduced in macOS 14.
+    #[allow(deprecated)]
+    app.activateIgnoringOtherApps(true);
+}
 
 pub struct DesktopMenu {
     pub(crate) status_item: Retained<NSStatusItem>,

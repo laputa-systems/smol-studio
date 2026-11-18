@@ -2,6 +2,29 @@ use super::*;
 use crate::desktop_menu::model::{Action, Entry, Snapshot, Target, Verb};
 
 impl Studio {
+    pub(super) fn receive_menu_app_failure(&mut self, ctx: &egui::Context) {
+        let Some(request) = self.cloud.take_menu_app_failure() else {
+            return;
+        };
+        if matches!(&request, smol_studio::app_routes::Request::Local { runtime, .. } if runtime != &self.runtime)
+        {
+            return;
+        }
+        self.workspace = Workspace::Machines;
+        self.location = Location::All;
+        self.query.clear();
+        self.filter = Filter::All;
+        match request {
+            smol_studio::app_routes::Request::Local { name, .. } => {
+                self.selected_cloud = false;
+                self.selected = Some(name);
+                self.tab = Tab::Overview;
+            }
+            smol_studio::app_routes::Request::Cloud { .. } => self.selected_cloud = true,
+        }
+        crate::desktop_menu::reveal(ctx);
+    }
+
     pub(super) fn workload_menu(&self) -> Snapshot {
         let enabled = !self.modal_open() && !self.switcher.open && !self.docker.modal_open();
         let mut environments: Vec<_> = self
@@ -24,6 +47,22 @@ impl Studio {
                 if machine.state == "running" {
                     entry.add("Open terminal", &target, Verb::Terminal, ready);
                     entry.add("Browse files", &target, Verb::Files, ready);
+                    for port in machine.port_mappings.as_deref().unwrap_or_default() {
+                        if port.protocol.eq_ignore_ascii_case("tcp")
+                            && port.host != 0
+                            && port.guest != 0
+                        {
+                            entry.children.push(self.cloud.menu_app_entry(
+                                smol_studio::app_routes::Request::Local {
+                                    runtime: self.runtime.clone(),
+                                    name: machine.name.clone(),
+                                    pid: machine.pid,
+                                    guest: port.guest,
+                                },
+                                ready && machine.pid.is_some(),
+                            ));
+                        }
+                    }
                 }
                 entry.add("Show logs", &target, Verb::Logs, enabled);
                 entry.add("Copy machine name", &target, Verb::Copy, enabled);
@@ -64,12 +103,32 @@ impl Studio {
         if !self.workload_menu().permits(&action) {
             return false;
         }
+        if let Target::MachineApp { request, .. } = &action.target {
+            match action.verb {
+                Verb::OpenApp | Verb::CopyApp => self
+                    .cloud
+                    .open_workload_app(request.clone(), action.verb == Verb::CopyApp),
+                _ => return false,
+            }
+            return true;
+        }
+        if !action.verb.opens_studio()
+            && let Target::App { url, .. } = &action.target
+        {
+            match action.verb {
+                Verb::OpenApp => ctx.open_url(egui::OpenUrl::new_tab(url)),
+                Verb::CopyApp => ctx.copy_text(url.clone()),
+                _ => return false,
+            }
+            return true;
+        }
         if action.verb == Verb::Copy {
             let value = match &action.target {
                 Target::Local(_, value)
                 | Target::Container(_, value)
                 | Target::Project(_, value) => value,
                 Target::Cloud { id, .. } => id,
+                Target::App { .. } | Target::MachineApp { .. } => return false,
             };
             ctx.copy_text(value.clone());
             return true;
@@ -116,6 +175,7 @@ impl Studio {
                 self.docker
                     .workload_menu_action(ctx, &self.runtime, &action);
             }
+            Target::App { .. } | Target::MachineApp { .. } => return false,
         }
         true
     }

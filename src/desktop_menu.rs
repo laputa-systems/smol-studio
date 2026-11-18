@@ -7,6 +7,14 @@ pub mod model;
 #[cfg(target_os = "macos")]
 pub use macos::DesktopMenu;
 
+pub fn reveal(ctx: &eframe::egui::Context) {
+    #[cfg(target_os = "macos")]
+    macos::reveal();
+    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Visible(true));
+    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Minimized(false));
+    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Focus);
+}
+
 #[cfg(not(target_os = "macos"))]
 pub struct DesktopMenu;
 #[cfg(not(target_os = "macos"))]

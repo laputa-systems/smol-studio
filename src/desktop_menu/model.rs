@@ -5,6 +5,16 @@ pub enum Target {
     Local(Runtime, String),
     Container(Runtime, String),
     Project(Runtime, String),
+    App {
+        runtime: Runtime,
+        container: String,
+        started_at: String,
+        url: String,
+    },
+    MachineApp {
+        subject: Option<String>,
+        request: smol_studio::app_routes::Request,
+    },
     Cloud {
         subject: String,
         tenant: Option<String>,
@@ -22,6 +32,13 @@ pub enum Verb {
     Files,
     Logs,
     Copy,
+    OpenApp,
+    CopyApp,
+}
+impl Verb {
+    pub fn opens_studio(self) -> bool {
+        !matches!(self, Self::Copy | Self::OpenApp | Self::CopyApp)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

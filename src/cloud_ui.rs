@@ -34,6 +34,8 @@ pub struct CloudView {
     app_links: Vec<(smol_studio::app_routes::Request, String)>,
     app_error: Option<(smol_studio::app_routes::Request, String)>,
     opening_app: Option<smol_studio::app_routes::Request>,
+    menu_app_inflight: bool,
+    menu_app_failure: Option<smol_studio::app_routes::Request>,
     transfer: transfer::View,
     returning: return_machine::View,
     worker: CloudWorker,
@@ -74,6 +76,8 @@ impl CloudView {
             app_links: Vec::new(),
             app_error: None,
             opening_app: None,
+            menu_app_inflight: false,
+            menu_app_failure: None,
             transfer: transfer::View::restore(),
             returning: return_machine::View::default(),
             worker: CloudWorker::new(runtime, move || ctx.request_repaint()),
@@ -262,6 +266,7 @@ impl CloudView {
             };
             match event {
                 Event::AppOpened { request, url, copy } => {
+                    self.menu_app_inflight = false;
                     self.app_links.retain(|(key, _)| key != &request);
                     if self.app_links.len() >= 128 {
                         self.app_links.remove(0);
@@ -420,6 +425,9 @@ impl CloudView {
                 }
                 Event::Error(e) => {
                     if let Some(request) = opening_app {
+                        if std::mem::take(&mut self.menu_app_inflight) {
+                            self.menu_app_failure = Some(request.clone());
+                        }
                         self.app_error = Some((request, e));
                         continue;
                     }
