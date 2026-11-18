@@ -4,9 +4,14 @@ use smol_studio::{
     runtime::Runtime,
 };
 
+#[cfg(test)]
+#[path = "transfer/connect_tests.rs"]
+mod connect_tests;
+
 #[derive(Default)]
 pub(super) struct View {
     pub open: bool,
+    connect_source: Option<(Runtime, String)>,
     pub busy: bool,
     pub plan: Option<Plan>,
     pub record: Option<Record>,
@@ -43,7 +48,15 @@ impl View {
 }
 impl CloudView {
     pub fn prepare_move(&mut self, runtime: Runtime, name: String) {
+        if !self.can_prepare_move() {
+            return;
+        }
         if !self.can_create() {
+            self.transfer = View {
+                open: true,
+                connect_source: Some((runtime, name)),
+                ..View::default()
+            };
             return;
         }
         self.transfer = View {
@@ -67,6 +80,7 @@ impl CloudView {
         }
     }
     pub(super) fn show_transfer_history(&mut self, offset: usize) {
+        self.transfer.connect_source = None;
         self.transfer.history_open = true;
         self.transfer.error = None;
         self.transfer.stage = "Loading saved transfers…".into();
@@ -75,6 +89,13 @@ impl CloudView {
     pub(super) fn transfer_dialog(&mut self, ctx: &egui::Context) {
         if !self.transfer.open {
             return;
+        }
+        // Signing in only resumes the review; the user still explicitly
+        // confirms the destination and pause before any workload is moved.
+        if self.can_create()
+            && let Some((runtime, name)) = self.transfer.connect_source.take()
+        {
+            self.prepare_move(runtime, name);
         }
         let mut view = std::mem::take(&mut self.transfer);
         let mut open = true;
@@ -119,7 +140,17 @@ impl CloudView {
                 ))
                 .max_height((ctx.content_rect().height() - 260.0).max(180.0))
                 .show(ui, |ui| {
-                    if view.history_open {
+                    if let Some((_, name)) = &view.connect_source {
+                        ui.label(design::heading(&format!("Move {name} to cloud"), 16.0));
+                        ui.label("Continue working in the cloud to free resources on this computer.");
+                        ui.label("Connect an account to review the destination and what will move.");
+                        if self.signed_in() && self.valid && !self.pending {
+                            ui.add_space(8.0);
+                            ui.label("Choose an account with permission to create cloud machines.");
+                        }
+                        ui.add_space(16.0);
+                        self.account_ui(ui);
+                    } else if view.history_open {
                         if let Some(history) = &view.history
                             && let Some(id) = draw_history(ui, history, !self.pending)
                         {
@@ -212,6 +243,7 @@ impl CloudView {
             }
             ui.horizontal(|ui| {
                 if !view.history_open
+                    && view.connect_source.is_none()
                     && view.plan.is_none()
                     && ui
                         .add_enabled(!self.pending, egui::Button::new("All transfers"))
@@ -289,6 +321,9 @@ impl CloudView {
             });
         });
         view.open = open && !close;
+        if !view.open {
+            view.connect_source = None;
+        }
         if stop {
             view.stop_requested = true;
             self.worker.stop_transfer_upload();

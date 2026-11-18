@@ -510,6 +510,10 @@ impl CloudView {
             });
         }
     }
+
+    pub fn can_prepare_move(&self) -> bool {
+        !self.pending && !self.agent_active() && !self.transfer.busy && !self.returning.busy
+    }
     pub fn connection_notice(&self, ui: &mut egui::Ui) {
         if let Some(error) = &self.error {
             design::error_notice(ui, "Cloud connection needs attention.", error);

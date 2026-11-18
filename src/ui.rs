@@ -721,11 +721,11 @@ impl Studio {
             if m.state == "running"
                 && ui
                     .add_enabled(
-                        enabled && self.cloud.can_create(),
+                        enabled && self.cloud.can_prepare_move(),
                         egui::Button::new("Move to cloud…"),
                     )
-                    .on_disabled_hover_text(
-                        "Connect an account with permission to create cloud machines.",
+                    .on_hover_text(
+                        "Free resources on this computer by moving this environment to Smol Cloud.",
                     )
                     .clicked()
             {
