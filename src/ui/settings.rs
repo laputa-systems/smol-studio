@@ -15,6 +15,7 @@ impl Studio {
         if !self.settings {
             self.runtime_path = self.runtime.executable.to_string_lossy().into_owned();
             self.settings_error = None;
+            self.settings_appearance_error = None;
             #[cfg(target_os = "macos")]
             {
                 self.settings_menu_error = None;
@@ -136,6 +137,51 @@ impl Studio {
         }
         window.show(ctx, |ui| {
             ui.set_width(510.0);
+            let previous = ctx.options(|options| options.theme_preference);
+            let mut appearance = previous;
+            ui.horizontal(|ui| {
+                ui.label(design::heading("Appearance", 16.0));
+                ui.add_space(12.0);
+                design::segmented(
+                    ui,
+                    &mut appearance,
+                    &[
+                        (egui::ThemePreference::System, "System"),
+                        (egui::ThemePreference::Light, "Light"),
+                        (egui::ThemePreference::Dark, "Dark"),
+                    ],
+                );
+            });
+            if appearance != previous {
+                let saved = smol_studio::preferences::Preferences::load().and_then(
+                    |mut preferences| {
+                        preferences.dark_mode = match appearance {
+                            egui::ThemePreference::System => None,
+                            egui::ThemePreference::Light => Some(false),
+                            egui::ThemePreference::Dark => Some(true),
+                        };
+                        preferences.save()
+                    },
+                );
+                match saved {
+                    Ok(()) => {
+                        ctx.set_theme(appearance);
+                        self.settings_appearance_error = None;
+                    }
+                    Err(error) => self.settings_appearance_error = Some(error),
+                }
+            }
+            ui.label(
+                RichText::new("System follows your computer’s light or dark appearance automatically.")
+                    .size(12.0)
+                    .color(design::palette(ui).muted),
+            );
+            if let Some(error) = &self.settings_appearance_error {
+                design::error_notice(ui, "Could not save appearance.", error);
+            }
+            ui.add_space(12.0);
+            ui.separator();
+            ui.add_space(12.0);
             ui.add_enabled_ui(!checking && !picking, |ui| {
                 design::segmented(
                     ui,
@@ -147,7 +193,7 @@ impl Studio {
             if self.account_settings {
                 egui::ScrollArea::vertical()
                     .id_salt("settings-account")
-                    .max_height((ctx.content_rect().height() - 240.0).clamp(160.0, 400.0))
+                    .max_height((ctx.content_rect().height() - 330.0).clamp(160.0, 400.0))
                     .show(ui, |ui| self.cloud.account_ui(ui));
                 ui.add_space(16.0);
                 ui.separator();
@@ -166,7 +212,7 @@ impl Studio {
             ui.add_space(16.0);
             egui::ScrollArea::vertical()
                 .id_salt(("studio-settings", &self.runtime.executable))
-                .max_height((ctx.content_rect().height() - 360.0).clamp(160.0, 300.0))
+                .max_height((ctx.content_rect().height() - 450.0).clamp(160.0, 300.0))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.label(design::heading("Agent tools", 16.0));

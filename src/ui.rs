@@ -88,6 +88,7 @@ pub struct Studio {
     #[cfg(target_os = "linux")]
     installation: crate::installation_ui::View,
     settings_error: Option<String>,
+    settings_appearance_error: Option<String>,
     #[cfg(target_os = "macos")]
     settings_menu_error: Option<String>,
     settings_feedback: Option<String>,
@@ -187,6 +188,7 @@ impl Studio {
             #[cfg(target_os = "linux")]
             installation: crate::installation_ui::View::default(),
             settings_error: None,
+            settings_appearance_error: None,
             #[cfg(target_os = "macos")]
             settings_menu_error: None,
             settings_feedback: None,
@@ -573,7 +575,7 @@ impl Studio {
                 ui.add_space(12.0);
                 egui::ScrollArea::vertical()
                     .id_salt("navigation-sections")
-                    .max_height((ui.available_height() - 108.0).max(0.0))
+                    .max_height((ui.available_height() - 68.0).max(0.0))
                     .show(ui, |ui| {
                         if design::nav(ui, self.workspace == Workspace::Home, Icon::Project, "Home")
                             .clicked()
@@ -661,26 +663,6 @@ impl Studio {
                     ui.add_space(4.0);
                     if design::nav(ui, self.settings, Icon::Settings, "Settings").clicked() {
                         self.open_settings();
-                    }
-                    let mut dark = ui.ctx().theme() == egui::Theme::Dark;
-                    if design::appearance_switch(ui, &mut dark).changed() {
-                        ui.ctx().set_theme(if dark {
-                            egui::ThemePreference::Dark
-                        } else {
-                            egui::ThemePreference::Light
-                        });
-                        let saved = smol_studio::preferences::Preferences::load().and_then(
-                            |mut preferences| {
-                                preferences.dark_mode = Some(dark);
-                                preferences.save()
-                            },
-                        );
-                        if let Err(error) = saved {
-                            self.open_settings();
-                            self.settings_error = Some(format!(
-                                "Appearance changed for this session, but could not be saved: {error}"
-                            ));
-                        }
                     }
                     ui.add_space(8.0);
                     ui.separator();

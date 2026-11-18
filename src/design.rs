@@ -359,60 +359,6 @@ pub fn nav(ui: &mut egui::Ui, selected: bool, kind: Icon, label: &str) -> egui::
     response
 }
 
-/// A keyboard-accessible switch with a stable label and no idle animation.
-pub fn appearance_switch(ui: &mut egui::Ui, dark: &mut bool) -> egui::Response {
-    let mut response = ui.add_sized(
-        [ui.available_width(), 34.0],
-        egui::Button::new("").frame(false).corner_radius(6),
-    );
-    if response.clicked() {
-        *dark = !*dark;
-        response.mark_changed();
-    }
-    response.widget_info(|| {
-        egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), *dark, "Dark mode")
-    });
-    row_feedback(ui, &response, false);
-    let colors = palette(ui);
-    let track = egui::Rect::from_center_size(
-        egui::pos2(response.rect.right() - 26.0, response.rect.center().y),
-        egui::vec2(32.0, 18.0),
-    );
-    ui.painter().rect_filled(
-        track,
-        9,
-        if *dark {
-            colors.accent
-        } else {
-            colors.hover_line
-        },
-    );
-    ui.painter().circle_filled(
-        egui::pos2(
-            if *dark {
-                track.right() - 9.0
-            } else {
-                track.left() + 9.0
-            },
-            track.center().y,
-        ),
-        6.0,
-        if *dark { colors.on_accent } else { colors.base },
-    );
-    ui.painter().text(
-        egui::pos2(response.rect.left() + 12.0, response.rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        "Dark mode",
-        FontId::proportional(13.0),
-        colors.ink,
-    );
-    response.on_hover_text(if *dark {
-        "Switch to light mode"
-    } else {
-        "Switch to dark mode"
-    })
-}
-
 /// Separate label and shortcut anchors keep the command switcher aligned on every OS.
 pub fn switcher_button(ui: &mut egui::Ui, shortcut: &str) -> egui::Response {
     let response = ui.add_sized(
