@@ -4168,7 +4168,7 @@ dependencies = [
 [[package]]
 name = "smol-cloud"
 version = "1.35.0"
-source = "git+https://github.com/smol-machines/smol.git?rev=32c44592328f63ec16db082f747dbba8c93c9db2#32c44592328f63ec16db082f747dbba8c93c9db2"
+source = "git+https://github.com/smol-machines/smol.git?rev=76b1b92de82f68a64c8666b55bb1a0a8b403ef34#76b1b92de82f68a64c8666b55bb1a0a8b403ef34"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -4202,6 +4202,7 @@ dependencies = [
  "eframe",
  "fs2",
  "futures-lite",
+ "futures-util",
  "getrandom 0.4.3",
  "http-body-util",
  "hyper",
@@ -4232,6 +4233,7 @@ dependencies = [
  "time",
  "tokio",
  "tokio-rustls",
+ "tokio-tungstenite",
  "vt100",
  "windows-sys 0.61.2",
  "winreg",
@@ -4262,7 +4264,7 @@ dependencies = [
 [[package]]
 name = "smolmachines"
 version = "1.35.0"
-source = "git+https://github.com/smol-machines/smol.git?rev=32c44592328f63ec16db082f747dbba8c93c9db2#32c44592328f63ec16db082f747dbba8c93c9db2"
+source = "git+https://github.com/smol-machines/smol.git?rev=76b1b92de82f68a64c8666b55bb1a0a8b403ef34#76b1b92de82f68a64c8666b55bb1a0a8b403ef34"
 dependencies = [
  "flate2",
  "futures-util",

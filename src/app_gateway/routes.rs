@@ -10,10 +10,13 @@ use std::{
 };
 use tokio::sync::watch;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum Target {
     /// Only already verified local engine endpoints may be registered.
     Loopback(SocketAddr),
+    /// The SDK owns local/cloud transport; the gateway retains HTTP identity
+    /// and serves every workload on its existing async runtime.
+    Machine(Arc<smolmachines::TunnelTarget>),
     #[cfg(unix)]
     Container {
         socket: std::path::PathBuf,
@@ -22,6 +25,32 @@ pub enum Target {
         port: u16,
     },
 }
+
+impl PartialEq for Target {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Loopback(a), Self::Loopback(b)) => a == b,
+            (Self::Machine(a), Self::Machine(b)) => Arc::ptr_eq(a, b),
+            #[cfg(unix)]
+            (
+                Self::Container {
+                    socket: a,
+                    id: ai,
+                    started_at: ag,
+                    port: ap,
+                },
+                Self::Container {
+                    socket: b,
+                    id: bi,
+                    started_at: bg,
+                    port: bp,
+                },
+            ) => a == b && ai == bi && ag == bg && ap == bp,
+            _ => false,
+        }
+    }
+}
+impl Eq for Target {}
 
 pub struct Registration {
     pub name: AppName,
@@ -95,6 +124,7 @@ impl Routes {
             } = registration;
             let valid_target = match &target {
                 Target::Loopback(addr) => addr.ip().is_loopback() && addr.port() != 0,
+                Target::Machine(_) => true,
                 #[cfg(unix)]
                 Target::Container {
                     socket,

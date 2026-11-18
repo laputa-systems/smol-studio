@@ -443,6 +443,11 @@ pub(crate) async fn connect(target: &Target) -> io::Result<Box<dyn Stream>> {
             stream.set_nodelay(true)?;
             Ok(Box::new(stream))
         }
+        Target::Machine(target) => target
+            .connect()
+            .await
+            .map(|stream| Box::new(stream) as Box<dyn Stream>)
+            .map_err(io::Error::other),
         #[cfg(unix)]
         Target::Container {
             socket,

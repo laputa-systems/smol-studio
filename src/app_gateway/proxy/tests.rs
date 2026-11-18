@@ -7,6 +7,63 @@ use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeroize::Zeroizing;
 
+#[tokio::test(flavor = "current_thread")]
+async fn named_https_uses_the_sdk_cloud_transport_without_changing_the_app_host() {
+    use futures_util::{SinkExt, StreamExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+        let mut request = Vec::new();
+        while let Some(message) = socket.next().await {
+            if let tokio_tungstenite::tungstenite::Message::Binary(data) = message.unwrap() {
+                request.extend_from_slice(&data);
+                if request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                    break;
+                }
+            }
+        }
+        let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+        assert!(request.contains(&format!("host: {NAME}\r\n")));
+        assert!(request.contains("x-forwarded-proto: https\r\n"));
+        socket
+            .send(tokio_tungstenite::tungstenite::Message::Binary(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\ncloud"
+                    .to_vec()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let _ = socket.next().await;
+    });
+    let target = tokio::task::spawn_blocking(move || {
+        let client = smol_cloud::blocking::Client::new(smol_cloud::Credentials::new(
+            format!("http://{address}"),
+            "owned-gateway-test-token",
+        ))
+        .unwrap()
+        .with_tenant("owned-account")
+        .unwrap();
+        smolmachines::TunnelTarget::cloud(&client, "owned-machine", 8080).unwrap()
+    })
+    .await
+    .unwrap();
+    let fixture = Fixture::new(Target::Machine(Arc::new(target)));
+    let (mut client, driver) = fixture.client(true).await;
+    assert_eq!(
+        bytes(send(&mut client, request("/", "")).await).await,
+        "cloud"
+    );
+    fixture.routes.clear();
+    drop(client);
+    drop(driver);
+    timeout(Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
 #[derive(Default)]
 struct Memory(Mutex<Option<Zeroizing<Vec<u8>>>>);
 impl SecretStore for Memory {
