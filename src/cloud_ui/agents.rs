@@ -6,6 +6,7 @@ enum Stage {
     Resolve,
     Run,
     Observe,
+    LocalApp(smol_studio::app_routes::Request),
 }
 pub(super) struct Pending {
     request: Request,
@@ -36,6 +37,29 @@ impl CloudView {
         });
     }
 
+    pub fn submit_local_app_agent(
+        &mut self,
+        request: Request,
+        app: smol_studio::app_routes::Request,
+    ) {
+        if self.pending || self.agent_active() || self.modal_open() || self.device.is_some() {
+            request.complete(Err(
+                "Studio is busy with another app or account operation; retry when it finishes."
+                    .into(),
+            ));
+            return;
+        }
+        self.agent = Some(Pending {
+            request,
+            stage: Stage::LocalApp(app.clone()),
+            created: None,
+        });
+        self.send_agent(Action::OpenApp {
+            request: app,
+            copy: true,
+        });
+    }
+
     fn send_agent(&mut self, action: Action) {
         self.send(action);
         if !self.pending
@@ -53,6 +77,32 @@ impl CloudView {
         let Some(mut pending) = self.agent.take() else {
             return;
         };
+        if let Stage::LocalApp(expected) = &pending.stage {
+            match event {
+                Event::AppOpened { request, url, .. } if &request == expected => {
+                    let smol_studio::app_routes::Request::Local { name, guest, .. } = &request
+                    else {
+                        unreachable!()
+                    };
+                    let value = json!({"location":"local","name":name,"port":guest,"url":url,"available_while":"Studio is open on this computer"});
+                    self.app_links.retain(|(key, _)| key != &request);
+                    if self.app_links.len() >= 128 {
+                        self.app_links.remove(0);
+                    }
+                    self.app_links.push((request, url));
+                    self.app_error = None;
+                    pending.request.complete(Ok(value));
+                }
+                Event::Error(error) => {
+                    self.app_error = Some((expected.clone(), error.clone()));
+                    pending.request.complete(Err(error));
+                }
+                _ => pending.request.complete(Err(
+                    "The app response did not match the requested local machine and port.".into(),
+                )),
+            }
+            return;
+        }
         let Operation::Cloud(operation) = &pending.request.operation else {
             pending
                 .request
