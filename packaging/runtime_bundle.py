@@ -209,6 +209,26 @@ def share_runtime_assets(cli: Path, engine: Path):
     return saved
 
 
+def pair_cli_engine(cli: Path, engine: Path):
+    """Use the verified engine paired with Studio for SDK-internal helpers.
+
+    The SDK implements its own machine CLI; engine helpers such as image seeding
+    cannot re-execute it with engine-only flags. Keep the original relocatable
+    launcher and select its matching engine before handing off to the binary.
+    """
+    launcher = cli / 'smol'
+    if launcher.is_symlink() or not launcher.is_file() or not (engine / 'smolvm').is_file():
+        raise ValueError('Studio needs real CLI and engine launchers before pairing them.')
+    if engine.resolve() != (cli.parent / 'engine').resolve():
+        raise ValueError('The paired engine must be in Studio’s sibling engine directory.')
+    text = launcher.read_text()
+    handoff = 'exec "$SMOL_BIN" "$@"'
+    if text.splitlines().count(handoff) != 1 or 'SCRIPT_DIR=' not in text:
+        raise ValueError('Unrecognized Smol CLI launcher; cannot pair its internal engine.')
+    text = text.replace(handoff, 'export SMOLVM_BOOT_BINARY="$SCRIPT_DIR/../engine/smolvm"\n' + handoff)
+    launcher.write_text(text)
+
+
 def seal_runtime(root: Path):
     """Force runtime disk-template expansion to use its existing user-cache fallback.
 

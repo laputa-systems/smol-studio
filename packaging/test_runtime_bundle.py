@@ -12,7 +12,7 @@ import tarfile
 import tempfile
 import unittest
 
-from runtime_bundle import archive_guest_rootfs, seal_runtime, share_runtime_assets, validate_disk_templates, validate_matching_runtimes, extract_runtime_tar, verify_macos_archive
+from runtime_bundle import archive_guest_rootfs, pair_cli_engine, seal_runtime, share_runtime_assets, validate_disk_templates, validate_matching_runtimes, extract_runtime_tar, verify_macos_archive
 
 
 @contextmanager
@@ -25,6 +25,46 @@ def writable_cleanup(root):
             for path in [Path(directory)] + [Path(directory) / name for name in subdirectories + files]:
                 if not path.is_symlink():
                     path.chmod(stat.S_IMODE(path.stat().st_mode) | stat.S_IWUSR)
+
+
+class PairedEngineTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'posix', 'executes the Unix distribution launcher')
+    def test_relocated_launcher_selects_paired_engine_and_preserves_arguments_and_status(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / 'bundle'; cli = root / 'runtime'; engine = root / 'engine'
+            cli.mkdir(parents=True); engine.mkdir()
+            launcher = cli / 'smol'
+            launcher.write_text('''#!/bin/sh
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+SMOL_BIN="$SCRIPT_DIR/smol-bin"
+exec "$SMOL_BIN" "$@"
+''')
+            launcher.chmod(0o755)
+            (cli / 'smol-bin').write_text('''#!/bin/sh
+printf '%s\\n' "$SMOLVM_BOOT_BINARY" "$@"
+exit 7
+''')
+            (cli / 'smol-bin').chmod(0o755)
+            (engine / 'smolvm').write_text('#!/bin/sh\nexit 0\n')
+            pair_cli_engine(cli, engine)
+            moved = Path(temporary) / 'relocated bundle with spaces'; root.rename(moved)
+            result = subprocess.run([moved / 'runtime/smol', 'machine', 'name with spaces'],
+                                    env={**os.environ, 'SMOLVM_BOOT_BINARY': '/wrong/engine'},
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 7)
+            lines = result.stdout.splitlines()
+            self.assertEqual(Path(lines[0]).resolve(), moved / 'engine/smolvm')
+            self.assertEqual(lines[1:], ['machine', 'name with spaces'])
+
+    def test_unrecognized_or_missing_pair_fails_without_changing_launcher(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary); cli = root / 'runtime'; engine = root / 'engine'
+            cli.mkdir(); engine.mkdir(); launcher = cli / 'smol'
+            original = '#!/bin/sh\nexec unknown "$@"\n'; launcher.write_text(original)
+            with self.assertRaises(ValueError): pair_cli_engine(cli, engine)
+            (engine / 'smolvm').write_text('engine')
+            with self.assertRaisesRegex(ValueError, 'Unrecognized'): pair_cli_engine(cli, engine)
+            self.assertEqual(launcher.read_text(), original)
 
 
 class DiskTemplateTests(unittest.TestCase):
