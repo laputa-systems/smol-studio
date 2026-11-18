@@ -45,7 +45,12 @@ impl DockerView {
                 {
                     self.connection = Some(connection);
                     self.connection_error = None;
-                    let action = pending.request.operation.action();
+                    let Some(action) = pending.request.operation.action() else {
+                        pending
+                            .request
+                            .complete(Err("This operation belongs to the machine worker.".into()));
+                        return;
+                    };
                     match self.worker.submit(runtime.clone(), action.clone()) {
                         Ok(()) => {
                             self.pending = Some(action);

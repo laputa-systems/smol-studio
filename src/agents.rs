@@ -1,6 +1,8 @@
 //! Agent requests are executed by the desktop's existing workers, so the
 //! selected runtime, project records and account remain owned by Studio.
+mod machines;
 mod transport;
+pub use machines::LocalMachine;
 
 use crate::{
     compose::Source,
@@ -12,6 +14,7 @@ pub use transport::{Bridge, Request, call_desktop, configuration, serve_stdio};
 
 #[derive(Clone, Debug)]
 pub enum Operation {
+    LocalMachine(LocalMachine),
     Projects,
     RunProject(Source),
     StopProject(String),
@@ -49,6 +52,9 @@ impl Operation {
             serde_json::from_value(value).map_err(|e| format!("Invalid tool arguments: {e}"))
         }
         match name {
+            "studio_local_machines" | "studio_local_machine" | "studio_create_local_machine" => {
+                machines::parse(name, arguments).map(Self::LocalMachine)
+            }
             "studio_projects" => {
                 let _: Empty = decode(arguments)?;
                 Ok(Self::Projects)
@@ -83,8 +89,9 @@ impl Operation {
         }
     }
 
-    pub fn action(&self) -> Action {
-        match self {
+    pub fn action(&self) -> Option<Action> {
+        Some(match self {
+            Self::LocalMachine(_) => return None,
             Self::Projects => Action::Projects,
             Self::RunProject(source) => Action::Compose {
                 source: source.clone(),
@@ -96,7 +103,7 @@ impl Operation {
             },
             Self::ContainerLogs(id) => Action::Logs(id.clone()),
             Self::ContainerInspect(id) => Action::Inspect(id.clone()),
-        }
+        })
     }
 }
 
@@ -145,11 +152,13 @@ pub fn tools() -> Value {
             true,
         ),
     ];
-    json!({"tools": definitions.into_iter().map(|(name,title,description,properties,required,read_only)| json!({
+    let mut tools = definitions.into_iter().map(|(name,title,description,properties,required,read_only)| json!({
         "name":name,"title":title,"description":description,
         "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
         "annotations":{"readOnlyHint":read_only,"destructiveHint":!read_only,"openWorldHint":true}
-    })).collect::<Vec<_>>()})
+    })).collect::<Vec<_>>();
+    tools.extend(machines::tools());
+    json!({"tools":tools})
 }
 
 #[cfg(test)]
@@ -175,7 +184,7 @@ mod tests {
             json!({"files":[file],"name":"app","profiles":["dev"]}),
         )
         .unwrap();
-        let Action::Compose { source, up } = op.action() else {
+        let Some(Action::Compose { source, up }) = op.action() else {
             panic!("wrong operation")
         };
         assert!(up);
