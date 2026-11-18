@@ -18,6 +18,12 @@ impl CloudView {
     pub fn agent_active(&self) -> bool {
         self.agent.is_some() || self.transfer_agent_active()
     }
+    pub fn agent_progress_active(&self) -> bool {
+        self.agent
+            .as_ref()
+            .is_some_and(|p| !p.request.operation.is_observation())
+            || self.transfer_agent_progress_active()
+    }
 
     pub fn submit_agent(&mut self, request: Request) {
         if self.pending || self.agent.is_some() || self.modal_open() || self.device.is_some() {

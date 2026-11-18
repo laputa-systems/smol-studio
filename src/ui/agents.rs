@@ -14,6 +14,11 @@ pub(super) struct Pending {
     request: Request,
     stage: Stage,
 }
+impl Pending {
+    pub(super) fn reports_progress(&self) -> bool {
+        !self.request.operation.is_observation()
+    }
+}
 
 impl Studio {
     pub(super) fn submit_machine_agent(&mut self, request: Request) {

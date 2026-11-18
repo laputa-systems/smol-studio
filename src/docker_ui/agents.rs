@@ -1,6 +1,6 @@
 use super::*;
 use serde_json::json;
-use smol_studio::agents::{Operation, Request};
+use smol_studio::agents::Request;
 
 pub(super) struct Pending {
     request: Request,
@@ -11,6 +11,14 @@ pub(super) struct Pending {
 impl DockerView {
     pub fn agent_active(&self) -> bool {
         self.agent.is_some()
+    }
+    pub(super) fn agent_observing(&self) -> bool {
+        self.agent
+            .as_ref()
+            .is_some_and(|p| p.request.operation.is_observation())
+    }
+    pub fn agent_progress_active(&self) -> bool {
+        self.agent_active() && !self.agent_observing()
     }
 
     pub fn submit_agent(&mut self, runtime: &Runtime, request: Request) {
@@ -28,7 +36,9 @@ impl DockerView {
                     preparing: true,
                     applied: None,
                 });
-                self.activity = "Agent is preparing local workloads…".into();
+                if self.agent_progress_active() {
+                    self.activity = "Agent is preparing local workloads…".into();
+                }
             }
             Err(error) => request.complete(Err(error)),
         }
@@ -116,14 +126,14 @@ impl DockerView {
             Err(error) => Err(error),
             _ => Err("Studio returned an unexpected operation result.".into()),
         };
-        self.activity = if response.is_ok() {
-            "Agent operation finished."
-        } else {
-            "Agent operation failed."
-        }
-        .into();
-        self.valid = false;
-        if !matches!(pending.request.operation, Operation::Projects) {
+        if !pending.request.operation.is_observation() {
+            self.activity = if response.is_ok() {
+                "Agent operation finished."
+            } else {
+                "Agent operation failed."
+            }
+            .into();
+            self.valid = false;
             self.projects_valid = false;
         }
         pending.request.complete(response);

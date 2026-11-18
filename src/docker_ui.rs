@@ -312,6 +312,9 @@ impl DockerView {
         self.pending.as_ref().is_some_and(Action::mutates) || self.local_apps.setting_up()
     }
     pub fn status(&self) -> &str {
+        if self.agent_observing() {
+            return &self.activity;
+        }
         match &self.pending {
             Some(Action::ScanDesktop) => "Scanning Docker Desktop…",
             Some(Action::ReviewRegistrySignins) => "Checking registry sign-ins…",

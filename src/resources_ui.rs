@@ -24,7 +24,12 @@ fn number(value: Option<f64>, format: impl FnOnce(f64) -> String) -> String {
     value.map(format).unwrap_or_else(|| "—".into())
 }
 fn plot(ui: &mut egui::Ui, monitor: &Monitor, max: f64, value: impl Fn(&Sample) -> Option<f64>) {
-    let now = Instant::now();
+    // Anchor the graph to its sample, so unrelated input/repaints cannot move it.
+    let now = monitor
+        .history
+        .back()
+        .map(|s| s.at)
+        .unwrap_or_else(Instant::now);
     let (rect, _) =
         ui.allocate_exact_size(egui::vec2(ui.available_width(), 90.0), egui::Sense::hover());
     let plot = rect.shrink(2.0);
@@ -72,9 +77,9 @@ impl View {
             ui.label(design::heading("Resources", 24.0));
             ui.add_space(4.0);
             let last = monitor.history.back();
-            let status = if !monitor.active { "Monitoring paused while this view is inactive".into() }
-                else if let Some(s) = last { format!("This computer · updated {}s ago · every 5 seconds", s.at.elapsed().as_secs()) }
-                else { "Measuring this computer…".into() };
+            let status = if !monitor.active { "Monitoring paused while this view is inactive" }
+                else if last.is_some() { "This computer · updates every 5 seconds" }
+                else { "Measuring this computer…" };
             ui.label(RichText::new(status).color(design::palette(ui).muted));
             ui.add_space(18.0);
             egui::ScrollArea::vertical().id_salt("resources-page").show(ui, |ui| {

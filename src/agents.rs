@@ -31,6 +31,37 @@ pub enum Operation {
 }
 
 impl Operation {
+    /// Presentation hint for quiet background queries, not an authorization rule.
+    pub fn is_observation(&self) -> bool {
+        matches!(
+            self,
+            Self::Projects
+                | Self::ContainerLogs(_)
+                | Self::ContainerInspect(_)
+                | Self::LocalMachine(
+                    LocalMachine::List
+                        | LocalMachine::Selected {
+                            action: machines::Action::Inspect | machines::Action::Logs,
+                            ..
+                        }
+                )
+                | Self::Cloud(
+                    Cloud::List
+                        | Cloud::Machine {
+                            action: cloud::Action::Inspect | cloud::Action::Logs,
+                            ..
+                        }
+                )
+                | Self::Transfer(
+                    Transfer::List { .. }
+                        | Transfer::Saved {
+                            action: transfers::Action::Inspect,
+                            ..
+                        }
+                )
+        )
+    }
+
     pub fn parse(name: &str, arguments: Value) -> Result<Self, String> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]

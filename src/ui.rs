@@ -122,6 +122,15 @@ impl Studio {
     pub fn new(cc: &eframe::CreationContext<'_>, runtime: Runtime) -> Self {
         let ctx = cc.egui_ctx.clone();
         theme(&ctx);
+        if let Ok(preferences) = smol_studio::preferences::Preferences::load()
+            && let Some(dark) = preferences.dark_mode
+        {
+            ctx.set_theme(if dark {
+                egui::ThemePreference::Dark
+            } else {
+                egui::ThemePreference::Light
+            });
+        }
         let worker = Worker::new(move || ctx.request_repaint());
         let ctx = cc.egui_ctx.clone();
         let inventory = Inventory::new(move || ctx.request_repaint());
@@ -564,7 +573,7 @@ impl Studio {
                 ui.add_space(12.0);
                 egui::ScrollArea::vertical()
                     .id_salt("navigation-sections")
-                    .max_height((ui.available_height() - 68.0).max(0.0))
+                    .max_height((ui.available_height() - 108.0).max(0.0))
                     .show(ui, |ui| {
                         if design::nav(ui, self.workspace == Workspace::Home, Icon::Project, "Home")
                             .clicked()
@@ -652,6 +661,26 @@ impl Studio {
                     ui.add_space(4.0);
                     if design::nav(ui, self.settings, Icon::Settings, "Settings").clicked() {
                         self.open_settings();
+                    }
+                    let mut dark = ui.ctx().theme() == egui::Theme::Dark;
+                    if design::appearance_switch(ui, &mut dark).changed() {
+                        ui.ctx().set_theme(if dark {
+                            egui::ThemePreference::Dark
+                        } else {
+                            egui::ThemePreference::Light
+                        });
+                        let saved = smol_studio::preferences::Preferences::load().and_then(
+                            |mut preferences| {
+                                preferences.dark_mode = Some(dark);
+                                preferences.save()
+                            },
+                        );
+                        if let Err(error) = saved {
+                            self.open_settings();
+                            self.settings_error = Some(format!(
+                                "Appearance changed for this session, but could not be saved: {error}"
+                            ));
+                        }
                     }
                     ui.add_space(8.0);
                     ui.separator();
@@ -1386,11 +1415,15 @@ impl eframe::App for Studio {
                         } else {
                             "You can now close Studio.".to_owned()
                         }
-                    } else if self.docker.agent_active() {
+                    } else if self.docker.agent_progress_active() {
                         format!("Agent · {}", self.docker.status())
-                    } else if self.cloud.agent_active() {
+                    } else if self.cloud.agent_progress_active() {
                         "Agent · Managing machines and transfers".into()
-                    } else if self.machine_agent.is_some() {
+                    } else if self
+                        .machine_agent
+                        .as_ref()
+                        .is_some_and(agents::Pending::reports_progress)
+                    {
                         format!(
                             "Agent · {}",
                             self.pending
@@ -1407,14 +1440,19 @@ impl eframe::App for Studio {
                             Workspace::Machines => self
                                 .pending
                                 .as_ref()
+                                .filter(|operation| operation.is_mutation())
                                 .map(Operation::label)
                                 .unwrap_or_else(|| self.activity.clone()),
                         }
                     };
-                    if self.docker.agent_active()
-                        || self.cloud.agent_active()
-                        || self.machine_agent.is_some()
-                        || (self.workspace == Workspace::Machines && self.pending.is_some())
+                    if self.docker.agent_progress_active()
+                        || self.cloud.agent_progress_active()
+                        || self
+                            .machine_agent
+                            .as_ref()
+                            .is_some_and(agents::Pending::reports_progress)
+                        || (self.workspace == Workspace::Machines
+                            && self.pending.as_ref().is_some_and(Operation::is_mutation))
                     {
                         ui.spinner();
                     }
