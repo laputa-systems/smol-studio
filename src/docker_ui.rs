@@ -2133,7 +2133,7 @@ mod project_start_tests {
     }
 
     #[test]
-    fn project_form_remains_visible_during_startup_and_failure() {
+    fn project_startup_states_keep_selection_and_respect_platform_support() {
         fn text(shape: &egui::epaint::Shape, output: &mut String) {
             match shape {
                 egui::epaint::Shape::Text(shape) => {
@@ -2178,6 +2178,14 @@ mod project_start_tests {
                 for shape in &output.shapes {
                     text(&shape.shape, &mut rendered);
                 }
+            }
+            if cfg!(windows) {
+                assert!(
+                    rendered.contains("Local and cloud machines are available on Windows."),
+                    "{rendered}"
+                );
+                assert_eq!(view.compose_files.len(), 1);
+                continue;
             }
             assert!(rendered.contains("compose.yaml"), "{rendered}");
             assert!(rendered.contains("Run project"), "{rendered}");
