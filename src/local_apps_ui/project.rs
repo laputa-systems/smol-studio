@@ -7,7 +7,13 @@ use smol_studio::{
 /// Use only currently published routes belonging to running services in this
 /// project. Jobs, other projects and ambiguous process generations stay out.
 fn apps<'a>(project: &'a Project, state: &'a State) -> Vec<(&'a Container, Vec<&'a App>)> {
-    let published = menu::links(state);
+    // Keep rows stable while discovery updates. The card disables their actions
+    // until publication completes; failed and ambiguous routes still disappear.
+    let display_state = State {
+        refreshing: false,
+        ..state.clone()
+    };
+    let published = menu::links(&display_state);
     let generations: std::collections::HashMap<_, _> = published
         .iter()
         .map(|link| (link.container.as_str(), link.started_at.as_str()))
@@ -79,6 +85,7 @@ pub(super) fn card(ui: &mut egui::Ui, project: &Project, status: Status<'_>) -> 
                 },
             );
         }
+        let has_apps = !services.is_empty();
         for (container, addresses) in services {
             ui.push_id(&container.id, |ui| {
                 ui.label(RichText::new(&container.service).strong());
@@ -95,16 +102,23 @@ pub(super) fn card(ui: &mut egui::Ui, project: &Project, status: Status<'_>) -> 
                             .color(design::palette(ui).muted),
                     );
                 }
-                app_row(ui, addresses[0]);
+                ui.add_enabled_ui(!state.refreshing, |ui| app_row(ui, addresses[0]));
                 if addresses.len() > 1 {
                     ui.collapsing(format!("Other addresses ({})", addresses.len() - 1), |ui| {
                         for app in &addresses[1..] {
-                            app_row(ui, app);
+                            ui.add_enabled_ui(!state.refreshing, |ui| app_row(ui, app));
                         }
                     });
                 }
                 ui.add_space(8.0);
             });
+        }
+        if state.refreshing && has_apps {
+            ui.label(
+                RichText::new("Updating app addresses…")
+                    .small()
+                    .color(design::palette(ui).muted),
+            );
         }
         let problems: Vec<_> = project
             .containers
@@ -187,7 +201,11 @@ mod tests {
         assert!(apps(&project, &state).is_empty());
         Arc::make_mut(&mut state.snapshot).apps.pop();
         state.refreshing = true;
-        assert!(apps(&project, &state).is_empty());
+        assert_eq!(
+            apps(&project, &state).len(),
+            1,
+            "Keep published rows visible during discovery"
+        );
         state.refreshing = false;
         state.problem = Some("Disconnected".into());
         assert!(apps(&project, &state).is_empty());
@@ -259,8 +277,29 @@ mod tests {
                 },
             );
         });
-        assert!(label(&output, "Open app").is_none());
-        assert!(label(&output, "Discovering web apps…").is_some());
+        let disabled = label(&output, "Open app")
+            .expect("Keep the row visible during discovery")
+            .center();
+        assert!(label(&output, "Updating app addresses…").is_some());
+        let clicked = frame(&ctx, click(disabled), |ui| {
+            card(
+                ui,
+                &project,
+                Status {
+                    phase: &Phase::Ready,
+                    session: Some(&state),
+                    error: None,
+                    restarting: false,
+                },
+            );
+        });
+        assert!(
+            !clicked
+                .platform_output
+                .commands
+                .iter()
+                .any(|command| matches!(command, egui::OutputCommand::OpenUrl(_)))
+        );
     }
 
     #[test]
