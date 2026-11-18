@@ -11,9 +11,11 @@ struct Memory {
     unavailable: Rc<Cell<bool>>,
     save_failure: Rc<Cell<bool>>,
     writes: Rc<Cell<usize>>,
+    reads: Rc<Cell<usize>>,
 }
 impl SecretStore for Memory {
     fn load(&self) -> Result<Option<Zeroizing<Vec<u8>>>, Error> {
+        self.reads.set(self.reads.get() + 1);
         if self.unavailable.get() {
             return Err(Error::StoreUnavailable);
         }
@@ -27,6 +29,78 @@ impl SecretStore for Memory {
         self.writes.set(self.writes.get() + 1);
         Ok(())
     }
+}
+
+#[test]
+fn one_authorization_covers_probe_and_new_imported_app_addresses() {
+    let store = Memory::default();
+    // An existing key requires OS authorization; simulate Allow Once succeeding
+    // for the first read and refusing any subsequent attempt.
+    store.save(&generate().unwrap()).unwrap();
+    let authority = Authority::open(Authorized::new(store.clone())).unwrap();
+    store.unavailable.set(true);
+    let root = authority.certificate_der().to_vec();
+    for name in std::iter::once("trust-check.smol.localhost".to_string())
+        .chain((0..24).map(|i| format!("imported-{i}.smol.localhost")))
+    {
+        let name = AppName::parse(&name).unwrap();
+        let issued = authority.issue(&name).unwrap();
+        handshake(Some(&root), issued, name.as_str()).unwrap();
+    }
+    assert_eq!(store.reads.get(), 1, "Allow must not lead to more prompts");
+    assert_eq!(
+        store.writes.get(),
+        1,
+        "No new persistent secret or ACL edit"
+    );
+    drop(authority);
+    // Closing the authority releases authorization: the next session must ask.
+    assert!(matches!(
+        Authority::open(Authorized::new(store.clone())),
+        Err(Error::StoreUnavailable)
+    ));
+    assert_eq!(store.reads.get(), 2);
+}
+
+#[test]
+fn newly_saved_authority_does_not_immediately_read_keychain_again() {
+    let store = Memory::default();
+    let authority = Authority::open(Authorized::new(store.clone())).unwrap();
+    store.unavailable.set(true);
+    let name = AppName::parse("trust-check.smol.localhost").unwrap();
+    handshake(
+        Some(authority.certificate_der()),
+        authority.issue(&name).unwrap(),
+        name.as_str(),
+    )
+    .unwrap();
+    assert_eq!(store.reads.get(), 1);
+    assert_eq!(store.writes.get(), 1);
+}
+
+#[test]
+fn denied_reads_and_failed_writes_do_not_create_authorization() {
+    let store = Memory::default();
+    let authorized = Authorized::new(store.clone());
+    store.unavailable.set(true);
+    assert!(matches!(authorized.load(), Err(Error::StoreUnavailable)));
+    store.unavailable.set(false);
+    let bytes = generate().unwrap();
+    store.save_failure.set(true);
+    assert!(matches!(
+        authorized.save(&bytes),
+        Err(Error::StoreUnavailable)
+    ));
+    assert!(authorized.load().unwrap().is_none());
+    assert_eq!(store.writes.get(), 0);
+    store.save_failure.set(false);
+    authorized.save(&bytes).unwrap();
+    store.unavailable.set(true);
+    assert_eq!(
+        authorized.load().unwrap().unwrap().as_slice(),
+        bytes.as_slice()
+    );
+    assert_eq!(store.reads.get(), 2);
 }
 
 #[derive(Debug)]

@@ -1,5 +1,7 @@
+mod authorized;
 #[cfg(unix)]
 mod signer;
+use authorized::Authorized;
 #[cfg(unix)]
 pub(in crate::app_gateway) use signer::CredentialRetry;
 #[cfg(unix)]
@@ -57,15 +59,24 @@ pub trait SecretStore {
 }
 
 /// Uses the OS credential store; there is deliberately no plaintext file fallback.
-pub struct NativeStore(keyring::Entry);
+pub struct NativeStore(Authorized<Keychain>);
+struct Keychain(keyring::Entry);
 impl NativeStore {
     pub fn new() -> Result<Self, Error> {
         keyring::Entry::new("com.smolmachines.studio", "local-app-ca-v1")
-            .map(Self)
+            .map(|entry| Self(Authorized::new(Keychain(entry))))
             .map_err(|_| Error::StoreUnavailable)
     }
 }
 impl SecretStore for NativeStore {
+    fn load(&self) -> Result<Option<Zeroizing<Vec<u8>>>, Error> {
+        self.0.load()
+    }
+    fn save(&self, bytes: &[u8]) -> Result<(), Error> {
+        self.0.save(bytes)
+    }
+}
+impl SecretStore for Keychain {
     fn load(&self) -> Result<Option<Zeroizing<Vec<u8>>>, Error> {
         match self.0.get_secret() {
             Ok(bytes) => Ok(Some(Zeroizing::new(bytes))),
@@ -80,8 +91,10 @@ impl SecretStore for NativeStore {
     }
 }
 
-/// Holds public metadata and the credential-store handle, never a resident CA
-/// signing key. Issue certificates when adding routes, not on untrusted SNI input.
+/// Holds public metadata and the credential-store handle. NativeStore retains an
+/// authorized secret in zeroizing memory for this authority's lifetime, so a new
+/// app address does not require another OS prompt. Issue certificates when
+/// adding routes, not on untrusted SNI input.
 /// Creation must run under Studio's existing single-instance lock.
 pub struct Authority<S> {
     store: S,
@@ -113,8 +126,8 @@ impl<S: SecretStore> Authority<S> {
         self.batch()?.issue(name)
     }
 
-    // The CA key lives only for this bounded signing batch, never between
-    // discovery refreshes. Multiple app aliases need one credential-store read.
+    // Decode and validate the authorized secret for each bounded signing batch;
+    // NativeStore reuses its successful read across discovery refreshes.
     fn batch(&self) -> Result<SigningBatch, Error> {
         let bytes = self.store.load()?.ok_or(Error::InvalidSavedAuthority)?;
         let (certificate, key, expires) = decode(&bytes)?;
