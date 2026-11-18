@@ -583,7 +583,31 @@ impl Studio {
                             self.workspace = Workspace::Resources;
                         }
                         ui.add_space(12.0);
-                        design::nav_group(ui, "Docker");
+                        design::nav_group(ui, "Environments");
+                        if design::nav(
+                            ui,
+                            self.workspace == Workspace::Machines,
+                            Icon::Machine,
+                            "Machines",
+                        )
+                        .on_hover_text("Linux environments on this computer and in the cloud")
+                        .clicked()
+                        {
+                            self.workspace = Workspace::Machines;
+                        }
+                        if design::nav(
+                            ui,
+                            self.workspace == Workspace::Kubernetes,
+                            Icon::Network,
+                            "Kubernetes",
+                        )
+                        .on_hover_text("Clusters, workloads and services")
+                        .clicked()
+                        {
+                            self.workspace = Workspace::Kubernetes;
+                        }
+                        ui.add_space(12.0);
+                        design::nav_group(ui, "Containers");
                         ui.add_enabled_ui(!self.docker.navigating(), |ui| {
                             for (kind, icon, label, description) in [
                                 (
@@ -623,30 +647,6 @@ impl Studio {
                                 }
                             }
                         });
-                        ui.add_space(12.0);
-                        design::nav_group(ui, "Environments");
-                        if design::nav(
-                            ui,
-                            self.workspace == Workspace::Machines,
-                            Icon::Machine,
-                            "Machines",
-                        )
-                        .on_hover_text("Linux environments on this computer and in the cloud")
-                        .clicked()
-                        {
-                            self.workspace = Workspace::Machines;
-                        }
-                        if design::nav(
-                            ui,
-                            self.workspace == Workspace::Kubernetes,
-                            Icon::Network,
-                            "Kubernetes",
-                        )
-                        .on_hover_text("Clusters, workloads and services")
-                        .clicked()
-                        {
-                            self.workspace = Workspace::Kubernetes;
-                        }
                     });
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.add_space(4.0);

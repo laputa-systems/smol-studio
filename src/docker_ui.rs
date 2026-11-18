@@ -317,10 +317,10 @@ impl DockerView {
             Some(Action::ReviewRegistrySignins) => "Checking registry sign-ins…",
             Some(Action::MigrateRegistrySignins(_)) => "Migrating registry sign-ins…",
             Some(Action::ImportDesktop(_)) => "Importing from Docker Desktop…",
-            Some(Action::Status) => "Checking Docker connection…",
+            Some(Action::Status) => "Checking container engine…",
             Some(Action::Prepare) => "Preparing local workloads…",
             Some(Action::ContainerInventory | Action::Projects | Action::List(_)) => {
-                "Refreshing Docker resources…"
+                "Refreshing container resources…"
             }
             Some(
                 Action::Project {
@@ -870,7 +870,7 @@ impl DockerView {
                         self.connection = None;
                         self.check_connection(runtime, false);
                     }
-                    self.activity = "Docker request failed; see details above.".into();
+                    self.activity = "Container request failed; see details above.".into();
                     if matches!(done.action, Action::Projects | Action::ContainerInventory)
                         || done.action.mutates()
                     {
@@ -1784,9 +1784,9 @@ impl DockerView {
                     design::error_notice(
                         ui,
                         if error.contains("context not found") {
-                            "Docker isn’t connected to Smol yet."
+                            "The container engine isn’t connected yet."
                         } else {
-                            "Docker couldn’t complete this request."
+                            "The container engine couldn’t complete this request."
                         },
                         error,
                     );

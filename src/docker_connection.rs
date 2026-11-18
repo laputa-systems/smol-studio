@@ -1,7 +1,38 @@
-//! Bounded, read-only checks against the explicitly selected Smol Docker context.
+//! Bounded connection checks and upgrade reconciliation for the selected local engine.
 use crate::runtime::capture;
 use serde::Deserialize;
-use std::{path::Path, process::Command, sync::atomic::AtomicBool, time::Duration};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{Mutex, OnceLock, atomic::AtomicBool},
+    time::{Duration, SystemTime},
+};
+
+#[derive(Hash, PartialEq, Eq)]
+struct PreparedLocal {
+    engine: PathBuf,
+    modified: Option<SystemTime>,
+    size: u64,
+    state_dir: Option<PathBuf>,
+    endpoint: String,
+}
+static PREPARED: OnceLock<Mutex<HashSet<PreparedLocal>>> = OnceLock::new();
+
+fn preparation_key(runtime: &crate::runtime::Runtime, endpoint: &str) -> Option<PreparedLocal> {
+    let command = runtime.engine_command(&[]).ok()?;
+    let launcher = Path::new(command.get_program()).canonicalize().ok()?;
+    let binary = launcher.with_file_name("smolvm-bin");
+    let engine = if binary.is_file() { binary } else { launcher };
+    let metadata = engine.metadata().ok()?;
+    Some(PreparedLocal {
+        engine,
+        modified: metadata.modified().ok(),
+        size: metadata.len(),
+        state_dir: runtime.state_dir.clone(),
+        endpoint: endpoint.into(),
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum State {
@@ -35,7 +66,7 @@ impl Connection {
     }
     pub fn description(&self) -> &'static str {
         match self.state {
-            State::Ready => "Docker commands in Studio use your Smol engine.",
+            State::Ready => "Your containers run on the Smol engine.",
             State::MissingCli => "Reinstall Studio to restore its included container tools.",
             State::MissingContext => "Retry to let Studio prepare its local engine automatically.",
             State::MissingTools => {
@@ -194,14 +225,27 @@ fn prepare_with(
         shutdown,
     )?;
     let existing = endpoint(&contexts)?;
+    let prepared = PREPARED.get_or_init(|| Mutex::new(HashSet::new()));
     if existing.is_some() {
         let report = check_with(cli, shutdown);
-        if report.state == State::Ready {
+        if report.state == State::Ready
+            && (existing
+                .as_ref()
+                .is_some_and(|e| !e.starts_with("unix:///"))
+                || existing
+                    .as_deref()
+                    .and_then(|e| preparation_key(runtime, e))
+                    .is_some_and(|key| {
+                        prepared
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .contains(&key)
+                    }))
+        {
             return Ok(report);
         }
         if report.state == State::MissingTools {
             crate::docker_tools::prepare_plugins()?;
-            return Ok(check_with(cli, shutdown));
         }
         if report.state == State::WrongEngine {
             return Ok(report);
@@ -231,6 +275,15 @@ fn prepare_with(
         256 * 1024,
         shutdown,
     )?;
+    // A responding adapter may still carry assets from the previous app bundle.
+    // Reconcile its registration once per selected engine, never on idle polls.
+    if let Some(key) = preparation_key(runtime, &local) {
+        let mut prepared = prepared.lock().unwrap_or_else(|e| e.into_inner());
+        if prepared.len() >= 64 {
+            prepared.clear();
+        }
+        prepared.insert(key);
+    }
     if existing.is_none() {
         capture(
             command(cli).args([
@@ -385,6 +438,45 @@ esac
 
     #[cfg(unix)]
     #[test]
+    fn responding_local_engine_registration_is_refreshed_after_an_upgrade() {
+        let (dir, runtime, docker) = local_fixture();
+        std::fs::write(
+            dir.path().join("endpoint"),
+            format!("unix://{}/socket", dir.path().display()),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("registered"), "old bundle assets").unwrap();
+        let cancel = AtomicBool::new(false);
+        for _ in 0..2 {
+            assert_eq!(
+                prepare_with(&runtime, &docker, &cancel).unwrap().state,
+                State::Ready
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("changes")).unwrap(),
+            "register\n"
+        );
+        // Replacing the engine at the same location must invalidate preparation.
+        use std::io::Write;
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(dir.path().join("smolvm"))
+            .unwrap()
+            .write_all(b"\n# upgraded\n")
+            .unwrap();
+        assert_eq!(
+            prepare_with(&runtime, &docker, &cancel).unwrap().state,
+            State::Ready
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("changes")).unwrap(),
+            "register\nregister\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn an_unavailable_local_registration_is_repaired_without_replacing_its_context() {
         let (dir, runtime, docker) = local_fixture();
         std::fs::write(
@@ -402,6 +494,27 @@ esac
             std::fs::read_to_string(dir.path().join("changes")).unwrap(),
             "register\n"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn responding_smolvm_on_another_endpoint_is_not_reregistered() {
+        for endpoint in ["ssh://owned-host", "unix:///another-engine.sock"] {
+            let (dir, runtime, docker) = local_fixture();
+            std::fs::write(dir.path().join("endpoint"), endpoint).unwrap();
+            std::fs::write(dir.path().join("registered"), "").unwrap();
+            assert_eq!(
+                prepare_with(&runtime, &docker, &AtomicBool::new(false))
+                    .unwrap()
+                    .state,
+                State::Ready
+            );
+            assert!(!dir.path().join("changes").exists());
+            assert_eq!(
+                std::fs::read_to_string(dir.path().join("endpoint")).unwrap(),
+                endpoint
+            );
+        }
     }
 
     #[cfg(unix)]

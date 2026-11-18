@@ -258,20 +258,23 @@ impl DesktopMenu {
         let mut docker = Vec::new();
         for (title, key, code) in [
             ("Home", "0", Key::Num0),
+            ("Resources", "9", Key::Num9),
+            ("Machines", "1", Key::Num1),
+            ("Kubernetes", "8", Key::Num8),
             ("Containers", "2", Key::Num2),
             ("Images", "4", Key::Num4),
             ("Volumes", "5", Key::Num5),
             ("Networks", "6", Key::Num6),
-            ("Machines", "1", Key::Num1),
-            ("Resources", "9", Key::Num9),
-            ("Kubernetes", "8", Key::Num8),
             ("Account", "7", Key::Num7),
         ] {
             if matches!(code, Key::Num2 | Key::Num1 | Key::Num7) {
                 view.addItem(&NSMenuItem::separatorItem(mtm));
             }
             let entry = add(&view, title, key, Command::Key(code, false));
-            if matches!(code, Key::Num0 | Key::Num1 | Key::Num7 | Key::Num8) {
+            if matches!(
+                code,
+                Key::Num0 | Key::Num1 | Key::Num7 | Key::Num8 | Key::Num9
+            ) {
                 navigation.push(entry);
             } else {
                 docker.push(entry);

@@ -15,23 +15,9 @@ impl Studio {
                         .color(design::palette(ui).muted));
                     ui.add_space(22.0);
 
-                    if !cfg!(windows) {
-                        design::card(ui.ctx()).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(design::heading("Run a project", 17.0));
-                            ui.label("Open your Compose file. Studio builds and runs the services on this computer.");
-                            ui.add_space(10.0);
-                            if ui.add_enabled(!self.docker.navigating(), design::primary(ui, "Open project…")).clicked() {
-                                self.navigate(Destination::Docker(Kind::Containers));
-                                self.docker.open_project(frame, ui.ctx());
-                            }
-                        });
-                        ui.add_space(12.0);
-                    }
-
                     design::card(ui.ctx()).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(design::heading("Work in Linux", 17.0));
+                        ui.label(design::heading("Work in an environment", 17.0));
                         ui.label("Create a machine for your tools, terminal and files, or open an existing local or cloud machine.");
                         ui.add_space(10.0);
                         ui.horizontal_wrapped(|ui| {
@@ -44,6 +30,21 @@ impl Studio {
                             }
                         });
                     });
+
+                    ui.add_space(12.0);
+
+                    if !cfg!(windows) {
+                        design::card(ui.ctx()).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(design::heading("Run a project", 17.0));
+                            ui.label("Open your Compose file. Studio builds and runs the services on this computer.");
+                            ui.add_space(10.0);
+                            if ui.add_enabled(!self.docker.navigating(), design::primary(ui, "Open project…")).clicked() {
+                                self.navigate(Destination::Docker(Kind::Containers));
+                                self.docker.open_project(frame, ui.ctx());
+                            }
+                        });
+                    }
 
                     if !cfg!(windows) {
                         ui.add_space(12.0);
