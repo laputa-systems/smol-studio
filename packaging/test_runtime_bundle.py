@@ -17,14 +17,15 @@ from runtime_bundle import archive_guest_rootfs, pair_cli_engine, seal_runtime, 
 
 
 class CapabilitiesTests(unittest.TestCase):
-    def test_matching_bundle_probes_both_commands_without_booting_a_machine(self):
+    def test_matching_bundle_probes_commands_without_booting_a_machine(self):
         with patch('runtime_bundle.subprocess.run', return_value=subprocess.CompletedProcess([], 0)) as run:
             validate_studio_capabilities(Path('/bundle/runtime'), Path('/bundle/engine'))
             self.assertEqual([call.args[0][1:] for call in run.call_args_list],
-                             [['kubernetes', '--help'], ['machine', 'image-feed', '--help']])
+                             [['kubernetes', '--help'], ['machine', 'image-feed', '--help'],
+                              ['machine', 'ssh-config', '--help'], ['machine', 'ssh-config', '--help']])
 
     def test_missing_cli_or_engine_capability_rejects_the_bundle(self):
-        for codes in [[2], [0, 2]]:
+        for codes in [[2], [0, 2], [0, 0, 2], [0, 0, 0, 2]]:
             results = [subprocess.CompletedProcess([], code) for code in codes]
             with patch('runtime_bundle.subprocess.run', side_effect=results):
                 with self.assertRaisesRegex(ValueError, 'bundled runtime lacks'):
