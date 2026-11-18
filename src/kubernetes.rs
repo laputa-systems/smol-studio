@@ -6,6 +6,8 @@ use std::{
     collections::BTreeMap, ffi::OsString, path::PathBuf, sync::atomic::AtomicBool, time::Duration,
 };
 
+pub const UNSUPPORTED_RUNTIME: &str = "This runtime is missing Kubernetes support. Update Studio to get its matching runtime, or change a custom runtime in Runtime settings.";
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Cluster {
     pub name: String,
@@ -205,7 +207,7 @@ fn run(
         if cancel.load(std::sync::atomic::Ordering::Acquire) {
             "Operation cancelled; the cluster may still be running. Refresh its status before retrying.".into()
         } else if error.contains("unrecognized subcommand 'kubernetes'") {
-            "The selected Smol CLI does not support Kubernetes yet. Choose an updated Smol runtime in Settings.".into()
+            UNSUPPORTED_RUNTIME.into()
         } else { error }
     })
 }

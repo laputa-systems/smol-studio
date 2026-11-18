@@ -9,8 +9,8 @@ description = "Native desktop companion for Smol Machines"
 repository = "https://github.com/smol-machines/smol-studio"
 
 [workspace]
-members = ["crates/docker-credential-secretservice"]
-default-members = ["."]
+members = ["crates/docker-credential-secretservice", "crates/socket-helper"]
+default-members = [".", "crates/socket-helper"]
 
 [dependencies]
 eframe = { version = "0.37", default-features = false, features = ["accesskit", "clipboard", "links", "default_fonts", "system_fonts", "wgpu", "wayland", "x11"] }
@@ -28,6 +28,15 @@ directories = "6"
 fs2 = "0.4"
 subprocess = "1.2.3"
 zeroize = "1"
+rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "ring", "x509-parser"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+time = "0.3"
+hyper = { version = "1.12", features = ["http1", "client", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+tokio = { version = "1", features = ["rt", "net", "sync", "time", "io-util", "macros"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+x509-parser = { version = "0.18", features = ["verify"] }
 portable-pty = "0.9"
 vt100 = "0.18"
 rfd = "0.18"
@@ -35,6 +44,7 @@ sysinfo = { version = "0.39.6", default-features = false, features = ["system", 
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+smol-studio-socket-helper = { path = "crates/socket-helper" }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.10.1"

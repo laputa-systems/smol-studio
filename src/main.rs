@@ -13,6 +13,7 @@ mod files_ui;
 mod installation_ui;
 mod kubernetes_ui;
 mod live_logs_ui;
+mod local_apps_ui;
 mod machine_settings_ui;
 mod navigation_ui;
 mod new_machine_ui;
@@ -77,9 +78,11 @@ fn main() -> eframe::Result {
         }
         Err(e) => eprintln!("{e}"),
     }
+    let mut relaunch = false;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--relaunch") => relaunch = true,
             Some("--cli") => runtime.executable = path_argument(&mut args, "--cli"),
             Some("--help" | "-h") => {
                 println!(
@@ -97,10 +100,21 @@ fn main() -> eframe::Result {
             }
         }
     }
-    let _instance = smol_studio::preferences::instance_lock().unwrap_or_else(|e| {
-        eprintln!("{e}");
-        std::process::exit(1);
-    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let _instance = loop {
+        match smol_studio::preferences::instance_lock() {
+            Ok(lock) => break lock,
+            Err(_) if relaunch && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(25))
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+    };
+    #[cfg(target_os = "macos")]
+    smol_studio::app_gateway::desktop::reserve_before_threads();
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Smol Studio")

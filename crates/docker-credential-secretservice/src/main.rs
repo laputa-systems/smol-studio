@@ -12,7 +12,7 @@ fn main() -> std::process::ExitCode {
     #[cfg(not(target_os = "linux"))]
     {
         println!("This credential helper requires Linux Secret Service.");
-        return std::process::ExitCode::FAILURE;
+        std::process::ExitCode::FAILURE
     }
     #[cfg(target_os = "linux")]
     std::process::ExitCode::SUCCESS

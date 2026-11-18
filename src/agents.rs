@@ -1,6 +1,8 @@
 //! Agent requests are executed by the desktop's existing workers, so the
 //! selected runtime, project records and account remain owned by Studio.
 mod cloud;
+mod containers;
+pub use containers::inspect as container_inspect;
 mod machines;
 pub mod transfers;
 pub use cloud::Cloud;
@@ -135,7 +137,7 @@ pub fn tools() -> Value {
         (
             "studio_run_project",
             "Run project",
-            "Build and run a Compose project using Studio's selected engine, automatically preparing local tools and saving the project for the desktop; use inspect on the returned containers to get published URLs.",
+            "Build and run a Compose project using Studio's selected engine, automatically preparing local tools and saving the project for the desktop; use studio_container_inspect on the returned containers to get app addresses and published ports.",
             json!({"files":strings,"name":string,"env_files":strings,"profiles":strings,"project_dir":string}),
             json!(["files"]),
             false,
@@ -159,7 +161,7 @@ pub fn tools() -> Value {
         (
             "studio_container_inspect",
             "Inspect container",
-            "Inspect a local container's state and published URLs without exposing its environment variables or registry credentials.",
+            "Inspect a local container's state, published ports and automatic HTTPS app addresses without exposing environment variables or registry credentials. app_access reports setup/discovery status and URLs for the current container process; these URLs work on this computer while Studio is open. If discovery is pending, inspect again after it completes. Inspection does not perform app-address setup, open a browser or copy to the clipboard.",
             json!({"id":string}),
             json!(["id"]),
             true,

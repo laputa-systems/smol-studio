@@ -79,6 +79,7 @@ pub struct Studio {
     refresh_error: bool,
     activity: String,
     close_notice: bool,
+    relaunching: bool,
     create: Option<crate::new_machine_ui::Editor>,
     editing: Option<crate::machine_settings_ui::Editor>,
     settings_request: Option<String>,
@@ -168,6 +169,7 @@ impl Studio {
             refresh_error: false,
             activity: "Connecting to Smol…".into(),
             close_notice: false,
+            relaunching: false,
             create: None,
             editing: None,
             settings_request: None,
@@ -1193,6 +1195,10 @@ impl eframe::App for Studio {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.relaunching {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         // AppKit hiding and window occlusion do not necessarily minimize the
         // viewport. Stop view-only observers whenever the window is not shown.
         let visible = ctx.input(|i| i.viewport().visible() != Some(false));
@@ -1243,6 +1249,31 @@ impl eframe::App for Studio {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_notice = true;
+        }
+        if self.docker.app_restart_requested()
+            && !self.pending.as_ref().is_some_and(Operation::is_mutation)
+            && !self.cloud.mutating()
+            && !self.docker.mutating()
+            && !self.kubernetes.mutating()
+            && !self.installation_mutating()
+        {
+            let result = std::env::current_exe().and_then(|exe| {
+                std::process::Command::new(exe)
+                    .arg("--relaunch")
+                    .arg("--cli")
+                    .arg(&self.runtime.executable)
+                    .spawn()
+            });
+            match result {
+                Ok(_) => {
+                    self.docker.app_restart_acknowledged();
+                    self.relaunching = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Err(error) => self
+                    .docker
+                    .app_restart_failed(format!("Studio could not restart: {error}")),
+            }
         }
         let active = visible && ctx.input(|i| i.viewport().focused == Some(true));
         let machine = self
@@ -1305,6 +1336,11 @@ impl eframe::App for Studio {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.relaunching {
+            ui.spinner();
+            ui.label("Restarting Studio…");
+            return;
+        }
         let ctx = ui.ctx().clone();
         crate::search_ui::begin(&ctx);
         if !self.modal_open()
@@ -1415,7 +1451,11 @@ impl eframe::App for Studio {
         match self.workspace {
             Workspace::Resources => self.resources_view.show(ui, &self.resources),
             Workspace::Home => self.start_page(ui, frame),
-            Workspace::Kubernetes => self.kubernetes.ui(ui, &self.runtime, frame),
+            Workspace::Kubernetes => {
+                if self.kubernetes.ui(ui, &self.runtime, frame) {
+                    self.open_settings();
+                }
+            }
             Workspace::Containers => self.docker.ui(ui, &self.runtime, frame),
             Workspace::Machines => {
                 egui::Panel::top("machines-heading")

@@ -16,6 +16,8 @@ from runtime_bundle import archive_guest_rootfs, pair_cli_engine, seal_runtime, 
 from docker_tools import bundle as bundle_docker_tools, target, verify_machine
 from linux_install import write_manifest
 from macos_compatibility import inspect_bundle
+from runtime_firmware import validate_firmware
+from app_helper import bundle_helper
 
 app = Path(__file__).resolve().parent.parent
 parser = argparse.ArgumentParser(description=__doc__)
@@ -52,8 +54,9 @@ if (not archive.name.startswith('smolvm-') or not cli_archive.name.startswith('s
 built = subprocess.run(['cargo', 'build', '--release', '--locked', '--message-format=json',
                         '--manifest-path', str(app / 'Cargo.toml')],
                        check=True, stdout=subprocess.PIPE, text=True)
-executables = [Path(item['executable']) for line in built.stdout.splitlines()
-               if (item := json.loads(line)).get('reason') == 'compiler-artifact'
+artifacts = [json.loads(line) for line in built.stdout.splitlines()]
+executables = [Path(item['executable']) for item in artifacts
+               if item.get('reason') == 'compiler-artifact'
                and item.get('target', {}).get('name') == 'smol-studio'
                and item.get('executable')]
 if len(executables) != 1:
@@ -85,10 +88,13 @@ with tempfile.TemporaryDirectory() as temporary:
     validate_disk_templates(cli)
     validate_disk_templates(engine)
     validate_matching_runtimes(cli, engine)
+    if system == 'darwin':
+        validate_firmware(cli, arch)
     root = temporary / name; root.mkdir()
     if system == 'darwin':
         bundle = root / 'Smol Studio.app'
         contents = bundle / 'Contents'; binaries = contents / 'MacOS'; binaries.mkdir(parents=True)
+        bundle_helper(artifacts, contents)
         with (contents / 'Info.plist').open('wb') as file:
             plistlib.dump({'CFBundleName': 'Smol Studio', 'CFBundleDisplayName': 'Smol Studio',
                           'CFBundleIdentifier': 'com.smolmachines.studio', 'CFBundleExecutable': 'smol-studio',

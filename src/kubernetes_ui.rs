@@ -108,6 +108,10 @@ impl KubernetesView {
             .is_none_or(|p| matches!(p.action, Action::Refresh { .. }))
     }
 
+    fn can_create(&self) -> bool {
+        self.valid && self.foreground_available()
+    }
+
     fn submit(&mut self, ctx: &egui::Context, runtime: &Runtime, action: Action) {
         if !self.foreground_available() {
             return;
@@ -296,8 +300,10 @@ impl KubernetesView {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui, runtime: &Runtime, frame: &eframe::Frame) {
+    /// Returns whether the user requested the runtime settings dialog.
+    pub fn ui(&mut self, ui: &mut egui::Ui, runtime: &Runtime, frame: &eframe::Frame) -> bool {
         let ctx = ui.ctx().clone();
+        let mut open_settings = false;
         egui::Panel::top("kubernetes-heading")
             .resizable(false)
             .frame(
@@ -315,10 +321,7 @@ impl KubernetesView {
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .add_enabled(
-                                self.foreground_available(),
-                                design::primary(ui, "+  New cluster"),
-                            )
+                            .add_enabled(self.can_create(), design::primary(ui, "+  New cluster"))
                             .clicked()
                         {
                             self.pending = None;
@@ -394,14 +397,29 @@ impl KubernetesView {
             if let Some(error) = &self.error { ui.colored_label(design::palette(ui).red, error); ui.add_space(12.0); }
             if let Some(details) = self.details.clone() {
                 self.details_ui(ui, runtime, frame, &details);
+            } else if !self.valid {
+                ui.add_space(70.0);
+                if self.error.is_some() {
+                    design::empty_state(ui, Icon::Network, "Kubernetes is unavailable", "Your clusters have not been loaded. Resolve the connection before creating a new cluster.");
+                    ui.add_space(16.0);
+                    open_settings = ui.button("Runtime settings").clicked();
+                    ui.collapsing("Connection details", |ui| {
+                        ui.label("Runtime used by Studio");
+                        ui.monospace(runtime.executable.display().to_string());
+                    });
+                } else {
+                    design::empty_state(ui, Icon::Network, "Loading Kubernetes", "Checking your local clusters…");
+                    ui.spinner();
+                }
             } else {
                 ui.add_space(70.0);
                 design::empty_state(ui, Icon::Network, "A cluster for your next project", "Run Kubernetes workloads locally, inspect pods, and keep your data when you stop compute.");
                 ui.add_space(16.0);
-                if ui.add_enabled(self.foreground_available(), design::primary(ui, "Create a cluster")).clicked() { self.pending = None; self.create = Some(Form::default()); self.error = None; }
+                if ui.add_enabled(self.can_create(), design::primary(ui, "Create a cluster")).clicked() { self.pending = None; self.create = Some(Form::default()); self.error = None; }
             }
         });
         self.dialogs(&ctx, runtime);
+        open_settings
     }
 
     fn details_ui(
@@ -960,6 +978,18 @@ mod tests {
         assert!(view.valid);
         assert!(view.error.is_none());
         assert_eq!(view.status(), "Clusters up to date");
+    }
+
+    #[test]
+    fn cluster_creation_requires_a_successful_inventory() {
+        let mut view = KubernetesView::default();
+        assert!(!view.can_create());
+        refresh(&mut view, Err(kubernetes::UNSUPPORTED_RUNTIME.into()));
+        assert!(!view.can_create());
+        refresh(&mut view, empty_snapshot());
+        assert!(view.can_create());
+        view.logic(&egui::Context::default(), &runtime("changed"), false);
+        assert!(!view.can_create());
     }
 
     #[test]

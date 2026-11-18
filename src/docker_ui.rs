@@ -40,6 +40,7 @@ enum ContainerTab {
 pub struct DockerView {
     agent: Option<agents::Pending>,
     worker: DockerWorker,
+    local_apps: crate::local_apps_ui::View,
     progress: crate::command_progress_ui::ProgressView,
     connection: Option<smol_studio::docker_connection::Connection>,
     connection_open: bool,
@@ -171,6 +172,7 @@ impl DockerView {
         let ctx = ctx.clone();
         Self {
             agent: None,
+            local_apps: crate::local_apps_ui::View::new(&ctx),
             worker: DockerWorker::new(move || ctx.request_repaint()),
             progress: crate::command_progress_ui::ProgressView::default(),
             connection: None,
@@ -234,6 +236,15 @@ impl DockerView {
             terminal_request: None,
         }
     }
+    pub fn app_restart_requested(&self) -> bool {
+        self.local_apps.restart_requested()
+    }
+    pub fn app_restart_acknowledged(&mut self) {
+        self.local_apps.restart_acknowledged();
+    }
+    pub fn app_restart_failed(&mut self, error: String) {
+        self.local_apps.restart_failed(error);
+    }
     pub fn destination(&self) -> Kind {
         self.kind
     }
@@ -295,9 +306,10 @@ impl DockerView {
                 && !matches!(self.pending, Some(Action::PullImage { .. })))
             || self.file_picker.is_open()
             || self.files.modal_open()
+            || self.local_apps.modal_open()
     }
     pub fn mutating(&self) -> bool {
-        self.pending.as_ref().is_some_and(Action::mutates)
+        self.pending.as_ref().is_some_and(Action::mutates) || self.local_apps.setting_up()
     }
     pub fn status(&self) -> &str {
         match &self.pending {
@@ -876,10 +888,19 @@ impl DockerView {
                 }
             }
         }
+        self.update_app_addresses();
         if self.migration_after_prepare && self.connected() && self.pending.is_none() {
             self.migration_after_prepare = false;
             self.open_migration(runtime);
         }
+    }
+    fn update_app_addresses(&mut self) {
+        let endpoint = self
+            .connection
+            .as_ref()
+            .filter(|c| c.state == smol_studio::docker_connection::State::Ready)
+            .and_then(|c| c.endpoint.as_deref());
+        self.local_apps.update(endpoint);
     }
     pub fn sample_usage(
         &mut self,
@@ -1538,13 +1559,7 @@ impl DockerView {
                         .iter()
                         .map(smol_studio::app_access::Endpoint::container)
                         .collect();
-                    crate::app_access_ui::show(
-                        ui,
-                        "This computer",
-                        details.state == "running",
-                        &endpoints,
-                        "Publish a host port when creating the container to open your app here.",
-                    );
+                    self.local_apps.show(ui, &details, &endpoints);
                     ui.add_space(16.0);
                     self.container_usage_ui(ui, &details);
                     if let Some(project) = &details.project {
