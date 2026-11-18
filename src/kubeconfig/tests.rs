@@ -324,3 +324,20 @@ fn permission_changes_and_read_only_files_are_not_overwritten() {
     );
     assert_eq!(fs::read_to_string(&path).unwrap(), config("old"));
 }
+
+#[test]
+fn filename_case_aliases_do_not_conflict_on_case_insensitive_filesystems() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("config"), config("old")).unwrap();
+    let source = sources(dir.path(), &["config", "CONFIG"]);
+    let snapshot = source.load().unwrap();
+    assert_eq!(
+        source
+            .select(&snapshot.selection("new").unwrap())
+            .unwrap()
+            .current,
+        "new"
+    );
+    assert!(!dir.path().join("config.lock").exists());
+    assert!(!dir.path().join("CONFIG.lock").exists());
+}

@@ -166,8 +166,12 @@ impl Locks {
                 use std::os::unix::fs::OpenOptionsExt;
                 options.mode(0o600);
             }
-            let file = options.open(&path)
-                .map_err(|_| "Kubeconfig is locked or not writable. Finish the other update, then refresh and try again.")?;
+            let file = match options.open(&path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists
+                    && locks.0.iter().any(|(_, owned)| owns_lock(&path, owned)) => continue,
+                Err(_) => return Err("Kubeconfig is locked or not writable. Finish the other update, then refresh and try again.".into()),
+            };
             locks.0.push((path, file));
         }
         Ok(locks)
@@ -176,8 +180,74 @@ impl Locks {
 impl Drop for Locks {
     fn drop(&mut self) {
         for (path, file) in self.0.drain(..).rev() {
+            let owned = owns_lock(&path, &file);
             drop(file);
-            let _ = fs::remove_file(path);
+            if owned {
+                let _ = fs::remove_file(path);
+            }
         }
+    }
+}
+
+// Different filename casing can refer to the same lock on Windows and macOS.
+// Compare the kernel file identity, never assume a filesystem is case-insensitive
+// and never remove a lock another writer substituted while ours was held.
+fn owns_lock(path: &Path, owned: &File) -> bool {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    let Ok(other) = options.open(path) else {
+        return false;
+    };
+    identity(owned).is_some_and(|id| Some(id) == identity(&other))
+}
+#[cfg(unix)]
+fn identity(file: &File) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = file.metadata().ok()?;
+    metadata
+        .is_file()
+        .then_some((metadata.dev(), metadata.ino()))
+}
+#[cfg(windows)]
+fn identity(file: &File) -> Option<(u64, u64)> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // The handle is live and Windows writes the complete structure on success.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), info.as_mut_ptr()) } == 0 {
+        return None;
+    }
+    // Success above initialized every field.
+    let info = unsafe { info.assume_init() };
+    Some((
+        u64::from(info.dwVolumeSerialNumber),
+        (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn lock_identity_recognizes_aliases_and_does_not_remove_a_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config");
+        let locks = Locks::acquire(&[path], &[]).unwrap();
+        let lock = dir.path().join("config.lock");
+        let alias = dir.path().join("alias.lock");
+        fs::hard_link(&lock, &alias).unwrap();
+        assert!(owns_lock(&alias, &locks.0[0].1));
+        fs::rename(&lock, dir.path().join("previous.lock")).unwrap();
+        fs::write(&lock, "another writer").unwrap();
+        assert!(!owns_lock(&lock, &locks.0[0].1));
+        drop(locks);
+        assert_eq!(fs::read_to_string(&lock).unwrap(), "another writer");
     }
 }
