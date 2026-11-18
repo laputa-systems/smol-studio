@@ -116,6 +116,7 @@ class ToolsTests(unittest.TestCase):
             ('docker', 'bin/docker' + suffix, archive.getvalue()),
             ('compose', 'cli-plugins/docker-compose' + suffix, binary),
             ('buildx', 'cli-plugins/docker-buildx' + suffix, binary),
+            ('kubectl', 'bin/kubectl' + suffix, binary),
             ('credentials', 'bin/docker-credential-native' + suffix, binary),
         ]:
             url = 'https://github.com/docker/fixture/releases/download/v1/' + name
@@ -138,10 +139,10 @@ class ToolsTests(unittest.TestCase):
         self.fixture()
         manifest = self.build()
         self.assertEqual({p.relative_to(self.output).as_posix() for p in self.output.rglob('*') if p.is_file()}, {
-            'bin/docker', 'bin/docker-credential-native', 'cli-plugins/docker-compose',
+            'bin/docker', 'bin/docker-credential-native', 'bin/kubectl', 'cli-plugins/docker-compose',
             'cli-plugins/docker-buildx', 'licenses/docker-LICENSE.txt', 'manifest.json',
         })
-        self.assertEqual(len(manifest['artifacts']), 4)
+        self.assertEqual(len(manifest['artifacts']), 5)
         first_fetches = list(self.fetches)
         self.output = self.root / 'second'
         self.build()

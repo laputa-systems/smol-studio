@@ -13,6 +13,24 @@ pub(crate) struct Access {
 }
 
 impl Access {
+    /// A new Studio-owned credential file must not inherit broader access.
+    pub fn make_private(file: &File, directory: bool) -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+        let metadata = file
+            .metadata()
+            .map_err(|_| "Cannot inspect private credential storage.")?;
+        // This namespace belongs to the desktop user; never take over another owner's files.
+        if metadata.uid() != unsafe { libc::geteuid() } {
+            return Err("Private credential storage belongs to another user.".into());
+        }
+        platform::apply(file.as_raw_fd(), None)?;
+        file.set_permissions(Permissions::from_mode(if directory {
+            0o700
+        } else {
+            0o600
+        }))
+        .map_err(|_| "Cannot protect private credential storage.".into())
+    }
     pub fn read(file: &File) -> Result<Self, String> {
         let metadata = file
             .metadata()

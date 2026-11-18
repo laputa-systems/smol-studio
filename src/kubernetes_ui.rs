@@ -89,7 +89,7 @@ pub struct KubernetesView {
 
 impl KubernetesView {
     pub fn context_menu(&self, enabled: bool) -> crate::desktop_menu::model::ContextMenu {
-        self.host_contexts.menu(enabled)
+        self.host_contexts.menu(enabled && !self.mutating())
     }
     pub fn refresh_contexts(&mut self, ctx: &egui::Context) {
         self.host_contexts.refresh(ctx);
@@ -99,7 +99,9 @@ impl KubernetesView {
         ctx: &egui::Context,
         selection: smol_studio::kubeconfig::Selection,
     ) {
-        self.host_contexts.select(ctx, selection);
+        if !self.mutating() {
+            self.host_contexts.select(ctx, selection);
+        }
     }
     pub fn take_context_failure(&mut self) -> bool {
         self.host_contexts.take_menu_failure()
@@ -128,11 +130,11 @@ impl KubernetesView {
     }
 
     fn can_create(&self) -> bool {
-        self.valid && self.foreground_available()
+        self.valid && self.foreground_available() && !self.host_contexts.mutating()
     }
 
     fn submit(&mut self, ctx: &egui::Context, runtime: &Runtime, action: Action) {
-        if !self.foreground_available() {
+        if !self.foreground_available() || self.host_contexts.mutating() {
             return;
         }
         // A slow observer must not block a user's lifecycle command. Cancelling
@@ -198,6 +200,12 @@ impl KubernetesView {
             if pending.runtime == *runtime {
                 self.last_refresh = Some(Instant::now());
                 match result {
+                    Ok(Output::HostAccess(snapshot)) => {
+                        self.activity =
+                            format!("{} is ready for kubectl and host tools", snapshot.current);
+                        self.host_contexts.registered(snapshot);
+                        self.last_refresh = None;
+                    }
                     Ok(Output::LocalImages(images)) => {
                         if let Some(form) = &mut self.image_form {
                             form.images = images.into();
@@ -225,7 +233,10 @@ impl KubernetesView {
                         self.valid = true;
                         self.activity = "Clusters up to date".into();
                     }
-                    Ok(Output::Changed) => {
+                    Ok(Output::Changed(contexts)) => {
+                        if let Some(snapshot) = contexts {
+                            self.host_contexts.registered(snapshot);
+                        }
                         match &pending.action {
                             Action::Create { name, .. } => {
                                 self.selected = Some(name.clone());
@@ -365,7 +376,7 @@ impl KubernetesView {
                         }
                     });
                 });
-                self.host_contexts.ui(ui);
+                ui.add_enabled_ui(!self.mutating(), |ui| self.host_contexts.ui(ui));
             });
         egui::Panel::left("kubernetes-clusters")
             .resizable(true)
@@ -459,8 +470,12 @@ impl KubernetesView {
             &format!("{} · {}", cluster.version, cluster.phase),
         );
         ui.add_space(16.0);
-        let enabled = self.foreground_available() && self.valid;
+        let enabled = self.foreground_available() && self.valid && !self.host_contexts.mutating();
         ui.horizontal_wrapped(|ui| {
+            if ui.add_enabled(enabled && cluster.ready() && !self.host_contexts.mutating(),
+                design::primary(ui, "Use with kubectl")).on_hover_text("Add this cluster to your host configuration and select it for kubectl, Helm and editors.").clicked() {
+                self.submit(&ctx, runtime, Action::UseWithKubectl(cluster.name.clone()));
+            }
             if ui
                 .add_enabled(enabled && cluster.can_start(), egui::Button::new("Start"))
                 .clicked()
@@ -987,6 +1002,69 @@ mod tests {
             clusters: vec![],
             details: None,
         })
+    }
+
+    #[test]
+    fn host_setup_disables_competing_context_switches_and_publishes_selection() {
+        use smol_studio::kubeconfig::Sources;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config");
+        std::fs::write(&path,"current-context: prod\ncontexts:\n- name: prod\n  context: {cluster: prod}\n- name: smol-dev\n  context: {cluster: smol-dev}\n").unwrap();
+        let sources = Sources::from_environment(None, path, directory.path().into()).unwrap();
+        let before = sources.load().unwrap();
+        let mut view = KubernetesView::default();
+        view.host_contexts.registered(before.clone());
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let runtime = runtime("fixture");
+        view.runtime = Some(runtime.clone());
+        view.pending = Some(Pending {
+            runtime: runtime.clone(),
+            action: Action::UseWithKubectl("dev".into()),
+            receiver,
+            cancel: Arc::new(AtomicBool::new(false)),
+        });
+        assert!(view.mutating());
+        assert!(view.context_menu(true).choices.iter().all(|c| !c.enabled));
+        view.select_context(&egui::Context::default(), before.selection("prod").unwrap());
+        assert!(!view.host_contexts.mutating());
+        let after = sources
+            .select(&before.selection("smol-dev").unwrap())
+            .unwrap();
+        sender.send(Ok(Output::HostAccess(after))).unwrap();
+        view.logic(&egui::Context::default(), &runtime, false);
+        assert!(!view.mutating());
+        assert!(
+            view.context_menu(true)
+                .choices
+                .iter()
+                .any(|c| c.title == "smol-dev" && c.checked && c.enabled)
+        );
+        assert!(view.status().contains("ready for kubectl"));
+    }
+
+    #[test]
+    fn deletion_removes_host_menu_entries_without_selecting_another_cluster() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config");
+        std::fs::write(&path, "current-context: smol-dev\ncontexts:\n- name: prod\n  context: {cluster: production}\n").unwrap();
+        let sources =
+            smol_studio::kubeconfig::Sources::from_environment(None, path, directory.path().into())
+                .unwrap();
+        let mut view = KubernetesView {
+            selected: Some("dev".into()),
+            delete: Some("dev".into()),
+            ..Default::default()
+        };
+        complete(
+            &mut view,
+            Action::Delete("dev".into()),
+            Ok(Output::Changed(Some(sources.load().unwrap()))),
+        );
+        assert!(view.selected.is_none() && view.delete.is_none());
+        let menu = view.context_menu(true);
+        assert_eq!(menu.choices.len(), 1);
+        assert_eq!(menu.choices[0].title, "prod");
+        assert!(!menu.choices[0].checked);
     }
 
     #[test]

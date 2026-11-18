@@ -35,6 +35,14 @@
         "sha256": "72512a79a6f1757a0b104548614dedc9de26825efcb6a4ee3e719be25578ccc2",
         "format": "file",
         "destination": "bin/docker-credential-osxkeychain"
+      },
+      {
+        "name": "kubectl",
+        "version": "1.37.2",
+        "url": "https://dl.k8s.io/release/v1.37.2/bin/darwin/arm64/kubectl",
+        "sha256": "55701af0d51815ee335f240e48acf0959c3c23017ed3fa816e880c4a92bae581",
+        "format": "file",
+        "destination": "bin/kubectl"
       }
     ],
     "darwin-x86_64": [
@@ -71,6 +79,14 @@
         "sha256": "6609c5ca7117b2863c59470e662bd055772ec682efbc5383b87b4093ebf47a42",
         "format": "file",
         "destination": "bin/docker-credential-osxkeychain"
+      },
+      {
+        "name": "kubectl",
+        "version": "1.37.2",
+        "url": "https://dl.k8s.io/release/v1.37.2/bin/darwin/amd64/kubectl",
+        "sha256": "88379aff5c8111de6be0a394adffba2819e44cde269f3ab23cef76de1a48eaa8",
+        "format": "file",
+        "destination": "bin/kubectl"
       }
     ],
     "linux-arm64": [
@@ -106,6 +122,14 @@
         "format": "rust",
         "destination": "bin/docker-credential-secretservice",
         "package": "smol-docker-credential-secretservice"
+      },
+      {
+        "name": "kubectl",
+        "version": "1.37.2",
+        "url": "https://dl.k8s.io/release/v1.37.2/bin/linux/arm64/kubectl",
+        "sha256": "fcc16f63186659d9722014b7e02d5fdd2d4e669cb8c0ab66365d7d3b8ba03509",
+        "format": "file",
+        "destination": "bin/kubectl"
       }
     ],
     "linux-x86_64": [
@@ -141,6 +165,14 @@
         "format": "rust",
         "destination": "bin/docker-credential-secretservice",
         "package": "smol-docker-credential-secretservice"
+      },
+      {
+        "name": "kubectl",
+        "version": "1.37.2",
+        "url": "https://dl.k8s.io/release/v1.37.2/bin/linux/amd64/kubectl",
+        "sha256": "c04487523e7aa7d1493f7808174c899db93d7a9cf57531420cd76b9bd415f8f4",
+        "format": "file",
+        "destination": "bin/kubectl"
       }
     ],
     "windows-x86_64": [
@@ -177,6 +209,14 @@
         "sha256": "5d22527531c4234f8a0bca7f803cb4f8a0834a6a7913042f7bc6f462f0af2ac2",
         "format": "file",
         "destination": "bin/docker-credential-wincred.exe"
+      },
+      {
+        "name": "kubectl",
+        "version": "1.37.2",
+        "url": "https://dl.k8s.io/release/v1.37.2/bin/windows/amd64/kubectl.exe",
+        "sha256": "1691938f7de0e931969f9968c3601cf32d6b0d573573afb4ce471f3d28f51984",
+        "format": "file",
+        "destination": "bin/kubectl.exe"
       }
     ]
   },
@@ -204,6 +244,12 @@
       "url": "https://raw.githubusercontent.com/docker/docker-credential-helpers/v0.9.13/LICENSE",
       "sha256": "a6c2a5fdf40879f644bdb0da9042f245e7e263237d623264aafcf2470610ad8c",
       "destination": "licenses/credentials-LICENSE.txt"
+    },
+    {
+      "name": "kubectl-LICENSE",
+      "url": "https://raw.githubusercontent.com/kubernetes/kubernetes/v1.37.2/LICENSE",
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "destination": "licenses/kubectl-LICENSE.txt"
     }
   ]
 }
