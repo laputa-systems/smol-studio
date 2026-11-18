@@ -37,7 +37,7 @@ impl Studio {
                         design::card(ui.ctx()).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             ui.label(design::heading("Run a project", 17.0));
-                            ui.label("Open your Compose file. Studio builds and runs the services on this computer.");
+                            ui.label("Open your project folder. Studio finds its Compose configuration and runs the services on this computer.");
                             ui.add_space(10.0);
                             if ui.add_enabled(!self.docker.navigating(), design::primary(ui, "Open project…")).clicked() {
                                 self.navigate(Destination::Docker(Kind::Containers));

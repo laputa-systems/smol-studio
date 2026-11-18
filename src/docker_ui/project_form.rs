@@ -11,7 +11,7 @@ impl DockerView {
         runtime: &smol_studio::runtime::Runtime,
     ) {
         let ctx = ui.ctx().clone();
-        let enabled = self.pending.is_none();
+        let enabled = self.can_choose_project();
         if ui
             .add_enabled(enabled, egui::Button::new("Back to containers"))
             .clicked()
@@ -23,7 +23,8 @@ impl DockerView {
                 .is_some_and(|name| self.projects.iter().any(|p| &p.name == name));
             return;
         }
-        let body_height = (ui.available_height() - 80.0).max(100.0);
+        let footer_height = if self.connected() { 80.0 } else { 160.0 };
+        let body_height = (ui.available_height() - footer_height).max(100.0);
         egui::ScrollArea::vertical().id_salt("compose-form").max_height(body_height).auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(12.0);
             ui.label(design::heading(if self.compose_name.is_some() { "Run your project" } else { "Run a Compose project" }, 20.0));
@@ -37,10 +38,15 @@ impl DockerView {
                 for file in &self.compose_files {
                     if !file.is_empty() { ui.add_space(8.0); ui.add(egui::Label::new(file).wrap().selectable(true)); }
                 }
-                if self.compose_files.iter().all(|file| file.is_empty()) && ui.button("Choose Compose file…").clicked() {
-                    self.pick_mode = PickMode::Replace;
-                    self.file_picker.open_compose(frame, "", &ctx);
-                }
+                ui.add_enabled_ui(enabled, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Choose project folder…").clicked() { self.open_project(frame, &ctx); }
+                        if ui.button("Choose Compose file…").clicked() {
+                            self.pick_mode = PickMode::New;
+                            self.file_picker.open_compose(frame, "", &ctx);
+                        }
+                    });
+                });
             });
             ui.add_space(12.0);
             egui::CollapsingHeader::new("Project settings")
@@ -105,25 +111,53 @@ impl DockerView {
         ui.separator();
         ui.add_space(8.0);
         let source = self.compose_source();
-        ui.add_enabled_ui(enabled && source.validate().is_ok(), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui.add(design::primary(ui, "Run project")).clicked() {
-                    self.submit(
-                        runtime,
-                        Action::Compose {
-                            source: source.clone(),
-                            up: true,
-                        },
-                    );
+        if !self.connected() {
+            if self.pending.is_some() {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Getting your workspace ready. You can review your project now.");
+                });
+            } else {
+                hint(
+                    ui,
+                    "Your workspace couldn’t start. Your project selection is still here.",
+                );
+                if ui.button("Try again").clicked() {
+                    self.refresh(runtime);
                 }
-                if self.compose_name.is_some() && ui.button("Remove containers…").clicked() {
-                    self.confirm = Some(Action::Compose {
-                        source: source.clone(),
-                        up: false,
+                if let Some(error) = &self.error {
+                    ui.collapsing("Troubleshooting details", |ui| {
+                        ui.add(egui::Label::new(error).wrap());
                     });
                 }
-            });
-        });
+            }
+            ui.add_space(8.0);
+        }
+        ui.add_enabled_ui(
+            self.pending.is_none()
+                && self.connected()
+                && self.file_error.is_none()
+                && source.validate().is_ok(),
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add(design::primary(ui, "Run project")).clicked() {
+                        self.submit(
+                            runtime,
+                            Action::Compose {
+                                source: source.clone(),
+                                up: true,
+                            },
+                        );
+                    }
+                    if self.compose_name.is_some() && ui.button("Remove containers…").clicked() {
+                        self.confirm = Some(Action::Compose {
+                            source: source.clone(),
+                            up: false,
+                        });
+                    }
+                });
+            },
+        );
         if self.compose_name.is_some() {
             hint(ui, "Named volumes are retained when you remove containers.");
         }

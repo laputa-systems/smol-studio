@@ -35,7 +35,7 @@ fn state(details: &ContainerDetails) -> State {
         ..Default::default()
     }
 }
-fn frame(
+pub(super) fn frame(
     ctx: &egui::Context,
     events: Vec<egui::Event>,
     mut render: impl FnMut(&mut egui::Ui),
@@ -58,7 +58,7 @@ fn frame(
     output.textures_delta.clear();
     output
 }
-fn label(output: &egui::FullOutput, wanted: &str) -> Option<egui::Rect> {
+pub(super) fn label(output: &egui::FullOutput, wanted: &str) -> Option<egui::Rect> {
     fn find(shape: &egui::Shape, wanted: &str) -> Option<egui::Rect> {
         match shape {
             egui::Shape::Text(text) if text.galley.job.text == wanted => {
@@ -73,7 +73,7 @@ fn label(output: &egui::FullOutput, wanted: &str) -> Option<egui::Rect> {
         .iter()
         .find_map(|s| find(&s.shape, wanted).filter(|r| s.clip_rect.contains_rect(*r)))
 }
-fn click(pos: egui::Pos2) -> Vec<egui::Event> {
+pub(super) fn click(pos: egui::Pos2) -> Vec<egui::Event> {
     vec![
         egui::Event::PointerMoved(pos),
         egui::Event::PointerButton {
@@ -90,7 +90,7 @@ fn click(pos: egui::Pos2) -> Vec<egui::Event> {
         },
     ]
 }
-fn context() -> egui::Context {
+pub(super) fn context() -> egui::Context {
     let ctx = egui::Context::default();
     design::theme(&ctx);
     ctx.all_styles_mut(|s| s.animation_time = 0.0);

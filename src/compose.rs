@@ -26,6 +26,41 @@ impl Source {
             ..Self::default()
         }
     }
+    /// Detect the standard files in the chosen folder without searching outside it.
+    pub fn from_directory(directory: &Path) -> Result<Self, String> {
+        if !directory.is_absolute() || directory.to_str().is_none() || !directory.is_dir() {
+            return Err("Choose an available project folder with an absolute, UTF-8 path.".into());
+        }
+        let first_file = |names: &[&str]| -> Result<Option<PathBuf>, String> {
+            for name in names {
+                let path = directory.join(name);
+                match std::fs::metadata(&path) {
+                    Ok(metadata) if metadata.is_file() => return Ok(Some(path)),
+                    Ok(_) => return Err(format!("Expected a Compose file at {}", path.display())),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(format!("Cannot read {}: {error}", path.display())),
+                }
+            }
+            Ok(None)
+        };
+        let base = first_file(&["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"])?
+            .ok_or("No Compose file found in this folder. Choose a Compose file below, or select another folder.")?;
+        let mut files = vec![base];
+        if let Some(file) = first_file(&[
+            "compose.override.yml",
+            "compose.override.yaml",
+            "docker-compose.override.yml",
+            "docker-compose.override.yaml",
+        ])? {
+            files.push(file);
+        }
+        Ok(Self {
+            files,
+            project_dir: Some(directory.to_owned()),
+            ..Self::default()
+        })
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         if self.files.is_empty() || self.files.len() > 32 {
             return Err("Choose between one and 32 Compose files.".into());
@@ -402,6 +437,62 @@ pub fn parse(bytes: &[u8]) -> Result<Vec<Project>, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn folder_detection_preserves_compose_precedence_and_default_override() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("project with spaces");
+        std::fs::create_dir(&folder).unwrap();
+        for name in [
+            "compose.yaml",
+            "compose.yml",
+            "docker-compose.yml",
+            "docker-compose.yaml",
+            "compose.override.yml",
+            "compose.override.yaml",
+            "docker-compose.override.yml",
+        ] {
+            std::fs::write(folder.join(name), "services: {}").unwrap();
+        }
+        let source = Source::from_directory(&folder).unwrap();
+        assert_eq!(
+            source.files,
+            vec![
+                folder.join("compose.yaml"),
+                folder.join("compose.override.yml")
+            ]
+        );
+        assert_eq!(source.project_dir.as_deref(), Some(folder.as_path()));
+        assert!(source.args().is_ok());
+        for name in ["compose.yaml", "compose.yml"] {
+            std::fs::remove_file(folder.join(name)).unwrap();
+        }
+        assert_eq!(
+            Source::from_directory(&folder).unwrap().files[0],
+            folder.join("docker-compose.yml")
+        );
+    }
+
+    #[test]
+    fn folder_detection_stays_in_selected_folder_and_rejects_invalid_files() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("compose.yaml"), "services: {}").unwrap();
+        let child = dir.path().join("child");
+        std::fs::create_dir(&child).unwrap();
+        assert!(
+            Source::from_directory(&child)
+                .unwrap_err()
+                .contains("No Compose file")
+        );
+        assert!(Source::from_directory(Path::new("relative")).is_err());
+        assert!(Source::from_directory(&child.join("missing")).is_err());
+        std::fs::create_dir(child.join("compose.yaml")).unwrap();
+        assert!(
+            Source::from_directory(&child)
+                .unwrap_err()
+                .contains("Expected a Compose file")
+        );
+    }
 
     #[test]
     fn sources_preserve_order_identity_and_missing_file_bookmarks() {

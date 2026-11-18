@@ -129,6 +129,10 @@ impl FilePicker {
         ctx.request_repaint();
     }
 
+    pub fn open_project(&mut self, frame: &eframe::Frame, ctx: &egui::Context) {
+        self.pick_folder(frame, "Open a project folder", ctx);
+    }
+
     pub fn open_compose(&mut self, frame: &eframe::Frame, current: &str, ctx: &egui::Context) {
         if self.is_open() {
             return;
