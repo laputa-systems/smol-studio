@@ -1,3 +1,7 @@
+#[cfg(unix)]
+use crate::config_access::unix;
+#[cfg(windows)]
+use crate::config_access::windows;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -5,12 +9,6 @@ use std::{
     path::{Path, PathBuf},
 };
 use zeroize::Zeroizing;
-#[cfg(unix)]
-#[path = "unix_config.rs"]
-mod unix;
-#[cfg(windows)]
-#[path = "windows_config.rs"]
-mod windows;
 
 pub(super) struct Config {
     pub path: PathBuf,

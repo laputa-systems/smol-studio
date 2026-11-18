@@ -2,6 +2,7 @@ use smol_studio::runtime::Runtime;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
+    KubernetesContext(smol_studio::kubeconfig::Selection),
     Local(Runtime, String),
     Container(Runtime, String),
     Project(Runtime, String),
@@ -24,6 +25,7 @@ pub enum Target {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Verb {
+    SelectContext,
     Open,
     Start,
     Stop,
@@ -37,7 +39,10 @@ pub enum Verb {
 }
 impl Verb {
     pub fn opens_studio(self) -> bool {
-        !matches!(self, Self::Copy | Self::OpenApp | Self::CopyApp)
+        !matches!(
+            self,
+            Self::Copy | Self::OpenApp | Self::CopyApp | Self::SelectContext
+        )
     }
 }
 
@@ -51,6 +56,7 @@ pub struct Action {
 pub struct Choice {
     pub title: String,
     pub enabled: bool,
+    pub checked: bool,
     pub action: Action,
 }
 
@@ -81,6 +87,7 @@ impl Entry {
         self.choices.push(Choice {
             title: title.into(),
             enabled,
+            checked: false,
             action: Action {
                 target: target.clone(),
                 verb,
@@ -99,6 +106,12 @@ impl Entry {
 pub struct Snapshot {
     pub environments: Vec<Entry>,
     pub containers: Vec<Entry>,
+    pub contexts: ContextMenu,
+}
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ContextMenu {
+    pub choices: Vec<Choice>,
+    pub notice: Option<String>,
 }
 impl Snapshot {
     pub fn permits(&self, action: &Action) -> bool {
@@ -106,5 +119,10 @@ impl Snapshot {
             .iter()
             .chain(&self.containers)
             .any(|e| e.permits(action))
+            || self
+                .contexts
+                .choices
+                .iter()
+                .any(|c| c.enabled && &c.action == action)
     }
 }

@@ -58,3 +58,6 @@ pub mod docker_migration;
 pub mod registry_credentials;
 
 pub mod resource_monitor;
+
+mod config_access;
+pub mod kubeconfig;

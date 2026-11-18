@@ -5,8 +5,8 @@ use std::{
     os::{fd::AsRawFd, unix::fs::MetadataExt},
 };
 
-#[derive(PartialEq, Eq)]
-pub(super) struct Access {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Access {
     uid: u32,
     gid: u32,
     acl: Option<Vec<u8>>,
@@ -16,7 +16,7 @@ impl Access {
     pub fn read(file: &File) -> Result<Self, String> {
         let metadata = file
             .metadata()
-            .map_err(|_| "Cannot inspect Docker's configuration owner.")?;
+            .map_err(|_| "Cannot inspect configuration file owner.")?;
         Ok(Self {
             uid: metadata.uid(),
             gid: metadata.gid(),
@@ -32,11 +32,11 @@ impl Access {
             // The descriptor remains open for the call; never substitute a new
             // owner/group if preserving the original requires unavailable rights.
             if unsafe { libc::fchown(file.as_raw_fd(), self.uid, self.gid) } != 0 {
-                return Err("Cannot preserve Docker's configuration owner and group.".into());
+                return Err("Cannot preserve configuration file owner and group.".into());
             }
         }
         file.set_permissions(permissions.clone())
-            .map_err(|_| "Cannot preserve Docker's configuration permissions.")?;
+            .map_err(|_| "Cannot preserve configuration file permissions.")?;
         platform::apply(file.as_raw_fd(), self.acl.as_deref())
     }
 }
@@ -58,11 +58,11 @@ mod platform {
             return if absent() {
                 Ok(None)
             } else {
-                Err("Cannot inspect Docker's configuration access rules.".into())
+                Err("Cannot inspect configuration file access rules.".into())
             };
         }
         if size == 0 || size > 1024 * 1024 {
-            return Err("Docker's configuration has unsupported access rules.".into());
+            return Err("configuration file has unsupported access rules.".into());
         }
         let mut bytes = vec![0; size as usize];
         // The allocation covers the requested byte count; changing attributes
@@ -70,7 +70,7 @@ mod platform {
         let actual =
             unsafe { libc::fgetxattr(fd, NAME.as_ptr(), bytes.as_mut_ptr().cast(), bytes.len()) };
         if actual != size {
-            return Err("Docker's configuration access rules changed. Review again.".into());
+            return Err("configuration file access rules changed. Review again.".into());
         }
         Ok(Some(bytes))
     }
@@ -84,7 +84,7 @@ mod platform {
             unsafe { libc::fremovexattr(fd, NAME.as_ptr()) }
         };
         if result != 0 && !(acl.is_none() && absent()) {
-            return Err("Cannot preserve Docker's configuration access rules.".into());
+            return Err("Cannot preserve configuration file access rules.".into());
         }
         Ok(())
     }
@@ -127,18 +127,18 @@ mod platform {
             ) {
                 Ok(None)
             } else {
-                Err("Cannot inspect Docker's configuration access rules.".into())
+                Err("Cannot inspect configuration file access rules.".into())
             };
         }
         let acl = Acl(raw);
         let size = unsafe { acl_size(acl.0) };
         if size <= 0 || size > 1024 * 1024 {
-            return Err("Docker's configuration has unsupported access rules.".into());
+            return Err("configuration file has unsupported access rules.".into());
         }
         let mut bytes = vec![0; size as usize];
         // Serialize into a bounded owned buffer while the native ACL is alive.
         if unsafe { acl_copy_ext(bytes.as_mut_ptr().cast(), acl.0, size) } != size {
-            return Err("Cannot preserve Docker's configuration access rules.".into());
+            return Err("Cannot preserve configuration file access rules.".into());
         }
         Ok(Some(bytes))
     }
@@ -152,11 +152,11 @@ mod platform {
             }
         };
         if raw.is_null() {
-            return Err("Cannot prepare Docker's configuration access rules.".into());
+            return Err("Cannot prepare configuration file access rules.".into());
         }
         let acl = Acl(raw);
         if unsafe { acl_set_fd_np(fd, acl.0, EXTENDED) } != 0 {
-            return Err("Cannot preserve Docker's configuration access rules.".into());
+            return Err("Cannot preserve configuration file access rules.".into());
         }
         Ok(())
     }
@@ -165,9 +165,9 @@ mod platform {
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 mod platform {
     pub fn read(_: libc::c_int) -> Result<Option<Vec<u8>>, String> {
-        Err("Registry sign-in migration is not supported on this operating system.".into())
+        Err("Configuration updates is not supported on this operating system.".into())
     }
     pub fn apply(_: libc::c_int, _: Option<&[u8]>) -> Result<(), String> {
-        Err("Registry sign-in migration is not supported on this operating system.".into())
+        Err("Configuration updates is not supported on this operating system.".into())
     }
 }

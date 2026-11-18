@@ -1242,6 +1242,11 @@ impl eframe::App for Studio {
                 && !self.switcher.open
                 && visible,
         );
+        if self.kubernetes.take_context_failure() {
+            self.workspace = Workspace::Kubernetes;
+            self.settings = false;
+            crate::desktop_menu::reveal(ctx);
+        }
         let docker_visible = self.workspace == Workspace::Containers && visible;
         self.docker.logs_visibility(docker_visible);
         self.docker.sample_usage(
