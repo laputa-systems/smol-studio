@@ -177,3 +177,54 @@ esac
     assert!(!view.menu_failed);
     assert_eq!(reads(), failed_reads + 1);
 }
+
+#[test]
+fn app_actions_bind_the_current_generation_and_choose_the_container_address_first() {
+    use crate::{desktop_menu::model::Snapshot, local_apps_ui::Link};
+    let runtime = Runtime {
+        executable: "/fixture/smol".into(),
+        state_dir: None,
+    };
+    let id = "a".repeat(64);
+    let link = |url: &str, generation: &str| Link {
+        container: id.clone(),
+        started_at: generation.into(),
+        url: url.into(),
+    };
+    let links = vec![
+        link("https://aaa.project.smol.localhost/", "first"),
+        link("https://web.smol.localhost/", "first"),
+        Link {
+            container: "b".repeat(64),
+            ..link("https://other.smol.localhost/", "first")
+        },
+    ];
+    let snapshot = |links: &[Link], enabled| {
+        let mut entry = Entry::new("web", "Container", "running");
+        add_app_links(&mut entry, &runtime, &id, "web", links, enabled);
+        Snapshot {
+            containers: vec![entry],
+            environments: vec![],
+        }
+    };
+    let first = snapshot(&links, true);
+    let open = first.containers[0].choices[0].action.clone();
+    assert_eq!(open.verb, Verb::OpenApp);
+    assert!(matches!(&open.target,Target::App {url,..} if url=="https://web.smol.localhost/"));
+    assert!(first.permits(&open));
+    assert!(!open.verb.opens_studio());
+    assert!(!first.containers[0].choices[1].action.verb.opens_studio());
+    assert_eq!(first.containers[0].children.len(), 1);
+    assert_eq!(
+        first.containers[0].children[0].title,
+        "https://aaa.project.smol.localhost/"
+    );
+    assert!(!snapshot(&links, false).permits(&open));
+    assert!(!snapshot(&[], true).permits(&open));
+    assert!(!snapshot(&[link("https://web.smol.localhost/", "second")], true).permits(&open));
+    let mut wrong_runtime = open.clone();
+    if let Target::App { runtime, .. } = &mut wrong_runtime.target {
+        runtime.state_dir = Some("/different".into());
+    }
+    assert!(!first.permits(&wrong_runtime));
+}

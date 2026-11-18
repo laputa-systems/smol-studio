@@ -136,4 +136,95 @@ esac
         "start\nstop\n",
         "refresh must not execute a mutation"
     );
+    let machine = app
+        .machines
+        .iter_mut()
+        .find(|m| m.name == "menu-a")
+        .unwrap();
+    machine.pid = Some(12345);
+    machine.port_mappings = Some(vec![
+        smol_studio::model::MachinePort {
+            host: 8080,
+            guest: 3000,
+            protocol: "tcp".into(),
+        },
+        smol_studio::model::MachinePort {
+            host: 5353,
+            guest: 53,
+            protocol: "udp".into(),
+        },
+    ]);
+    let app_action = Action {
+        target: Target::MachineApp {
+            subject: None,
+            request: smol_studio::app_routes::Request::Local {
+                runtime: runtime.clone(),
+                name: "menu-a".into(),
+                pid: Some(12345),
+                guest: 3000,
+            },
+        },
+        verb: Verb::OpenApp,
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !app.workload_menu().permits(&app_action) {
+        app.cloud.logic(&ctx, false);
+        assert!(
+            Instant::now() < deadline,
+            "initial account restore did not settle"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.workload_menu().permits(&app_action));
+    assert_eq!(
+        app.workload_menu()
+            .environments
+            .iter()
+            .find(|e| e.title.starts_with("menu-a"))
+            .unwrap()
+            .children
+            .len(),
+        1
+    );
+    app.machines
+        .iter_mut()
+        .find(|m| m.name == "menu-a")
+        .unwrap()
+        .pid = Some(54321);
+    assert!(
+        !app.workload_menu_action(&ctx, app_action),
+        "a queued app action must not follow a replacement process"
+    );
+    assert!(app.workspace == Workspace::Resources);
+    let request = smol_studio::app_routes::Request::Local {
+        runtime: runtime.clone(),
+        name: "menu-a".into(),
+        pid: Some(54321),
+        guest: 3000,
+    };
+    assert!(app.workload_menu_action(
+        &ctx,
+        Action {
+            target: Target::MachineApp {
+                subject: None,
+                request
+            },
+            verb: Verb::OpenApp
+        }
+    ));
+    // The owned CLI deliberately rejects the app's settings read. Surface that
+    // failure at the selected machine instead of silently losing a hidden action.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.workspace == Workspace::Resources {
+        app.cloud.logic(&ctx, false);
+        app.receive_menu_app_failure(&ctx);
+        assert!(
+            Instant::now() < deadline,
+            "failed menu app did not become visible"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(app.workspace == Workspace::Machines);
+    assert_eq!(app.selected.as_deref(), Some("menu-a"));
+    assert_eq!(app.tab, Tab::Overview);
 }

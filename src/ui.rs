@@ -1326,6 +1326,7 @@ impl eframe::App for Studio {
             ctx,
             active && (self.workspace == Workspace::Machines || self.settings),
         );
+        self.receive_menu_app_failure(ctx);
         if self.cloud.take_local_change() {
             self.inventory.invalidate();
             self.start_inventory();
