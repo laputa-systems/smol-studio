@@ -118,6 +118,7 @@ pub enum Action {
     Start(String),
     Stop(String),
     Delete(String),
+    UseWithKubectl(String),
     Export {
         name: String,
         path: PathBuf,
@@ -148,6 +149,7 @@ impl Action {
             Self::Stop(_) => "Stopping cluster…",
             Self::Delete(_) => "Deleting cluster and volumes…",
             Self::Export { .. } => "Saving kubeconfig…",
+            Self::UseWithKubectl(_) => "Configuring host Kubernetes access…",
             Self::Logs { .. } => "Loading logs…",
             Self::LocalImages => "Loading local images…",
             Self::ImportImage { .. } => "Sending image to Kubernetes…",
@@ -157,6 +159,7 @@ impl Action {
 
 #[derive(Debug)]
 pub enum Output {
+    HostAccess(crate::kubeconfig::Snapshot),
     Snapshot {
         clusters: Vec<Cluster>,
         details: Option<Box<Details>>,
@@ -322,6 +325,27 @@ fn detail(runtime: &Runtime, name: &str, cancel: &AtomicBool) -> Result<Details,
         Err(error) => details.resources_error = Some(error),
     }
     Ok(details)
+}
+
+pub(crate) fn ready_cluster(
+    runtime: &Runtime,
+    name: &str,
+    cancel: &AtomicBool,
+) -> Result<Cluster, String> {
+    cluster_name(name)?;
+    let cluster: Cluster = decode(&run(
+        runtime,
+        args(&["kubernetes", "status", name]),
+        Duration::from_secs(30),
+        cancel,
+    )?)?;
+    check_cluster(&cluster)?;
+    if cluster.name != name || !cluster.ready() {
+        return Err(
+            "Start the cluster and wait until it is ready before configuring host access.".into(),
+        );
+    }
+    Ok(cluster)
 }
 
 fn parse_resources(bytes: &[u8]) -> Result<(Vec<Workload>, Vec<Resource>), String> {
@@ -526,6 +550,10 @@ pub fn execute(runtime: &Runtime, action: &Action, cancel: &AtomicBool) -> Resul
             }
             argv
         }
+        Action::UseWithKubectl(name) => {
+            cluster_name(name)?;
+            return crate::kubeconfig::use_cluster(runtime, name, cancel).map(Output::HostAccess);
+        }
         Action::Export { name, path } => {
             cluster_name(name)?;
             if !path.is_absolute() {
@@ -568,6 +596,11 @@ pub fn execute(runtime: &Runtime, action: &Action, cancel: &AtomicBool) -> Resul
         }
     };
     run(runtime, argv, timeout, cancel)?;
+    if let Action::Start(name) = action {
+        crate::kubeconfig::refresh_cluster(runtime, name, cancel).map_err(|error| {
+            format!("The cluster started, but its host configuration needs attention: {error}")
+        })?;
+    }
     Ok(Output::Changed)
 }
 

@@ -1,4 +1,6 @@
-//! Edit only current-context and keep aliases to its previous value unchanged.
+//! Lossless host-config edits, with semantic checks before publication.
+mod registration;
+pub(super) use registration::register;
 use rowan::ast::AstNode;
 use std::{collections::HashMap, str::FromStr};
 use yaml_edit::anchor_resolution::AnchorRegistry;
@@ -83,7 +85,8 @@ pub(super) fn parse(text: &str) -> Result<(YamlFile, YamlValue), String> {
         Ok(())
     }
     visit(doc.syntax(), &registry, &nodes, 0, &mut budget)?;
-    let value = YamlValue::from_document(&doc).map_err(|_| INVALID)?;
+    let mut value = YamlValue::from_document(&doc).map_err(|_| INVALID)?;
+    standard_tags(&mut value);
     if matches!(&value, YamlValue::Scalar(s) if s.scalar_type() == ScalarType::Null) {
         return Ok((file, YamlValue::Mapping(Default::default())));
     }
@@ -91,6 +94,23 @@ pub(super) fn parse(text: &str) -> Result<(YamlFile, YamlValue), String> {
         return Err(INVALID.into());
     }
     Ok((file, value))
+}
+
+fn standard_tags(value: &mut YamlValue) {
+    // Explicit standard tags have the same meaning as implicit collection tags;
+    // keep their CST spelling while comparing resolved kubeconfig values.
+    if let YamlValue::Tagged(tag, inner) = value
+        && ((tag == "!!seq" && matches!(**inner, YamlValue::Sequence(_)))
+            || (tag == "!!map" && matches!(**inner, YamlValue::Mapping(_))))
+    {
+        *value = std::mem::replace(inner.as_mut(), YamlValue::mapping());
+    }
+    match value {
+        YamlValue::Mapping(values) => values.values_mut().for_each(standard_tags),
+        YamlValue::Sequence(values) => values.iter_mut().for_each(standard_tags),
+        YamlValue::Tagged(_, inner) => standard_tags(inner),
+        _ => {}
+    }
 }
 
 pub(super) fn string(value: Option<&YamlValue>) -> Result<&str, String> {
@@ -133,7 +153,7 @@ pub(super) fn string(value: Option<&YamlValue>) -> Result<&str, String> {
 
 // Scalar presentation is intentionally ignored: substituting a quoted string
 // for an alias preserves its value, even if its original used a block scalar.
-fn normalize(value: &mut YamlValue) {
+pub(super) fn normalize(value: &mut YamlValue) {
     match value {
         YamlValue::Scalar(s)
             if s.scalar_type() == ScalarType::String && matches!(s.tag(), None | Some("!!str")) =>

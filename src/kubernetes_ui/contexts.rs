@@ -17,6 +17,12 @@ pub(super) struct View {
     menu_failure: bool,
 }
 impl View {
+    pub fn registered(&mut self, snapshot: Snapshot) {
+        self.pending = None;
+        self.error = None;
+        self.menu_failure = false;
+        self.snapshot = Some(snapshot);
+    }
     pub fn mutating(&self) -> bool {
         self.pending.as_ref().is_some_and(|p| p.switching)
     }

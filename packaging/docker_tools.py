@@ -49,7 +49,7 @@ def cached(item, cache, opener=urllib.request.urlopen):
         raise ValueError('Tool checksum must be a pinned SHA-256 digest.')
     source = urllib.parse.urlsplit(item['url'])
     if source.scheme != 'https' or source.hostname not in {
-        'download.docker.com', 'github.com', 'raw.githubusercontent.com',
+        'download.docker.com', 'github.com', 'raw.githubusercontent.com', 'dl.k8s.io',
     }:
         raise ValueError('Tool downloads must use an official HTTPS source.')
     cache.mkdir(parents=True, exist_ok=True)
@@ -165,7 +165,7 @@ def bundle(output, cache, system=None, architecture=None, *, lock_path=LOCK, ope
     artifacts = lock['targets'].get(f'{system}-{architecture}')
     if not artifacts:
         raise ValueError(f'No pinned Docker client tools for {system}-{architecture}.')
-    if len(artifacts) != 4 or {item['name'] for item in artifacts} != {'docker', 'compose', 'buildx', 'credentials'}:
+    if len(artifacts) != 5 or {item['name'] for item in artifacts} != {'docker', 'compose', 'buildx', 'credentials', 'kubectl'}:
         raise ValueError('The bundle requires Docker CLI, Compose, Buildx and a native credential helper.')
     entries = artifacts + lock['licenses']
     destinations = [relative_path(item['destination']).as_posix() for item in entries]

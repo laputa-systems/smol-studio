@@ -22,7 +22,7 @@ fn binaries(bundle: &Path) -> Result<Vec<(PathBuf, String)>, String> {
     let entries = manifest["artifacts"]
         .as_array()
         .ok_or("Missing bundled Docker tools.")?;
-    ["docker", "credentials"]
+    ["docker", "credentials", "kubectl"]
         .into_iter()
         .map(|role| {
             let entry = entries
@@ -127,9 +127,16 @@ fn directory_lock(home: &Path) -> Result<LockedFile, String> {
 }
 
 fn install_binaries(bundle: &Path, home: &Path) -> Result<(), String> {
+    install_binaries_for(bundle, home, false)
+}
+
+fn install_binaries_for(bundle: &Path, home: &Path, kubernetes_only: bool) -> Result<(), String> {
     let directory = bin(home);
     fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
     for (source, expected) in binaries(bundle)? {
+        if kubernetes_only && source.file_stem().is_none_or(|name| name != "kubectl") {
+            continue;
+        }
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
         std::io::copy(
@@ -149,6 +156,14 @@ fn install_binaries(bundle: &Path, home: &Path) -> Result<(), String> {
 }
 
 pub(crate) fn install(bundle: &Path, home: &Path) -> Result<(), String> {
+    install_selected(bundle, home, false)
+}
+
+pub(crate) fn install_kubectl(bundle: &Path, home: &Path) -> Result<(), String> {
+    install_selected(bundle, home, true)
+}
+
+fn install_selected(bundle: &Path, home: &Path, kubernetes_only: bool) -> Result<(), String> {
     // Validate shell support before installing files or modifying startup files.
     #[cfg(unix)]
     let plan = unix::plan(home, &bin(home))?;
@@ -156,7 +171,11 @@ pub(crate) fn install(bundle: &Path, home: &Path) -> Result<(), String> {
     let record_path = receipt::path(home);
     let mut record = receipt::load(&record_path)?;
     receipt::save(&record_path, &record)?;
-    install_binaries(bundle, home)?;
+    if kubernetes_only {
+        install_binaries_for(bundle, home, true)?;
+    } else {
+        install_binaries(bundle, home)?;
+    }
     #[cfg(unix)]
     for (path, snippet) in plan {
         unix::register_recorded(&path, &snippet, Some((&mut record, &record_path)))?;
@@ -275,6 +294,7 @@ mod tests {
         for (name, file) in [
             ("docker", "docker"),
             ("credentials", "docker-credential-fixture"),
+            ("kubectl", "kubectl"),
         ] {
             fs::write(bundle.join("bin").join(file), name.as_bytes()).unwrap();
             artifacts.push(serde_json::json!({"name": name, "destination": format!("bin/{file}"), "installed_sha256": format!("{:x}", Sha256::digest(name.as_bytes()))}));
@@ -285,6 +305,21 @@ mod tests {
         )
         .unwrap();
         bundle
+    }
+
+    #[test]
+    fn kubernetes_setup_installs_only_its_client_and_preserves_user_tools() {
+        let root = tempfile::tempdir().unwrap();
+        let bundle = fixture(root.path());
+        install_binaries_for(&bundle, root.path(), true).unwrap();
+        let directory = bin(root.path());
+        assert!(directory.join("kubectl").is_file());
+        assert!(!directory.join("docker").exists());
+        assert!(!directory.join("docker-credential-fixture").exists());
+        fs::remove_file(directory.join(".smol-studio-kubectl.json")).unwrap();
+        fs::write(directory.join("kubectl"), b"user client").unwrap();
+        install_binaries_for(&bundle, root.path(), true).unwrap();
+        assert_eq!(fs::read(directory.join("kubectl")).unwrap(), b"user client");
     }
 
     #[cfg(unix)]
@@ -469,11 +504,12 @@ mod tests {
             std::process::Command::new("/bin/sh")
                 .args([
                     "-c",
-                    ". \"$1\"; command -v docker; docker --version",
+                    ". \"$1\"; command -v docker; docker --version && kubectl version --client -o json",
                     "studio-fixture",
                 ])
                 .arg(&profile)
                 .env("PATH", "")
+                .env("KUBECONFIG", root.path().join("no-user-config"))
                 .env_remove("BASH_ENV")
                 .output()
                 .unwrap()
@@ -484,8 +520,13 @@ mod tests {
                 .join("System32")
                 .join("cmd.exe"),
         )
-        .args(["/d", "/c", "docker --version"])
+        .args([
+            "/d",
+            "/c",
+            "docker --version && kubectl version --client -o json",
+        ])
         .env("PATH", &directory)
+        .env("KUBECONFIG", root.path().join("no-user-config"))
         .output()
         .unwrap();
         assert!(
@@ -494,6 +535,23 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(String::from_utf8_lossy(&output.stdout).contains("Docker version"));
+        let start = output
+            .stdout
+            .iter()
+            .position(|b| *b == b'{')
+            .expect("kubectl version JSON");
+        let version: serde_json::Value = serde_json::from_slice(&output.stdout[start..]).unwrap();
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(bundle.join("manifest.json")).unwrap()).unwrap();
+        let pinned = manifest["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "kubectl")
+            .unwrap()["version"]
+            .as_str()
+            .unwrap();
+        assert_eq!(version["clientVersion"]["gitVersion"], format!("v{pinned}"));
         for (source, _) in binaries(&bundle).unwrap() {
             if source
                 .file_name()

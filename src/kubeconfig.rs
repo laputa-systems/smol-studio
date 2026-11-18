@@ -1,6 +1,9 @@
 //! Host kubeconfig selection without invoking kubectl, auth plugins or a cluster.
 //! Loading precedence and write destination follow client-go's PathOptions.
 mod file;
+mod managed;
+mod private;
+pub(crate) use managed::{refresh_cluster, use_cluster};
 mod yaml;
 use file::{Locks, Source};
 use sha2::{Digest, Sha256};

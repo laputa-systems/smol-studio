@@ -8,6 +8,9 @@ use windows_sys::Win32::{
     Storage::FileSystem::ReplaceFileW,
 };
 
+mod private;
+pub(crate) use private::make_private;
+
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
