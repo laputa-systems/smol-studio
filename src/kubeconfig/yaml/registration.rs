@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use yaml_edit::{Mapping, Sequence, YamlNode};
 
 fn sequence(node: YamlNode) -> Option<Sequence> {
@@ -198,6 +198,59 @@ pub(in crate::kubeconfig) fn register(
     if expected != actual {
         return Err(
             "Registration would change unrelated kubeconfig data; the file was preserved.".into(),
+        );
+    }
+    Ok(result)
+}
+
+pub(in crate::kubeconfig) fn remove(
+    text: &str,
+    names: &BTreeSet<(String, String)>,
+) -> Result<Zeroizing<String>, String> {
+    let (_, mut expected) = parse(text)?;
+    let detached = detach(text)?;
+    let (file, _) = parse(&detached)?;
+    for kind in ["contexts", "clusters", "users"] {
+        let Some(items) = expected
+            .as_mapping_mut()
+            .unwrap()
+            .get_mut(kind)
+            .and_then(YamlValue::as_sequence_mut)
+        else {
+            continue;
+        };
+        let indices = items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| {
+                let name = item.as_mapping()?.get("name")?.as_str()?;
+                names.contains(&(kind.into(), name.into())).then_some(index)
+            })
+            .collect::<Vec<_>>();
+        if indices.is_empty() {
+            continue;
+        }
+        let list = file.document().and_then(|d| d.get(kind)).and_then(sequence);
+        for index in indices.into_iter().rev() {
+            items.remove(index);
+            if let Some(list) = &list {
+                list.remove(index).ok_or(INVALID)?;
+            }
+        }
+        if list.is_none() && !file.set(kind, YamlValue::from_sequence(items.clone())) {
+            return Err(INVALID.into());
+        }
+    }
+    let result = Zeroizing::new(file.to_string());
+    if result.len() > super::super::file::LIMIT {
+        return Err("The updated kubeconfig exceeds the supported size; it was preserved.".into());
+    }
+    let (_, mut actual) = parse(&result)?;
+    normalize(&mut expected);
+    normalize(&mut actual);
+    if actual != expected {
+        return Err(
+            "Cleanup would change unrelated kubeconfig data; the file was preserved.".into(),
         );
     }
     Ok(result)

@@ -1,6 +1,10 @@
 use super::*;
 use std::{fs, path::PathBuf};
 
+#[cfg(unix)]
+mod live;
+mod removal;
+
 fn credentials() -> Credentials {
     let key = rcgen::KeyPair::generate().unwrap();
     let cert = rcgen::CertificateParams::new(vec!["localhost".into()])

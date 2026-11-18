@@ -29,7 +29,16 @@ pub(super) fn protect(path: &Path) -> Result<(), String> {
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(path)
             .map_err(|_| "Cannot open private Kubernetes storage.")?;
-        crate::config_access::unix::Access::make_private(&file, metadata.is_dir())?;
+        let opened = file
+            .metadata()
+            .map_err(|_| "Cannot inspect private Kubernetes storage.")?;
+        if opened.dev() != metadata.dev()
+            || opened.ino() != metadata.ino()
+            || (opened.is_file() && opened.nlink() != 1)
+        {
+            return Err("Private Kubernetes storage changed while opening it.".into());
+        }
+        crate::config_access::unix::Access::make_private(&file, opened.is_dir())?;
     }
     #[cfg(windows)]
     crate::config_access::windows::make_private(path)?;
@@ -169,6 +178,18 @@ pub(super) fn read(path: &Path) -> Result<Zeroizing<Vec<u8>>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn protecting_a_hard_link_does_not_change_the_shared_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original");
+        let alias = dir.path().join("alias");
+        fs::write(&original, b"shared data").unwrap();
+        fs::hard_link(&original, &alias).unwrap();
+        let before = fs::metadata(&original).unwrap().permissions();
+        assert!(protect(&alias).is_err());
+        assert_eq!(fs::metadata(&original).unwrap().permissions(), before);
+        assert_eq!(fs::read(&original).unwrap(), b"shared data");
+    }
     #[test]
     fn private_key_is_reused_and_a_modified_or_linked_file_is_not_replaced() {
         let dir = tempfile::tempdir().unwrap();

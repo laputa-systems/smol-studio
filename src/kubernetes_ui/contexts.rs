@@ -141,6 +141,7 @@ impl View {
             let current = self
                 .snapshot
                 .as_ref()
+                .filter(|s| s.selection(&s.current).is_some())
                 .map(|s| s.current.as_str())
                 .filter(|s| !s.is_empty())
                 .unwrap_or("None selected");

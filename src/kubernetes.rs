@@ -164,7 +164,7 @@ pub enum Output {
         clusters: Vec<Cluster>,
         details: Option<Box<Details>>,
     },
-    Changed,
+    Changed(Option<crate::kubeconfig::Snapshot>),
     Logs(String),
     LocalImages(Vec<crate::container_run::Image>),
     ImageImported {
@@ -601,7 +601,14 @@ pub fn execute(runtime: &Runtime, action: &Action, cancel: &AtomicBool) -> Resul
             format!("The cluster started, but its host configuration needs attention: {error}")
         })?;
     }
-    Ok(Output::Changed)
+    let contexts = if let Action::Delete(name) = action {
+        crate::kubeconfig::remove_cluster(runtime, name, cancel).map_err(|error| {
+            format!("The cluster was deleted, but host context cleanup needs attention: {error}")
+        })?
+    } else {
+        None
+    };
+    Ok(Output::Changed(contexts))
 }
 
 fn check_image_engine(cancel: &AtomicBool) -> Result<(), String> {

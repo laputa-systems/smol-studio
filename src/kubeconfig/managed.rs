@@ -485,3 +485,6 @@ fn export(
 
 #[cfg(test)]
 mod tests;
+
+mod removal;
+pub(crate) use removal::remove_cluster;

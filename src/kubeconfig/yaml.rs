@@ -1,6 +1,6 @@
 //! Lossless host-config edits, with semantic checks before publication.
 mod registration;
-pub(super) use registration::register;
+pub(super) use registration::{register, remove};
 use rowan::ast::AstNode;
 use std::{collections::HashMap, str::FromStr};
 use yaml_edit::anchor_resolution::AnchorRegistry;

@@ -233,7 +233,10 @@ impl KubernetesView {
                         self.valid = true;
                         self.activity = "Clusters up to date".into();
                     }
-                    Ok(Output::Changed) => {
+                    Ok(Output::Changed(contexts)) => {
+                        if let Some(snapshot) = contexts {
+                            self.host_contexts.registered(snapshot);
+                        }
                         match &pending.action {
                             Action::Create { name, .. } => {
                                 self.selected = Some(name.clone());
@@ -1037,6 +1040,31 @@ mod tests {
                 .any(|c| c.title == "smol-dev" && c.checked && c.enabled)
         );
         assert!(view.status().contains("ready for kubectl"));
+    }
+
+    #[test]
+    fn deletion_removes_host_menu_entries_without_selecting_another_cluster() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config");
+        std::fs::write(&path, "current-context: smol-dev\ncontexts:\n- name: prod\n  context: {cluster: production}\n").unwrap();
+        let sources =
+            smol_studio::kubeconfig::Sources::from_environment(None, path, directory.path().into())
+                .unwrap();
+        let mut view = KubernetesView {
+            selected: Some("dev".into()),
+            delete: Some("dev".into()),
+            ..Default::default()
+        };
+        complete(
+            &mut view,
+            Action::Delete("dev".into()),
+            Ok(Output::Changed(Some(sources.load().unwrap()))),
+        );
+        assert!(view.selected.is_none() && view.delete.is_none());
+        let menu = view.context_menu(true);
+        assert_eq!(menu.choices.len(), 1);
+        assert_eq!(menu.choices[0].title, "prod");
+        assert!(!menu.choices[0].checked);
     }
 
     #[test]
