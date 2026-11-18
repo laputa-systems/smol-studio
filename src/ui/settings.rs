@@ -166,6 +166,8 @@ impl Studio {
                 match saved {
                     Ok(()) => {
                         ctx.set_theme(appearance);
+                        // Earlier panels still carry the old style in this pass.
+                        ctx.request_discard("appearance changed");
                         self.settings_appearance_error = None;
                     }
                     Err(error) => self.settings_appearance_error = Some(error),
