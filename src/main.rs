@@ -26,6 +26,19 @@ use eframe::egui;
 use smol_studio::runtime::Runtime;
 
 fn main() -> eframe::Result {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp")) {
+        if std::env::args_os().count() != 2 {
+            eprintln!("Run smol-studio --mcp without other arguments.");
+            std::process::exit(2);
+        }
+        if let Err(error) =
+            smol_studio::agents::serve_stdio(std::io::stdin().lock(), std::io::stdout().lock())
+        {
+            eprintln!("Agent connection ended: {error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     #[cfg(target_os = "linux")]
     if let Some(result) = installation_command() {
         if let Err(error) = result {
@@ -69,7 +82,7 @@ fn main() -> eframe::Result {
             Some("--cli") => runtime.executable = path_argument(&mut args, "--cli"),
             Some("--help" | "-h") => {
                 println!(
-                    "Smol Studio\n\nUsage: smol-studio [--cli PATH]\n\nThe Smol CLI is found beside Studio, on PATH, or through SMOL_STUDIO_CLI.\nClosing Studio leaves machines running."
+                    "Smol Studio\n\nUsage: smol-studio [--cli PATH]\n       smol-studio --mcp\n\nThe Smol CLI is found beside Studio, on PATH, or through SMOL_STUDIO_CLI.\nAgent tools connect to the open desktop through MCP stdio.\nClosing Studio leaves machines running."
                 );
                 #[cfg(target_os = "linux")]
                 println!(
@@ -106,7 +119,11 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Smol Studio",
         options,
-        Box::new(move |cc| Ok(Box::new(ui::Studio::new(cc, runtime)))),
+        Box::new(move |cc| {
+            Ok(Box::new(
+                ui::Studio::new(cc, runtime).with_agents(&cc.egui_ctx),
+            ))
+        }),
     )
 }
 

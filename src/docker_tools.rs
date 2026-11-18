@@ -1,4 +1,4 @@
-//! Install bundled plugins only during explicit Docker setup, without editing credentials.
+//! Prepare bundled plugins for local workloads without editing credentials.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -243,15 +243,6 @@ fn config_directory() -> Result<PathBuf, String> {
         .map(std::path::PathBuf::from)
         .or_else(|| directories::BaseDirs::new().map(|d| d.home_dir().join(".docker")))
         .ok_or_else(|| "Cannot locate your Docker configuration directory.".into())
-}
-
-pub(crate) fn install() -> Result<(), String> {
-    let Some(bundle) = crate::docker_cli::bundled_directory() else {
-        return Ok(());
-    };
-    let home = directories::BaseDirs::new().ok_or("Cannot locate your home directory.")?;
-    crate::shell_tools::install(&bundle, home.home_dir())?;
-    install_at(&bundle, &config_directory()?)
 }
 
 /// Studio uses its bundled CLI without installing shell commands or changing PATH.

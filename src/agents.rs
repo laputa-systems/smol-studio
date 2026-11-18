@@ -1,0 +1,185 @@
+//! Agent requests are executed by the desktop's existing workers, so the
+//! selected runtime, project records and account remain owned by Studio.
+mod transport;
+
+use crate::{
+    compose::Source,
+    docker::{Action, ProjectAction},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+pub use transport::{Bridge, Request, call_desktop, configuration, serve_stdio};
+
+#[derive(Clone, Debug)]
+pub enum Operation {
+    Projects,
+    RunProject(Source),
+    StopProject(String),
+    ContainerLogs(String),
+    ContainerInspect(String),
+}
+
+impl Operation {
+    pub fn parse(name: &str, arguments: Value) -> Result<Self, String> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Empty {}
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Named {
+            name: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Container {
+            id: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Project {
+            files: Vec<std::path::PathBuf>,
+            name: Option<String>,
+            #[serde(default)]
+            env_files: Vec<std::path::PathBuf>,
+            #[serde(default)]
+            profiles: Vec<String>,
+            project_dir: Option<std::path::PathBuf>,
+        }
+        fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, String> {
+            serde_json::from_value(value).map_err(|e| format!("Invalid tool arguments: {e}"))
+        }
+        match name {
+            "studio_projects" => {
+                let _: Empty = decode(arguments)?;
+                Ok(Self::Projects)
+            }
+            "studio_run_project" => {
+                let project: Project = decode(arguments)?;
+                let source = Source {
+                    files: project.files,
+                    name: project.name,
+                    env_files: project.env_files,
+                    profiles: project.profiles,
+                    project_dir: project.project_dir,
+                };
+                source.validate()?;
+                Ok(Self::RunProject(source))
+            }
+            "studio_stop_project" => {
+                let project: Named = decode(arguments)?;
+                crate::compose::validate_name(&project.name)?;
+                Ok(Self::StopProject(project.name))
+            }
+            "studio_container_logs" | "studio_container_inspect" => {
+                let container: Container = decode(arguments)?;
+                crate::docker::validate_container_id(&container.id)?;
+                if name == "studio_container_logs" {
+                    Ok(Self::ContainerLogs(container.id))
+                } else {
+                    Ok(Self::ContainerInspect(container.id))
+                }
+            }
+            _ => Err("Unknown Studio tool.".into()),
+        }
+    }
+
+    pub fn action(&self) -> Action {
+        match self {
+            Self::Projects => Action::Projects,
+            Self::RunProject(source) => Action::Compose {
+                source: source.clone(),
+                up: true,
+            },
+            Self::StopProject(name) => Action::Project {
+                name: name.clone(),
+                action: ProjectAction::Stop,
+            },
+            Self::ContainerLogs(id) => Action::Logs(id.clone()),
+            Self::ContainerInspect(id) => Action::Inspect(id.clone()),
+        }
+    }
+}
+
+pub fn tools() -> Value {
+    let string = json!({"type":"string"});
+    let strings = json!({"type":"array","items":{"type":"string"},"maxItems":32});
+    let definitions = [
+        (
+            "studio_projects",
+            "List projects",
+            "List Studio's local Compose projects, their saved configuration and containers.",
+            json!({}),
+            json!([]),
+            true,
+        ),
+        (
+            "studio_run_project",
+            "Run project",
+            "Build and run a Compose project using Studio's selected engine, automatically preparing local tools and saving the project for the desktop; use inspect on the returned containers to get published URLs.",
+            json!({"files":strings,"name":string,"env_files":strings,"profiles":strings,"project_dir":string}),
+            json!(["files"]),
+            false,
+        ),
+        (
+            "studio_stop_project",
+            "Stop project",
+            "Stop a local Compose project's service containers, preserving its data and saved configuration.",
+            json!({"name":string}),
+            json!(["name"]),
+            false,
+        ),
+        (
+            "studio_container_logs",
+            "Read container logs",
+            "Read a bounded snapshot of a local container's logs; get its exact ID from studio_projects.",
+            json!({"id":string}),
+            json!(["id"]),
+            true,
+        ),
+        (
+            "studio_container_inspect",
+            "Inspect container",
+            "Inspect a local container's state and published URLs without exposing its environment variables or registry credentials.",
+            json!({"id":string}),
+            json!(["id"]),
+            true,
+        ),
+    ];
+    json!({"tools": definitions.into_iter().map(|(name,title,description,properties,required,read_only)| json!({
+        "name":name,"title":title,"description":description,
+        "inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},
+        "annotations":{"readOnlyHint":read_only,"destructiveHint":!read_only,"openWorldHint":true}
+    })).collect::<Vec<_>>()})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_unknown_arguments_and_unscoped_container_names() {
+        assert!(Operation::parse("studio_projects", json!({"endpoint":"other"})).is_err());
+        assert!(Operation::parse("studio_container_logs", json!({"id":"--help"})).is_err());
+        assert!(
+            Operation::parse("studio_run_project", json!({"files":["relative.yaml"]})).is_err()
+        );
+        assert!(Operation::parse("studio_stop_project", json!({"name":"other;echo"})).is_err());
+        assert!(Operation::parse("unknown", json!({})).is_err());
+    }
+
+    #[test]
+    fn project_options_reach_the_existing_compose_operation() {
+        let file = std::env::temp_dir().join("project with spaces/compose.yaml");
+        let op = Operation::parse(
+            "studio_run_project",
+            json!({"files":[file],"name":"app","profiles":["dev"]}),
+        )
+        .unwrap();
+        let Action::Compose { source, up } = op.action() else {
+            panic!("wrong operation")
+        };
+        assert!(up);
+        assert_eq!(source.files, [file]);
+        assert_eq!(source.profiles, ["dev"]);
+    }
+}

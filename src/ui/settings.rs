@@ -35,6 +35,11 @@ impl Studio {
                 return Err("The CLI did not return a machine inventory.".into());
             };
             let changed = candidate != self.runtime;
+            if changed && self.docker.agent_active() {
+                return Err(
+                    "Wait for the agent operation to finish before changing runtimes.".into(),
+                );
+            }
             if changed && self.kubernetes.mutating() {
                 return Err(
                     "Wait for the Kubernetes operation to finish before changing runtimes.".into(),
@@ -164,6 +169,20 @@ impl Studio {
                 .max_height((ctx.content_rect().height() - 360.0).clamp(160.0, 300.0))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    ui.label(design::heading("Agent tools", 16.0));
+                    ui.label("Let your coding agent run projects, read logs, and find local app URLs in Studio.");
+                    if let Some(error) = &self.agent_error {
+                        ui.label(error);
+                    } else if ui.button("Copy agent configuration").clicked() {
+                        match smol_studio::agents::configuration() {
+                            Ok(configuration) => {
+                                ctx.copy_text(configuration);
+                                self.settings_feedback = Some("Copied MCP configuration; add it to your agent and keep Studio open.".into());
+                            }
+                            Err(error) => self.settings_error = Some(error),
+                        }
+                    }
+                    ui.add_space(16.0);
                     #[cfg(target_os = "macos")]
                     {
                         let mut visible = self.desktop_menu.status_visible();

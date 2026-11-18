@@ -60,7 +60,7 @@ impl Studio {
                         ui.add_space(22.0);
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new("Already running something?").color(design::palette(ui).muted));
-                            if ui.add_enabled(!self.docker.navigating(), egui::Button::new("Open projects & containers")).clicked() {
+                            if ui.add_enabled(!self.docker.navigating(), egui::Button::new("Open containers")).clicked() {
                                 self.navigate(Destination::Docker(Kind::Containers));
                             }
                         });

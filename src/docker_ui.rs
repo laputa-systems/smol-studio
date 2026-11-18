@@ -1,3 +1,4 @@
+mod agents;
 mod connection;
 mod container_list;
 mod diagnostics;
@@ -37,6 +38,7 @@ enum ContainerTab {
 }
 
 pub struct DockerView {
+    agent: Option<agents::Pending>,
     worker: DockerWorker,
     progress: crate::command_progress_ui::ProgressView,
     connection: Option<smol_studio::docker_connection::Connection>,
@@ -168,6 +170,7 @@ impl DockerView {
         let repaint = ctx.clone();
         let ctx = ctx.clone();
         Self {
+            agent: None,
             worker: DockerWorker::new(move || ctx.request_repaint()),
             progress: crate::command_progress_ui::ProgressView::default(),
             connection: None,
@@ -368,7 +371,7 @@ impl DockerView {
             Ok(()) => {
                 if matches!(
                     action,
-                    Action::Configure | Action::InstallTerminalTools | Action::RemoveTerminalTools
+                    Action::InstallTerminalTools | Action::RemoveTerminalTools
                 ) {
                     self.connection_error = None;
                     self.terminal_tools_notice = None;
@@ -402,6 +405,10 @@ impl DockerView {
     pub fn logic(&mut self, runtime: &Runtime) {
         while let Ok(done) = self.worker.events.try_recv() {
             self.pending = None;
+            if self.agent.is_some() {
+                self.finish_agent(runtime, done.result);
+                continue;
+            }
             match done.result {
                 Ok(Output::VolumeFolderOpened(path)) => {
                     self.volume_folder_error = None;
@@ -699,9 +706,6 @@ impl DockerView {
                         self.storage_selected = Some(name.clone());
                         self.query.clear();
                     }
-                    if matches!(done.action, Action::Configure) {
-                        self.connection = None;
-                    }
                     self.activity = match done.action {
                         Action::TagImage(_) => "Image tag updated.",
                         Action::PullImage { .. } => "Image pulled.",
@@ -728,7 +732,6 @@ impl DockerView {
                         Action::Restart(_) => "Container restarted.",
                         Action::Resume(_) => "Container resumed.",
                         Action::Rename { .. } => "Container renamed.",
-                        Action::Configure => "Docker setup finished. Checking connection…",
                         Action::ForgetProject(_) => {
                             "Project forgotten; files and volumes retained."
                         }
@@ -837,9 +840,7 @@ impl DockerView {
                     }
                     if matches!(
                         done.action,
-                        Action::Configure
-                            | Action::InstallTerminalTools
-                            | Action::RemoveTerminalTools
+                        Action::InstallTerminalTools | Action::RemoveTerminalTools
                     ) {
                         self.connection_error = Some(e.clone());
                         self.connection_open = true;
@@ -1670,12 +1671,39 @@ impl DockerView {
                         );
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.menu_button("More", |ui| {
+                            if ui
+                                .add_enabled(self.pending.is_none(), egui::Button::new("Refresh"))
+                                .clicked()
+                            {
+                                self.refresh(runtime);
+                                ui.close();
+                            }
+                            if self.kind == Kind::Containers
+                                && !cfg!(windows)
+                                && ui
+                                    .add_enabled(
+                                        self.pending.is_none(),
+                                        egui::Button::new("Import from Docker Desktop…"),
+                                    )
+                                    .clicked()
+                            {
+                                self.open_migration(runtime);
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.button("Tools & diagnostics…").clicked() {
+                                self.connection_open = true;
+                                self.check_connection(runtime, false);
+                                ui.close();
+                            }
+                        });
                         if self.kind == Kind::Containers
                             && !cfg!(windows)
                             && ui
                                 .add_enabled(
                                     self.pending.is_none() && self.connected(),
-                                    design::primary(ui, "+  Run container"),
+                                    egui::Button::new("Run container…"),
                                 )
                                 .clicked()
                         {
@@ -1685,7 +1713,7 @@ impl DockerView {
                             if ui
                                 .add_enabled(
                                     self.pending.is_none() && self.connected(),
-                                    egui::Button::new("Open Compose project…"),
+                                    design::primary(ui, "Open project…"),
                                 )
                                 .clicked()
                             {
@@ -1729,18 +1757,8 @@ impl DockerView {
                         {
                             self.archive_image = Some(image_archive::Form::import());
                         }
-                        if ui
-                            .add_enabled(self.pending.is_none(), egui::Button::new("Refresh"))
-                            .clicked()
-                        {
-                            self.refresh(runtime);
-                        }
                         if self.pending.is_some() {
                             ui.spinner();
-                        }
-                        if ui.button("Tools & diagnostics").clicked() {
-                            self.connection_open = true;
-                            self.check_connection(runtime, false);
                         }
                     });
                 });
@@ -1861,12 +1879,7 @@ impl DockerView {
         self.resource_dialog(&ctx, runtime);
         self.image_tag_dialog(&ctx, runtime);
         self.image_archive_dialog(&ctx, runtime, frame);
-        self.connection_setup_dialog(&ctx, runtime);
-        if let Some(action) = self
-            .confirm
-            .clone()
-            .filter(|a| !matches!(a, Action::Configure))
-        {
+        if let Some(action) = self.confirm.clone() {
             let mut open = true;
             let terminal_tools = matches!(
                 action,

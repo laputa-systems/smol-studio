@@ -43,7 +43,6 @@ pub enum Action {
     ReviewRegistrySignins,
     MigrateRegistrySignins(Arc<crate::registry_credentials::Plan>),
     ImportDesktop(crate::docker_migration::Selection),
-    Configure,
     InstallTerminalTools,
     RemoveTerminalTools,
     RunImages,
@@ -465,31 +464,12 @@ fn execute_with_progress(
         };
         return Ok(Output::TerminalToolsChanged(message));
     }
-    let mut command;
-    if matches!(action, Action::Configure) {
-        crate::docker_tools::install()?;
-        command = Command::new(crate::runtime::find_tool(if cfg!(windows) {
-            "smolvm.exe"
-        } else {
-            "smolvm"
-        }));
-        crate::runtime::clear_engine_overrides(&mut command);
-        command.args(["--error-format", "json"]);
-        if let Some(path) = &runtime.state_dir {
-            command.arg("--state-dir").arg(path);
-        }
-        command.arg("engine");
-        if let Some(path) = crate::docker_cli::helper_path(&crate::docker_cli::executable()) {
-            command.env("PATH", path);
-        }
-    } else {
-        command = crate::docker_cli::command();
-        command.args(docker_args(action)?);
-        // Docker's explicit context wins; remove environment ambiguity as well.
-        command
-            .env_remove("DOCKER_HOST")
-            .env_remove("DOCKER_CONTEXT");
-    }
+    let mut command = crate::docker_cli::command();
+    command.args(docker_args(action)?);
+    // Docker's explicit context wins; remove environment ambiguity as well.
+    command
+        .env_remove("DOCKER_HOST")
+        .env_remove("DOCKER_CONTEXT");
     command.env("NO_COLOR", "1").env("RUST_LOG", "error");
     #[cfg(windows)]
     {

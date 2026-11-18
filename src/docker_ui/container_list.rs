@@ -96,7 +96,7 @@ impl DockerView {
                     .inner_margin(12),
             )
             .show(ui, |ui| {
-                design::workspace_search(ui, &mut self.query, "Search apps and containers…");
+                design::workspace_search(ui, &mut self.query, "Search projects and containers…");
                 ui.add_space(12.0);
                 design::eyebrow(ui, &format!("CONTAINERS  /  {}", self.rows.len()));
                 ui.add_space(8.0);
@@ -111,7 +111,7 @@ impl DockerView {
                         RichText::new(if self.rows.is_empty() && self.projects.is_empty() {
                             "No containers yet"
                         } else {
-                            "No matching apps or containers"
+                            "No matching projects or containers"
                         })
                         .small()
                         .color(design::palette(ui).muted),
