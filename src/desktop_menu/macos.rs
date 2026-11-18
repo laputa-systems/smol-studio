@@ -1,3 +1,4 @@
+use super::model::{Action, Entry, Snapshot, Verb};
 use eframe::egui::{self, Event, Key, Modifiers};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
@@ -100,9 +101,11 @@ fn install_quit_guard(app: &NSApplication, ctx: &egui::Context) -> Rc<QuitGuard>
     guard
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Command {
     Show,
+    ShowKey(Key),
+    Workload(Action),
     Settings,
     Key(Key, bool),
     Copy,
@@ -111,6 +114,7 @@ enum Command {
     Close,
 }
 struct BridgeState {
+    active: Cell<bool>,
     commands: Vec<Command>,
     sender: SyncSender<Command>,
     ctx: egui::Context,
@@ -126,13 +130,13 @@ define_class!(
     impl StudioMenuTarget {
         // Keep Studio's dynamic guards when AppKit auto-validates the app menu.
         #[unsafe(method(validateMenuItem:))]
-        fn validate(&self, item: &NSMenuItem) -> bool { item.isEnabled() }
+        fn validate(&self, item: &NSMenuItem) -> bool { self.ivars().active.get() && item.isEnabled() }
 
         #[unsafe(method(studioMenuAction:))]
         fn activate(&self, item: &NSMenuItem) {
-            if !item.isEnabled() { return; }
-            let Some(command) = self.ivars().commands.get(item.tag() as usize).copied() else { return; };
-            if matches!(command, Command::Show | Command::Settings) {
+            if !self.ivars().active.get() || !item.isEnabled() { return; }
+            let Some(command) = self.ivars().commands.get(item.tag() as usize).cloned() else { return; };
+            if matches!(command, Command::Show | Command::Settings | Command::ShowKey(_)) || matches!(&command, Command::Workload(action) if action.verb != Verb::Copy) {
                 let app = NSApplication::sharedApplication(self.mtm());
                 app.unhide(None);
                 // Keep macOS 13 support; activate() was introduced in macOS 14.
@@ -177,6 +181,11 @@ pub struct DesktopMenu {
     docker: Vec<Retained<NSMenuItem>>,
     close: Vec<Retained<NSMenuItem>>,
     enabled: Cell<Option<(bool, bool, bool)>>,
+    environments: Retained<NSMenu>,
+    containers: Retained<NSMenu>,
+    workload_target: RefCell<Option<Retained<StudioMenuTarget>>>,
+    workload_snapshot: RefCell<Snapshot>,
+    workload_actions: RefCell<Vec<Action>>,
 }
 
 fn item(
@@ -293,6 +302,14 @@ impl DesktopMenu {
         status_menu.setTitle(&NSString::from_str("Smol Studio"));
         status_menu.setAutoenablesItems(false);
         add(&status_menu, "Open Smol Studio", "", Command::Show);
+        let environments = submenu(mtm, &status_menu, "Environments");
+        let containers = submenu(mtm, &status_menu, "Containers");
+        navigation.push(add(
+            &status_menu,
+            "System resources",
+            "",
+            Command::ShowKey(Key::Num9),
+        ));
         navigation.push(add(&status_menu, "Settings…", "", Command::Settings));
         status_menu.addItem(&NSMenuItem::separatorItem(mtm));
         close.push(add(&status_menu, "Quit Smol Studio", "", Command::Close));
@@ -322,6 +339,7 @@ impl DesktopMenu {
             }
         }
         let allocated = StudioMenuTarget::alloc(mtm).set_ivars(BridgeState {
+            active: Cell::new(true),
             commands,
             sender,
             ctx: ctx.clone(),
@@ -342,6 +360,11 @@ impl DesktopMenu {
             docker,
             close,
             enabled: Cell::new(None),
+            environments,
+            containers,
+            workload_target: RefCell::new(None),
+            workload_snapshot: RefCell::new(Snapshot::default()),
+            workload_actions: RefCell::new(vec![]),
         }
     }
 
@@ -351,10 +374,17 @@ impl DesktopMenu {
             let command = match command {
                 Command::Show => continue,
                 Command::Settings => Command::Key(Key::Comma, false),
+                Command::ShowKey(key) => Command::Key(key, false),
+                Command::Workload(action) => {
+                    self.workload_actions.borrow_mut().push(action);
+                    continue;
+                }
                 command => command,
             };
             let event = match command {
-                Command::Show | Command::Settings => unreachable!(),
+                Command::Show | Command::Settings | Command::ShowKey(_) | Command::Workload(_) => {
+                    unreachable!()
+                }
                 Command::Key(key, shift) => Event::Key {
                     key,
                     physical_key: None,
@@ -397,6 +427,92 @@ impl DesktopMenu {
         close
     }
 
+    pub fn take_workload_actions(&self) -> Vec<Action> {
+        std::mem::take(&mut *self.workload_actions.borrow_mut())
+    }
+
+    pub fn workloads(&self, snapshot: Snapshot) {
+        if self.workload_target.borrow().is_some() && *self.workload_snapshot.borrow() == snapshot {
+            return;
+        }
+        let mtm = MainThreadMarker::new().expect("menus stay on the main thread");
+        let mut commands = Vec::new();
+        let mut wired = Vec::new();
+        fn populate(
+            mtm: MainThreadMarker,
+            menu: &NSMenu,
+            entries: &[Entry],
+            commands: &mut Vec<Command>,
+            wired: &mut Vec<Retained<NSMenuItem>>,
+        ) {
+            for entry in entries.iter().take(50) {
+                let child = submenu(mtm, menu, &entry.title);
+                for choice in &entry.choices {
+                    let item = item(mtm, &choice.title, "", Some(sel!(studioMenuAction:)));
+                    item.setTag(commands.len() as isize);
+                    item.setEnabled(choice.enabled);
+                    commands.push(Command::Workload(choice.action.clone()));
+                    wired.push(item.clone());
+                    child.addItem(&item);
+                }
+                populate(mtm, &child, &entry.children, commands, wired);
+            }
+            if entries.len() > 50 {
+                let more = item(mtm, "More workloads are available in Studio", "", None);
+                more.setEnabled(false);
+                menu.addItem(&more);
+            }
+        }
+        for (menu, entries, title, key) in [
+            (
+                &self.environments,
+                &snapshot.environments,
+                "Open environments…",
+                Key::Num1,
+            ),
+            (
+                &self.containers,
+                &snapshot.containers,
+                "Open containers…",
+                Key::Num2,
+            ),
+        ] {
+            menu.removeAllItems();
+            let open = item(mtm, title, "", Some(sel!(studioMenuAction:)));
+            open.setTag(commands.len() as isize);
+            open.setEnabled(
+                self.enabled
+                    .get()
+                    .is_some_and(|v| v.0 && (key != Key::Num2 || v.1)),
+            );
+            commands.push(Command::ShowKey(key));
+            wired.push(open.clone());
+            menu.addItem(&open);
+            menu.addItem(&NSMenuItem::separatorItem(mtm));
+            if entries.is_empty() {
+                let empty = item(mtm, "Open Studio to load workloads", "", None);
+                empty.setEnabled(false);
+                menu.addItem(&empty);
+            }
+            populate(mtm, menu, entries, &mut commands, &mut wired);
+        }
+        let allocated = StudioMenuTarget::alloc(mtm).set_ivars(BridgeState {
+            active: Cell::new(true),
+            commands,
+            sender: self._target.ivars().sender.clone(),
+            ctx: self._target.ivars().ctx.clone(),
+        });
+        // SAFETY: NSObject's designated initializer; targets outlive all their menu items.
+        let target: Retained<StudioMenuTarget> = unsafe { msg_send![super(allocated), init] };
+        for entry in wired {
+            unsafe { entry.setTarget(Some(&target)) };
+        }
+        if let Some(old) = self.workload_target.borrow_mut().replace(target) {
+            old.ivars().active.set(false);
+        }
+        *self.workload_snapshot.borrow_mut() = snapshot;
+    }
+
     pub fn status_visible(&self) -> bool {
         self.status_item.isVisible()
     }
@@ -410,6 +526,9 @@ impl DesktopMenu {
             == Some((navigation, docker, close))
         {
             return;
+        }
+        if let Some(old) = self.workload_target.borrow_mut().take() {
+            old.ivars().active.set(false);
         }
         self.quit_guard.allowed.set(close);
         for entry in &self.navigation {

@@ -1,0 +1,111 @@
+use super::*;
+use crate::desktop_menu::model::{Action, Entry, Snapshot, Target, Verb};
+
+impl Studio {
+    pub(super) fn workload_menu(&self) -> Snapshot {
+        let enabled = !self.modal_open() && !self.switcher.open && !self.docker.modal_open();
+        let mut environments: Vec<_> = self
+            .machines
+            .iter()
+            .map(|machine| {
+                let target = Target::Local(self.runtime.clone(), machine.name.clone());
+                let mut entry = Entry::new(&machine.name, "Local", &machine.state);
+                let ready = enabled && self.local_ready();
+                entry.add("Open in Studio", &target, Verb::Open, enabled);
+                if machine.can_start() {
+                    entry.add("Start", &target, Verb::Start, ready);
+                }
+                if machine.can_stop() {
+                    entry.add("Stop", &target, Verb::Stop, ready);
+                }
+                if machine.state == "paused" {
+                    entry.add("Resume", &target, Verb::Resume, ready);
+                }
+                if machine.state == "running" {
+                    entry.add("Open terminal", &target, Verb::Terminal, ready);
+                    entry.add("Browse files", &target, Verb::Files, ready);
+                }
+                entry.add("Show logs", &target, Verb::Logs, enabled);
+                entry.add("Copy machine name", &target, Verb::Copy, enabled);
+                entry
+            })
+            .collect();
+        environments.extend(self.cloud.workload_menu(enabled));
+        environments.sort_by_key(|e| e.title.to_lowercase());
+        Snapshot {
+            environments,
+            containers: self.docker.workload_menu(&self.runtime, enabled),
+        }
+    }
+
+    pub(super) fn receive_workload_menu(&mut self, ctx: &egui::Context) {
+        for action in self.desktop_menu.take_workload_actions() {
+            self.workload_menu_action(ctx, action);
+        }
+    }
+
+    fn workload_menu_action(&mut self, ctx: &egui::Context, action: Action) -> bool {
+        // Resolve the exact identity again after queued native input, account/runtime
+        // changes, inventory completions and modal guards have been processed.
+        if !self.workload_menu().permits(&action) {
+            return false;
+        }
+        if action.verb == Verb::Copy {
+            let value = match &action.target {
+                Target::Local(_, value)
+                | Target::Container(_, value)
+                | Target::Project(_, value) => value,
+                Target::Cloud { id, .. } => id,
+            };
+            ctx.copy_text(value.clone());
+            return true;
+        }
+        match &action.target {
+            Target::Local(_, name) => {
+                self.workspace = Workspace::Machines;
+                self.location = Location::All;
+                self.query.clear();
+                self.filter = Filter::All;
+                self.selected_cloud = false;
+                self.selected = Some(name.clone());
+                self.logs.reset();
+                self.tab = match action.verb {
+                    Verb::Logs => Tab::Logs,
+                    Verb::Files => Tab::Files,
+                    _ => Tab::Overview,
+                };
+                match action.verb {
+                    Verb::Start => self.submit(Operation::Start(name.clone())),
+                    Verb::Stop => self.submit(Operation::Stop(name.clone())),
+                    Verb::Resume => self.submit(Operation::Resume(name.clone())),
+                    Verb::Terminal => {
+                        if let Err(error) =
+                            self.terminals
+                                .open_machine(ctx, self.runtime.clone(), name.clone())
+                        {
+                            self.terminals.show_error(error);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Target::Cloud { .. } => {
+                self.workspace = Workspace::Machines;
+                self.location = Location::All;
+                self.query.clear();
+                self.filter = Filter::All;
+                self.selected_cloud = true;
+                self.cloud.workload_menu_action(ctx, &action);
+            }
+            Target::Container(..) | Target::Project(..) => {
+                self.workspace = Workspace::Containers;
+                self.docker
+                    .workload_menu_action(ctx, &self.runtime, &action);
+            }
+        }
+        true
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;

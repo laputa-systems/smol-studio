@@ -6,6 +6,7 @@ mod console;
 mod create;
 mod return_machine;
 mod transfer;
+mod workload_menu;
 
 use crate::design;
 use eframe::egui::{self, Color32, RichText};

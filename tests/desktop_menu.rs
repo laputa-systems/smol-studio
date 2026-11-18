@@ -112,20 +112,20 @@ fn main() {
         .expect("Studio menu-bar button");
     assert_eq!(status_button.title().to_string(), "smol");
     assert_eq!(status_button.toolTip().unwrap().to_string(), "Smol Studio");
-    assert_eq!(status_menu.numberOfItems(), 4);
+    assert_eq!(status_menu.numberOfItems(), 7);
     assert_eq!(
         status_menu.itemAtIndex(0).unwrap().title().to_string(),
         "Open Smol Studio"
     );
     assert_eq!(
-        status_menu.itemAtIndex(1).unwrap().title().to_string(),
+        status_menu.itemAtIndex(4).unwrap().title().to_string(),
         "Settings…"
     );
     assert_eq!(
-        status_menu.itemAtIndex(3).unwrap().title().to_string(),
+        status_menu.itemAtIndex(6).unwrap().title().to_string(),
         "Quit Smol Studio"
     );
-    for index in [0, 1, 3] {
+    for index in [0, 3, 4, 6] {
         assert!(
             status_menu
                 .itemAtIndex(index)
@@ -214,13 +214,13 @@ fn main() {
         status_menu.itemAtIndex(0).unwrap().isEnabled(),
         "Studio must remain reachable while busy"
     );
-    assert!(!status_menu.itemAtIndex(1).unwrap().isEnabled());
-    assert!(!status_menu.itemAtIndex(3).unwrap().isEnabled());
+    assert!(!status_menu.itemAtIndex(4).unwrap().isEnabled());
+    assert!(!status_menu.itemAtIndex(6).unwrap().isEnabled());
     let mut raw = egui::RawInput::default();
     app_menu.performActionForItemAtIndex(1);
     edit.performActionForItemAtIndex(find_index);
-    status_menu.performActionForItemAtIndex(1);
-    status_menu.performActionForItemAtIndex(3);
+    status_menu.performActionForItemAtIndex(4);
+    status_menu.performActionForItemAtIndex(6);
     assert!(!menu.input(&mut raw));
     assert!(
         raw.events.is_empty(),
@@ -264,7 +264,7 @@ fn main() {
     assert!(commands.contains(&egui::ViewportCommand::Minimized(false)));
     assert!(commands.contains(&egui::ViewportCommand::Focus));
     show_output.textures_delta.clear();
-    status_menu.performActionForItemAtIndex(1);
+    status_menu.performActionForItemAtIndex(4);
     assert!(!menu.input(&mut raw));
     assert!(matches!(raw.events.as_slice(), [
         Event::Key { key: Key::Comma, pressed: true, modifiers, .. },
@@ -335,11 +335,115 @@ fn main() {
     );
     app_menu.performActionForItemAtIndex(app_menu.numberOfItems() - 1);
     assert!(menu.input(&mut raw), "Quit must enter the same close guard");
-    status_menu.performActionForItemAtIndex(3);
+    status_menu.performActionForItemAtIndex(6);
     assert!(
         menu.input(&mut raw),
         "Menu-bar Quit must enter Studio's close guard"
     );
+    // Exercise the real native item-to-command bridge, including identity changes.
+    use desktop_menu::model::{Action, Entry, Snapshot, Target, Verb};
+    let target = Target::Local(
+        smol_studio::runtime::Runtime {
+            executable: "/fixture/smol".into(),
+            state_dir: Some("/fixture/one".into()),
+        },
+        "same-name".into(),
+    );
+    let action = Action {
+        target: target.clone(),
+        verb: Verb::Start,
+    };
+    let mut entry = Entry::new("same-name", "Local", "stopped");
+    entry.add("Start", &target, Verb::Start, true);
+    entry.add("Stop", &target, Verb::Stop, false);
+    let snapshot = Snapshot {
+        environments: vec![entry],
+        containers: vec![],
+    };
+    assert!(snapshot.permits(&action));
+    assert!(!snapshot.permits(&Action {
+        target: target.clone(),
+        verb: Verb::Stop
+    }));
+    menu.update(true, true, true);
+    menu.workloads(snapshot.clone());
+    let environments = status_menu.itemAtIndex(1).unwrap().submenu().unwrap();
+    let workload = environments.itemAtIndex(2).unwrap().submenu().unwrap();
+    let original_item = environments.itemAtIndex(2).unwrap();
+    menu.workloads(snapshot.clone());
+    assert!(
+        std::ptr::eq(&*original_item, &*environments.itemAtIndex(2).unwrap()),
+        "unchanged state must not rebuild native menus"
+    );
+    workload.performActionForItemAtIndex(0);
+    assert!(!menu.input(&mut raw));
+    assert_eq!(menu.take_workload_actions(), vec![action.clone()]);
+    workload.performActionForItemAtIndex(1);
+    assert!(!menu.input(&mut raw));
+    assert!(
+        menu.take_workload_actions().is_empty(),
+        "disabled actions must not dispatch"
+    );
+    let mut changed = snapshot;
+    if let Target::Local(runtime, _) = &mut changed.environments[0].choices[0].action.target {
+        runtime.state_dir = Some("/fixture/two".into());
+    }
+    assert!(
+        !changed.permits(&action),
+        "same name in a different data root is a different workload"
+    );
+    menu.workloads(changed);
+    workload.performActionForItemAtIndex(0);
+    assert!(!menu.input(&mut raw));
+    assert!(
+        menu.take_workload_actions().is_empty(),
+        "retained old menu must not target replacement workloads"
+    );
+    let runtime = smol_studio::runtime::Runtime {
+        executable: "/fixture/smol".into(),
+        state_dir: None,
+    };
+    for target in [
+        Target::Container(runtime.clone(), "exact-container-id".into()),
+        Target::Project(runtime, "project".into()),
+        Target::Cloud {
+            subject: "account-a".into(),
+            tenant: Some("org-a".into()),
+            id: "machine-a".into(),
+        },
+    ] {
+        let mut entry = Entry::new("duplicate display name", "Workload", "running");
+        let verbs = [
+            Verb::Open,
+            Verb::Resume,
+            Verb::Terminal,
+            Verb::Files,
+            Verb::Logs,
+            Verb::Copy,
+        ];
+        for verb in verbs {
+            entry.add("Action", &target, verb, true);
+        }
+        let snapshot = Snapshot {
+            environments: vec![entry],
+            containers: vec![],
+        };
+        menu.workloads(snapshot.clone());
+        let submenu = environments.itemAtIndex(2).unwrap().submenu().unwrap();
+        for (index, verb) in verbs.into_iter().enumerate() {
+            submenu.performActionForItemAtIndex(index as isize);
+            menu.input(&mut raw);
+            let actions = menu.take_workload_actions();
+            assert_eq!(
+                actions,
+                vec![Action {
+                    target: target.clone(),
+                    verb
+                }]
+            );
+            assert!(snapshot.permits(&actions[0]));
+        }
+    }
     for (mode, marker) in [
         ("--native-quit-blocked", "Native quit was cancelled"),
         ("--native-quit-idle", "Native idle quit starting"),
@@ -421,6 +525,23 @@ fn winit_menu_probe(root: std::path::PathBuf) {
             raw: &mut eframe::egui::RawInput,
         ) {
             let close = self.menu.input(raw);
+            let actions = self.menu.take_workload_actions();
+            if self.phase == 13 && !actions.is_empty() {
+                assert_eq!(actions.len(), 1);
+                assert_eq!(actions[0].verb, desktop_menu::model::Verb::Copy);
+                assert!(
+                    NSApplication::sharedApplication(MainThreadMarker::new().unwrap()).isHidden()
+                );
+                self.checked("copy action arrived without restoring the hidden window");
+                self.phase = 14;
+            } else if self.phase == 11 && !actions.is_empty() {
+                assert_eq!(actions.len(), 1);
+                assert_eq!(actions[0].verb, desktop_menu::model::Verb::Open);
+                self.checked("native workload action reached the hidden window");
+                self.phase = 12;
+            } else {
+                assert!(actions.is_empty());
+            }
             if self.phase == 5
                 && raw.events.iter().any(|e| {
                     matches!(
@@ -481,10 +602,64 @@ fn winit_menu_probe(root: std::path::PathBuf) {
                     }
                     4 if !window.isMiniaturized() && window.isVisible() => {
                         self.checked("menu restored minimized window");
-                        self.action(1);
+                        self.action(4);
                         self.phase = 5;
                     }
                     6 => {
+                        app.hide(None);
+                        self.phase = 10;
+                    }
+                    10 if app.isHidden() => {
+                        use desktop_menu::model::{Entry, Snapshot, Target, Verb};
+                        let target = Target::Local(
+                            smol_studio::runtime::Runtime {
+                                executable: "/fixture/smol".into(),
+                                state_dir: None,
+                            },
+                            "native-probe".into(),
+                        );
+                        let mut entry = Entry::new("native-probe", "Local", "stopped");
+                        entry.add("Open in Studio", &target, Verb::Open, true);
+                        entry.add("Copy name", &target, Verb::Copy, true);
+                        self.menu.workloads(Snapshot {
+                            environments: vec![entry],
+                            containers: vec![],
+                        });
+                        let menu = self
+                            .menu
+                            .status_item
+                            .menu(MainThreadMarker::new().unwrap())
+                            .unwrap();
+                        menu.itemAtIndex(1)
+                            .unwrap()
+                            .submenu()
+                            .unwrap()
+                            .itemAtIndex(2)
+                            .unwrap()
+                            .submenu()
+                            .unwrap()
+                            .performActionForItemAtIndex(1);
+                        self.phase = 13;
+                    }
+                    14 => {
+                        let menu = self
+                            .menu
+                            .status_item
+                            .menu(MainThreadMarker::new().unwrap())
+                            .unwrap();
+                        menu.itemAtIndex(1)
+                            .unwrap()
+                            .submenu()
+                            .unwrap()
+                            .itemAtIndex(2)
+                            .unwrap()
+                            .submenu()
+                            .unwrap()
+                            .performActionForItemAtIndex(0);
+                        self.phase = 11;
+                    }
+                    12 if !app.isHidden() && window.isVisible() => {
+                        self.checked("native workload action restored the window");
                         self.phase = 7;
                         app.terminate(None);
                     }
@@ -492,12 +667,14 @@ fn winit_menu_probe(root: std::path::PathBuf) {
                         assert!(window.isVisible());
                         self.menu.update(true, true, true);
                         self.phase = 9;
-                        self.action(3);
+                        self.action(6);
                     }
                     _ => {}
                 }
             }
-            ctx.request_repaint_after(Duration::from_millis(50));
+            if self.phase != 13 {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
         }
         fn ui(&mut self, ui: &mut eframe::egui::Ui, _frame: &mut eframe::Frame) {
             ui.label("Checking native menu, window recovery and guarded quit.");

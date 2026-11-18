@@ -11,6 +11,7 @@ mod rename_container;
 mod resources;
 mod run_container;
 mod usage;
+mod workload_menu;
 
 use crate::design;
 use eframe::egui::{self, RichText};
@@ -53,6 +54,10 @@ pub struct DockerView {
     events: smol_studio::event_watch::EventWatch,
     kind: Kind,
     rows: Vec<Value>,
+    menu_rows: Vec<Value>,
+    menu_runtime: Option<Runtime>,
+    menu_endpoint: Option<String>,
+    menu_valid: bool,
     storage_selected: Option<String>,
     storage: Option<smol_studio::storage::Details>,
     volume_folder_error: Option<String>,
@@ -186,6 +191,10 @@ impl DockerView {
             events: smol_studio::event_watch::EventWatch::default(),
             kind: Kind::Containers,
             rows: vec![],
+            menu_rows: vec![],
+            menu_runtime: None,
+            menu_endpoint: None,
+            menu_valid: false,
             storage_selected: None,
             storage: None,
             volume_folder_error: None,
@@ -390,6 +399,9 @@ impl DockerView {
                 ) {
                     self.connection_error = None;
                     self.terminal_tools_notice = None;
+                }
+                if action.mutates() {
+                    self.menu_valid = false;
                 }
                 self.pending = Some(action);
                 if self.error.take().is_some() {
@@ -878,6 +890,15 @@ impl DockerView {
                         || done.action.mutates()
                     {
                         self.projects_valid = false;
+                    }
+                    if matches!(
+                        done.action,
+                        Action::ContainerInventory
+                            | Action::Projects
+                            | Action::Prepare
+                            | Action::Status
+                    ) {
+                        self.menu_valid = false;
                     }
                     if matches!(done.action, Action::List(_) | Action::ContainerInventory)
                         || done.action.mutates()
