@@ -8,6 +8,7 @@ impl DockerView {
         inventory: Inventory,
         warning: Option<String>,
     ) {
+        self.remember_workload_menu(runtime, &inventory);
         self.error = warning;
         self.rows = inventory.rows;
         self.projects = inventory.projects;
@@ -60,7 +61,7 @@ impl DockerView {
         }
     }
 
-    fn select_project(&mut self, name: String) {
+    pub(super) fn select_project(&mut self, name: String) {
         if self.project_selected.as_ref() != Some(&name) {
             self.project_logs_open = false;
             self.project_service = None;
@@ -73,7 +74,7 @@ impl DockerView {
         self.text.clear();
     }
 
-    fn select_container(&mut self, runtime: &Runtime, id: String) {
+    pub(super) fn select_container(&mut self, runtime: &Runtime, id: String) {
         self.compose = false;
         self.compose_import = false;
         self.selected = Some(id.clone());

@@ -89,6 +89,7 @@ pub enum Action {
     CreateVolume(String),
     Projects,
     ContainerInventory,
+    MenuInventory,
     DiscoverProject(String),
     Project {
         name: String,
@@ -145,6 +146,7 @@ impl Action {
                 | Self::Stats(_)
                 | Self::StorageInspect { .. }
                 | Self::OpenVolumeFolder { .. }
+                | Self::MenuInventory
                 | Self::ContainerInventory
                 | Self::Projects
                 | Self::DiscoverProject(_)
@@ -261,7 +263,7 @@ fn docker_args(action: &Action) -> Result<Vec<String>, String> {
             crate::storage::validate_volume(name)?;
             args.extend(["volume".into(), "create".into(), name.clone()]);
         }
-        Action::ContainerInventory => args.extend(
+        Action::ContainerInventory | Action::MenuInventory => args.extend(
             [
                 "container",
                 "ls",
@@ -550,7 +552,7 @@ fn execute_with_progress(
         Action::NetworkInspect(id) => {
             Ok(Output::Network(crate::network::Details::parse(id, &bytes)?))
         }
-        Action::ContainerInventory => {
+        Action::ContainerInventory | Action::MenuInventory => {
             let mut inventory = crate::container_inventory::Inventory::parse(&bytes)?;
             let warning = match crate::compose::source_store(runtime)
                 .and_then(|path| crate::compose::load_sources(&path))

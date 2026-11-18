@@ -2,6 +2,7 @@ mod agents;
 mod machines;
 mod settings;
 mod start;
+mod workload_menu;
 use machines::Location;
 
 use eframe::egui::{self, Color32, Margin, RichText, Vec2};
@@ -118,6 +119,9 @@ impl Studio {
                 && !self.kubernetes.mutating()
                 && !self.installation_mutating(),
         );
+        if cfg!(target_os = "macos") {
+            self.desktop_menu.workloads(self.workload_menu());
+        }
     }
 
     pub fn new(cc: &eframe::CreationContext<'_>, runtime: Runtime) -> Self {
@@ -1229,6 +1233,7 @@ impl eframe::App for Studio {
         );
         self.docker.logic(&self.runtime);
         self.receive_agents();
+        self.receive_workload_menu(ctx);
         self.kubernetes.logic(
             ctx,
             &self.runtime,

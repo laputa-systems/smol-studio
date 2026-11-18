@@ -11,6 +11,7 @@ mod rename_container;
 mod resources;
 mod run_container;
 mod usage;
+mod workload_menu;
 
 use crate::design;
 use eframe::egui::{self, RichText};
@@ -53,6 +54,13 @@ pub struct DockerView {
     events: smol_studio::event_watch::EventWatch,
     kind: Kind,
     rows: Vec<Value>,
+    menu_rows: Vec<Value>,
+    menu_projects: Vec<smol_studio::compose::Project>,
+    menu_refresh_requested: bool,
+    menu_failed: bool,
+    menu_runtime: Option<Runtime>,
+    menu_endpoint: Option<String>,
+    menu_valid: bool,
     storage_selected: Option<String>,
     storage: Option<smol_studio::storage::Details>,
     volume_folder_error: Option<String>,
@@ -186,6 +194,13 @@ impl DockerView {
             events: smol_studio::event_watch::EventWatch::default(),
             kind: Kind::Containers,
             rows: vec![],
+            menu_rows: vec![],
+            menu_projects: vec![],
+            menu_refresh_requested: false,
+            menu_failed: false,
+            menu_runtime: None,
+            menu_endpoint: None,
+            menu_valid: false,
             storage_selected: None,
             storage: None,
             volume_folder_error: None,
@@ -316,6 +331,7 @@ impl DockerView {
             return &self.activity;
         }
         match &self.pending {
+            Some(Action::MenuInventory) => &self.activity,
             Some(Action::ScanDesktop) => "Scanning Docker Desktop…",
             Some(Action::ReviewRegistrySignins) => "Checking registry sign-ins…",
             Some(Action::MigrateRegistrySignins(_)) => "Migrating registry sign-ins…",
@@ -391,11 +407,16 @@ impl DockerView {
                     self.connection_error = None;
                     self.terminal_tools_notice = None;
                 }
+                if action.mutates() {
+                    self.menu_valid = false;
+                }
+                let menu_refresh = matches!(action, Action::MenuInventory);
                 self.pending = Some(action);
-                if self.error.take().is_some() {
+                if !menu_refresh && self.error.take().is_some() {
                     self.activity = "Local workloads".into();
                 }
             }
+            Err(_) if matches!(action, Action::MenuInventory) => self.menu_failed = true,
             Err(e) => self.error = Some(e),
         }
     }
@@ -536,7 +557,11 @@ impl DockerView {
                     }
                 }
                 Ok(Output::ContainerInventory(inventory, warning)) => {
-                    self.receive_container_inventory(runtime, inventory, warning);
+                    if matches!(done.action, Action::MenuInventory) {
+                        self.remember_workload_menu(runtime, &inventory);
+                    } else {
+                        self.receive_container_inventory(runtime, inventory, warning);
+                    }
                 }
                 Ok(Output::Projects(projects, warning)) => {
                     if let Some(warning) = warning {
@@ -760,6 +785,12 @@ impl DockerView {
                     self.refresh(runtime);
                 }
                 Err(e) => {
+                    if matches!(done.action, Action::MenuInventory) {
+                        self.menu_refresh_requested = false;
+                        self.menu_valid = false;
+                        self.menu_failed = true;
+                        continue;
+                    }
                     if let Action::OpenVolumeFolder { name, created } = &done.action {
                         if self.storage.as_ref().is_some_and(|details| {
                             details.kind == Kind::Volumes
@@ -879,6 +910,15 @@ impl DockerView {
                     {
                         self.projects_valid = false;
                     }
+                    if matches!(
+                        done.action,
+                        Action::ContainerInventory
+                            | Action::Projects
+                            | Action::Prepare
+                            | Action::Status
+                    ) {
+                        self.menu_valid = false;
+                    }
                     if matches!(done.action, Action::List(_) | Action::ContainerInventory)
                         || done.action.mutates()
                     {
@@ -890,6 +930,9 @@ impl DockerView {
                     self.error = Some(e);
                 }
             }
+        }
+        if self.menu_refresh_requested && self.pending.is_none() && !self.modal_open() {
+            self.refresh_workload_menu(runtime);
         }
         self.update_app_addresses();
         if self.migration_after_prepare && self.connected() && self.pending.is_none() {
