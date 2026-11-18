@@ -6,12 +6,12 @@ use std::{
         fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
         unix::net::UnixStream,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const COUNT: usize = 4;
 const CHANNEL: RawFd = 3;
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 
 fn addresses() -> [SocketAddr; COUNT] {
     [
@@ -57,7 +57,10 @@ pub fn run() -> io::Result<()> {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
     }
-    send(&channel, &listeners)
+    send(&channel, &listeners)?;
+    // Darwin must adopt the listeners before their creator exits. This is a
+    // bounded acknowledgment after permanently dropping privileges, not an RPC.
+    await_receipt(&channel, Duration::from_secs(5))
 }
 
 fn checked_channel(fd: RawFd, uid: libc::uid_t) -> io::Result<UnixStream> {
@@ -174,6 +177,23 @@ fn bind(addresses: [SocketAddr; COUNT]) -> io::Result<[TcpListener; COUNT]> {
     listeners.try_into().map_err(|_| invalid())
 }
 
+fn await_receipt(channel: &UnixStream, timeout: Duration) -> io::Result<()> {
+    let mut byte = 0u8;
+    let mut vector = libc::iovec {
+        iov_base: (&mut byte as *mut u8).cast(),
+        iov_len: 1,
+    };
+    let mut message: libc::msghdr = unsafe { mem::zeroed() };
+    message.msg_iov = &mut vector;
+    message.msg_iovlen = 1;
+    // No control buffer: any unsolicited rights are closed by the kernel.
+    let read = receive_message(channel, &mut message, libc::MSG_DONTWAIT, timeout)?;
+    if read != 1 || byte != VERSION || message.msg_flags & libc::MSG_CTRUNC != 0 {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn control_buffer(count: usize) -> Vec<usize> {
     let bytes = unsafe { libc::CMSG_SPACE((count * size_of::<RawFd>()) as _) } as usize;
     vec![0; bytes.div_ceil(size_of::<usize>())]
@@ -228,7 +248,6 @@ fn receive_expected(
     channel: &UnixStream,
     expected: [SocketAddr; COUNT],
 ) -> io::Result<[TcpListener; COUNT]> {
-    channel.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut byte = 0;
     let mut vector = libc::iovec {
         iov_base: (&mut byte as *mut u8).cast(),
@@ -244,13 +263,10 @@ fn receive_expected(
     let capacity = unsafe { libc::CMSG_SPACE((COUNT * 2 * size_of::<RawFd>()) as _) } as usize;
     message.msg_controllen = capacity as _;
     #[cfg(target_os = "linux")]
-    let flags = libc::MSG_CMSG_CLOEXEC;
+    let flags = libc::MSG_CMSG_CLOEXEC | libc::MSG_DONTWAIT;
     #[cfg(not(target_os = "linux"))]
-    let flags = 0;
-    let read = unsafe { libc::recvmsg(channel.as_raw_fd(), &mut message, flags) };
-    if read < 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let flags = libc::MSG_DONTWAIT;
+    let read = receive_message(channel, &mut message, flags, Duration::from_secs(5))?;
     let mut descriptors = Vec::new();
     let mut malformed = message.msg_controllen as usize > capacity;
     unsafe {
@@ -308,7 +324,77 @@ fn receive_expected(
         listener.set_nonblocking(true)?;
         listeners.push(listener);
     }
-    listeners.try_into().map_err(|_| invalid())
+    let listeners = listeners.try_into().map_err(|_| invalid())?;
+    let acknowledgment = [VERSION];
+    let sent = unsafe {
+        libc::send(
+            channel.as_raw_fd(),
+            acknowledgment.as_ptr().cast(),
+            acknowledgment.len(),
+            libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL,
+        )
+    };
+    if sent != 1 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(listeners)
+}
+
+fn receive_message(
+    channel: &UnixStream,
+    message: &mut libc::msghdr,
+    flags: libc::c_int,
+    timeout: Duration,
+) -> io::Result<isize> {
+    // Darwin rejects SO_RCVTIMEO changes after the sender exits, even when its
+    // message and rights are still queued. Poll without changing socket options.
+    let deadline = Instant::now() + timeout;
+    let capacity = message.msg_controllen;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Socket handoff timed out",
+            ));
+        }
+        let mut ready = libc::pollfd {
+            fd: channel.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let millis = remaining
+            .as_millis()
+            .saturating_add(1)
+            .min(i32::MAX as u128) as i32;
+        let polled = unsafe { libc::poll(&mut ready, 1, millis) };
+        if polled < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if polled == 0 {
+            continue;
+        }
+        if ready.revents & libc::POLLNVAL != 0 {
+            return Err(io::Error::from_raw_os_error(libc::EBADF));
+        }
+        message.msg_controllen = capacity;
+        message.msg_flags = 0;
+        let read = unsafe { libc::recvmsg(channel.as_raw_fd(), message, flags) };
+        if read >= 0 {
+            return Ok(read);
+        }
+        let error = io::Error::last_os_error();
+        if !matches!(
+            error.kind(),
+            io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+        ) {
+            return Err(error);
+        }
+    }
 }
 
 #[cfg(test)]

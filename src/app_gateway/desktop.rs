@@ -22,6 +22,19 @@ mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::reserve_before_threads;
 
+/// Explicit setup from the packaged executable, sharing the desktop's native
+/// authorization and trust flow. Requires the desktop to be closed first.
+#[cfg(target_os = "macos")]
+pub fn setup_local_apps() -> Result<(), String> {
+    let _instance = crate::preferences::instance_lock().map_err(|e| e.to_string())?;
+    macos::Platform::new()
+        .setup(&AtomicBool::new(false))
+        .map_err(|problem| match problem {
+            Problem::Failure(message) => message,
+            Problem::Setup => "Local app setup did not complete.".into(),
+        })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Phase {
     Waiting,

@@ -28,6 +28,19 @@ use eframe::egui;
 use smol_studio::runtime::Runtime;
 
 fn main() -> eframe::Result {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--setup-local-apps")) {
+        if std::env::args_os().count() != 2 {
+            eprintln!("Run smol-studio --setup-local-apps without other arguments.");
+            std::process::exit(2);
+        }
+        if let Err(error) = smol_studio::app_gateway::desktop::setup_local_apps() {
+            eprintln!("Local app setup failed: {error}");
+            std::process::exit(1);
+        }
+        println!("Local app addresses are enabled. Open Studio to activate them.");
+        return Ok(());
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp")) {
         if std::env::args_os().count() != 2 {
             eprintln!("Run smol-studio --mcp without other arguments.");
@@ -91,6 +104,10 @@ fn main() -> eframe::Result {
                 #[cfg(target_os = "linux")]
                 println!(
                     "\nInstall or upgrade: smol-studio --install\nList installed versions: smol-studio --installed-versions\nRestore an installed version: smol-studio --restore-version ID"
+                );
+                #[cfg(target_os = "macos")]
+                println!(
+                    "\nEnable local HTTPS: quit Studio, then run smol-studio --setup-local-apps.\nmacOS will ask to install the one-shot socket helper and trust local app certificates."
                 );
                 return Ok(());
             }

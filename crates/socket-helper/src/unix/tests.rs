@@ -28,6 +28,24 @@ fn ephemeral() -> [SocketAddr; COUNT] {
 }
 
 #[test]
+fn silent_sender_has_a_bounded_deadline_without_changing_socket_options() {
+    let (channel, _peer) = UnixStream::pair().unwrap();
+    let mut message = unsafe { mem::zeroed() };
+    let started = Instant::now();
+    let error = receive_message(
+        &channel,
+        &mut message,
+        libc::MSG_DONTWAIT,
+        Duration::from_millis(20),
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert!(started.elapsed() >= Duration::from_millis(20));
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(channel.read_timeout().unwrap(), None);
+}
+
+#[test]
 fn listeners_survive_sender_process_exit_and_are_close_on_exec() {
     let _fixture = PROCESS_FIXTURE.lock().unwrap_or_else(|e| e.into_inner());
     const CHILD: &str = "SMOL_SOCKET_HANDOFF_TEST";
@@ -45,6 +63,7 @@ fn listeners_survive_sender_process_exit_and_are_close_on_exec() {
                 .unwrap();
         }
         send(&channel, &listeners).unwrap();
+        await_receipt(&channel, Duration::from_secs(5)).unwrap();
         return;
     }
     let (mut channel, peer) = UnixStream::pair().unwrap();
@@ -76,6 +95,8 @@ fn listeners_survive_sender_process_exit_and_are_close_on_exec() {
         channel.read_exact(&mut port).unwrap();
         address.set_port(u16::from_be_bytes(port));
     }
+    // Delay the receiver to exercise the sender's bounded acknowledgment wait.
+    std::thread::sleep(Duration::from_millis(30));
     let listeners = receive_expected(&channel, expected).unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(
@@ -91,13 +112,34 @@ fn listeners_survive_sender_process_exit_and_are_close_on_exec() {
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         client.write_all(b"x").unwrap();
         let mut accepted = accept_ready(&listener);
-        accepted
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .unwrap();
+        let mut ready = libc::pollfd {
+            fd: accepted.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        assert_eq!(unsafe { libc::poll(&mut ready, 1, 2000) }, 1);
+        accepted.set_nonblocking(true).unwrap();
         let mut byte = [0];
         accepted.read_exact(&mut byte).unwrap();
         assert_eq!(byte, *b"x");
     }
+}
+
+#[test]
+fn acknowledgment_rejects_disconnect_bad_version_and_missing_receiver() {
+    let (channel, peer) = UnixStream::pair().unwrap();
+    drop(peer);
+    assert!(await_receipt(&channel, Duration::from_millis(20)).is_err());
+    let (channel, mut peer) = UnixStream::pair().unwrap();
+    peer.write_all(&[VERSION + 1]).unwrap();
+    assert!(await_receipt(&channel, Duration::from_millis(20)).is_err());
+    let (channel, _peer) = UnixStream::pair().unwrap();
+    assert_eq!(
+        await_receipt(&channel, Duration::from_millis(20))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::TimedOut
+    );
 }
 
 #[test]
