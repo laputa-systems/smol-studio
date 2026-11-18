@@ -16,7 +16,11 @@ def validate_studio_capabilities(cli: Path, engine: Path):
     suffix = '.exe' if os.name == 'nt' else ''
     probes = [(cli / ('smol' + suffix), ['kubernetes', '--help'], 'Kubernetes CLI'),
               (engine / ('smolvm' + suffix), ['machine', 'image-feed', '--help'],
-               'Kubernetes local image support')]
+               'Kubernetes local image support'),
+              (cli / ('smol' + suffix), ['machine', 'ssh-config', '--help'],
+               'environment editor connections'),
+              (engine / ('smolvm' + suffix), ['machine', 'ssh-config', '--help'],
+               'environment SSH support')]
     environment = {key: value for key, value in os.environ.items()
                    if not key.startswith(('SMOL', 'DOCKER_', 'BUILDX_', 'DYLD_'))}
     # --help checks command availability without reading accounts or booting VMs.

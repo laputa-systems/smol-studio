@@ -7,6 +7,7 @@ mod command_progress_ui;
 mod design;
 mod desktop_menu;
 mod docker_ui;
+mod editor_ui;
 mod file_picker;
 mod files_ui;
 #[cfg(target_os = "linux")]

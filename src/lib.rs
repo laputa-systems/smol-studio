@@ -17,6 +17,7 @@ pub mod usage;
 pub mod docker;
 mod docker_cli;
 mod docker_tools;
+pub mod editor;
 mod shell_tools;
 
 pub mod terminal;

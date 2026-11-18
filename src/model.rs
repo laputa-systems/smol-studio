@@ -74,6 +74,7 @@ impl Machine {
             .is_some_and(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
             || populated("smolvm.engine.builder")
             || (populated("smolvm.engine/base") && populated("smolvm.engine/base-engine"))
+            || labels.get("smolvm.internal/image-seed").map(String::as_str) == Some("1")
     }
 
     pub(crate) fn visible_machine(&self) -> bool {
@@ -388,6 +389,11 @@ mod tests {
         let rows = json!([
             row("docker-my-project", json!({})),
             row("buildkit-my-project", json!({"team": "build"})),
+            row("image-seed-user", json!({})),
+            row(
+                "internal-image-cache",
+                json!({"smolvm.internal/image-seed": "1"})
+            ),
             row(
                 "renamed-container-vm",
                 json!({"smolvm.engine/container": "a".repeat(64)})
@@ -416,6 +422,7 @@ mod tests {
                 "buildkit-my-project",
                 "docker-my-project",
                 "empty-builder",
+                "image-seed-user",
                 "incomplete-base",
                 "invalid-container",
                 "legacy",
