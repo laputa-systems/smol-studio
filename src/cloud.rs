@@ -1,5 +1,6 @@
 //! Account-scoped cloud access. Credentials never cross the worker/UI boundary.
 mod apps;
+pub mod create;
 mod move_machine;
 mod return_machine;
 
@@ -1635,3 +1636,6 @@ mod tests {
         assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
     }
 }
+
+#[cfg(test)]
+mod agent_tests;
