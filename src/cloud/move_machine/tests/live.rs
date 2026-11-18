@@ -71,6 +71,7 @@ fn live_roundtrip_recovers_idle_pause_and_keeps_one_app_address() {
             plan.source.pid.unwrap(),
         )
         .unwrap();
+    let named = NamedApp::new(b.apps.named_apps());
     let browser = reqwest::blocking::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(20))
@@ -80,6 +81,7 @@ fn live_roundtrip_recovers_idle_pause_and_keeps_one_app_address() {
         browser.get(&bookmark).send().unwrap().text().unwrap(),
         "studio-handoff-app"
     );
+    named.check(&bookmark);
     struct InterruptAfterCloudStart;
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         b.move_machine(*plan, &mut |stage| {
@@ -141,6 +143,7 @@ fn live_roundtrip_recovers_idle_pause_and_keeps_one_app_address() {
         browser.get(&bookmark).send().unwrap().text().unwrap(),
         "studio-handoff-app"
     );
+    named.check(&bookmark);
     let cloud_sample = client.exec(machine, &smol_cloud::types::Command {
         command: vec!["sh".into(), "-c".into(), "set -e; cat /proc/sys/kernel/random/boot_id; cat /workspace/transfer-pid; kill -0 $(cat /workspace/transfer-pid); before=$(cat /workspace/transfer-counter); sleep 2; after=$(cat /workspace/transfer-counter); test $after -gt $before; cat /workspace/transfer-marker".into()],
         timeout_seconds: Some(20), ..Default::default()
@@ -187,6 +190,7 @@ fn live_roundtrip_recovers_idle_pause_and_keeps_one_app_address() {
         browser.get(&bookmark).send().unwrap().text().unwrap(),
         "studio-handoff-app"
     );
+    named.check(&bookmark);
     let held = client.saved_execution(machine).unwrap();
     assert_eq!(held.state, "paused");
     assert!(
@@ -200,8 +204,95 @@ fn live_roundtrip_recovers_idle_pause_and_keeps_one_app_address() {
         .unwrap();
     assert_eq!(response.status().as_u16(), 503);
     assert_eq!(client.machine(machine).unwrap().state, "paused");
-    fs::write(root.join("proof.json"), serde_json::to_vec_pretty(&json!({"passed":true,"original_identity":identity(&original),"returned_identity":identity(&after),"same_app_url":bookmark,"idle_checkpoint":idle_checkpoint,"cloud_held":true,"cloud_machine":machine,"return_name":returned.plan.local_name,"move_id":saved.id,"return_id":returned.id})).unwrap()).unwrap();
+    fs::write(root.join("proof.json"), serde_json::to_vec_pretty(&json!({"passed":true,"original_identity":identity(&original),"returned_identity":identity(&after),"same_app_url":bookmark,"same_named_app_url":named.address,"idle_checkpoint":idle_checkpoint,"cloud_held":true,"cloud_machine":machine,"return_name":returned.plan.local_name,"move_id":saved.id,"return_id":returned.id})).unwrap()).unwrap();
     eprintln!(
         "Verified original boot and process, advancing counter, stable app URL in both directions, and cloud manual hold"
     );
+}
+
+/// Exercise the production HTTPS gateway and SDK transport against the real
+/// local and cloud VM destinations, using an ephemeral test CA and loopback
+/// port instead of changing host trust or competing with an open desktop.
+struct NamedApp {
+    _gateway: crate::app_gateway::proxy::Gateway,
+    feed: crate::app_gateway::machines::Feed,
+    browser: reqwest::blocking::Client,
+    canonical: String,
+    address: String,
+}
+impl NamedApp {
+    fn new(feed: crate::app_gateway::machines::Feed) -> Self {
+        use crate::app_gateway::{
+            certificates::{Authority, Error, SecretStore, Signer},
+            proxy::{Gateway, Listener},
+        };
+        use zeroize::Zeroizing;
+        #[derive(Default)]
+        struct Memory(std::sync::Mutex<Option<Zeroizing<Vec<u8>>>>);
+        impl SecretStore for Memory {
+            fn load(&self) -> std::result::Result<Option<Zeroizing<Vec<u8>>>, Error> {
+                Ok(self.0.lock().unwrap().clone())
+            }
+            fn save(&self, bytes: &[u8]) -> std::result::Result<(), Error> {
+                *self.0.lock().unwrap() = Some(Zeroizing::new(bytes.to_vec()));
+                Ok(())
+            }
+        }
+        let name = feed.subscribe().borrow()[0].name.clone();
+        let authority = Authority::open(Memory::default()).unwrap();
+        let certificate = reqwest::Certificate::from_der(authority.certificate_der()).unwrap();
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = socket.local_addr().unwrap();
+        let (gateway, _containers, mut machines) = Gateway::start_with_machines(
+            vec![Listener { socket, tls: true }],
+            None,
+            Signer::new(authority).unwrap(),
+            feed.clone(),
+            || {},
+        )
+        .unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    while machines.state().apps.is_empty() {
+                        assert!(
+                            machines.changed().await,
+                            "named gateway stopped before publishing"
+                        );
+                    }
+                })
+                .await
+                .expect("named gateway publication deadline");
+            });
+        let browser = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .add_root_certificate(certificate)
+            .resolve(name.as_str(), address)
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap();
+        Self {
+            _gateway: gateway,
+            feed,
+            browser,
+            canonical: format!("https://{}/", name.as_str()),
+            address: format!("https://{}:{}/", name.as_str(), address.port()),
+        }
+    }
+    fn check(&self, bookmark: &str) {
+        assert_eq!(
+            self.feed.wait_url(bookmark, Duration::from_secs(5)),
+            self.canonical
+        );
+        let response = self.browser.get(&self.address).send().unwrap();
+        assert!(
+            response.status().is_success(),
+            "named app status: {}",
+            response.status()
+        );
+        assert_eq!(response.text().unwrap(), "studio-handoff-app");
+    }
 }
