@@ -56,7 +56,7 @@ esac
     );
     fn settle(app: &mut Studio) {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !app.local_ready() {
+        while !app.local_ready() || app.inventory.busy() {
             app.receive();
             app.receive_inventory();
             assert!(
@@ -117,4 +117,23 @@ esac
         "start\nstop\n"
     );
     assert!(app.machines.iter().all(|m| m.state == "stopped"));
+    // A change made outside Studio must appear after the next menu opening,
+    // while the main workspace and its selection remain unchanged.
+    app.workspace = Workspace::Resources;
+    fs::write(root.join("state"), "running").unwrap();
+    app.refresh_workload_menu();
+    app.refresh_workload_menu();
+    assert!(
+        !app.workload_menu().permits(&action(Verb::Start)),
+        "cached lifecycle state is disabled during the read"
+    );
+    settle(&mut app);
+    assert!(app.workspace == Workspace::Resources);
+    assert!(app.workload_menu().permits(&action(Verb::Stop)));
+    assert!(!app.workload_menu().permits(&action(Verb::Start)));
+    assert_eq!(
+        fs::read_to_string(root.join("actions")).unwrap(),
+        "start\nstop\n",
+        "refresh must not execute a mutation"
+    );
 }

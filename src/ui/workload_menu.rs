@@ -10,7 +10,7 @@ impl Studio {
             .map(|machine| {
                 let target = Target::Local(self.runtime.clone(), machine.name.clone());
                 let mut entry = Entry::new(&machine.name, "Local", &machine.state);
-                let ready = enabled && self.local_ready();
+                let ready = enabled && self.local_ready() && !self.inventory.busy();
                 entry.add("Open in Studio", &target, Verb::Open, enabled);
                 if machine.can_start() {
                     entry.add("Start", &target, Verb::Start, ready);
@@ -32,6 +32,9 @@ impl Studio {
             .collect();
         environments.extend(self.cloud.workload_menu(enabled));
         environments.sort_by_key(|e| e.title.to_lowercase());
+        if self.inventory.busy() {
+            environments.insert(0, Entry::notice("Updating environments…"));
+        }
         Snapshot {
             environments,
             containers: self.docker.workload_menu(&self.runtime, enabled),
@@ -39,8 +42,19 @@ impl Studio {
     }
 
     pub(super) fn receive_workload_menu(&mut self, ctx: &egui::Context) {
+        if self.desktop_menu.take_workload_refresh() {
+            self.refresh_workload_menu();
+        }
         for action in self.desktop_menu.take_workload_actions() {
             self.workload_menu_action(ctx, action);
+        }
+    }
+
+    fn refresh_workload_menu(&mut self) {
+        if !self.modal_open() {
+            self.refresh_inventory();
+            self.docker.refresh_workload_menu(&self.runtime);
+            self.cloud.refresh_workload_menu();
         }
     }
 

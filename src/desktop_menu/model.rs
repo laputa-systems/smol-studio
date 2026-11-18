@@ -44,6 +44,13 @@ pub struct Entry {
     pub children: Vec<Entry>,
 }
 impl Entry {
+    pub fn notice(title: &str) -> Self {
+        Self {
+            title: title.into(),
+            choices: vec![],
+            children: vec![],
+        }
+    }
     pub fn new(name: &str, location: &str, state: &str) -> Self {
         // Names may contain control characters; retain their exact identity only in actions.
         let name: String = name.chars().filter(|c| !c.is_control()).take(72).collect();

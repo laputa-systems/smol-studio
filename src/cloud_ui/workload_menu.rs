@@ -2,6 +2,12 @@ use super::*;
 use crate::desktop_menu::model::{Action as MenuAction, Entry, Target, Verb};
 
 impl CloudView {
+    pub fn refresh_workload_menu(&mut self) {
+        if self.signed_in() && !self.pending && !self.modal_open() {
+            self.refresh();
+        }
+    }
+
     pub fn workload_menu(&self, enabled: bool) -> Vec<Entry> {
         let Some(identity) = &self.snapshot.identity else {
             return vec![];

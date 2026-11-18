@@ -6,6 +6,41 @@ fn field<'a>(row: &'a Value, key: &str) -> &'a str {
 }
 
 impl DockerView {
+    pub fn refresh_workload_menu(&mut self, runtime: &Runtime) {
+        if !self.connected() {
+            self.menu_refresh_requested = false;
+            return;
+        }
+        self.menu_refresh_requested = true;
+        if self.pending.is_none() && !self.modal_open() {
+            let endpoint = self.connection.as_ref().and_then(|c| c.endpoint.clone());
+            if self.menu_runtime.as_ref() != Some(runtime) || self.menu_endpoint != endpoint {
+                self.menu_rows.clear();
+                self.menu_projects.clear();
+            }
+            self.menu_runtime = Some(runtime.clone());
+            self.menu_endpoint = endpoint;
+            self.menu_refresh_requested = false;
+            self.menu_valid = false;
+            self.menu_failed = false;
+            self.submit(runtime, Action::MenuInventory);
+        }
+    }
+
+    pub(super) fn remember_workload_menu(
+        &mut self,
+        runtime: &Runtime,
+        inventory: &smol_studio::container_inventory::Inventory,
+    ) {
+        self.menu_rows = inventory.rows.clone();
+        self.menu_projects = inventory.projects.clone();
+        self.menu_runtime = Some(runtime.clone());
+        self.menu_endpoint = self.connection.as_ref().and_then(|c| c.endpoint.clone());
+        self.menu_valid = true;
+        self.menu_failed = false;
+        self.menu_refresh_requested = false;
+    }
+
     pub fn workload_menu(&self, runtime: &Runtime, enabled: bool) -> Vec<Entry> {
         if self.menu_runtime.as_ref() != Some(runtime)
             || !self.connected()
@@ -40,7 +75,7 @@ impl DockerView {
         };
         let mut grouped = std::collections::HashSet::new();
         let mut entries = Vec::new();
-        for project in &self.projects {
+        for project in &self.menu_projects {
             let target = Target::Project(runtime.clone(), project.name.clone());
             let mut entry = Entry::new(&project.name, "Compose", project.state());
             entry.add("Open in Studio", &target, Verb::Open, ready);
@@ -66,6 +101,14 @@ impl DockerView {
                 .map(container),
         );
         entries.sort_by_key(|e| e.title.to_lowercase());
+        if matches!(self.pending, Some(Action::MenuInventory)) || self.menu_refresh_requested {
+            entries.insert(0, Entry::notice("Updating containers…"));
+        } else if self.menu_failed {
+            entries.insert(
+                0,
+                Entry::notice("Could not refresh containers; reopen this menu to retry."),
+            );
+        }
         entries
     }
 
@@ -79,6 +122,8 @@ impl DockerView {
         self.opened = true;
         self.query.clear();
         self.rows = self.menu_rows.clone();
+        self.projects = self.menu_projects.clone();
+        self.projects_valid = self.menu_valid;
         self.valid = self.menu_valid;
         self.list_entries.invalidate();
         match &action.target {
@@ -148,3 +193,6 @@ impl DockerView {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;

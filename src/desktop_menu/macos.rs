@@ -1,11 +1,12 @@
 use super::model::{Action, Entry, Snapshot, Verb};
 use eframe::egui::{self, Event, Key, Modifiers};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
+use objc2::runtime::{AnyClass, AnyObject, Imp, ProtocolObject, Sel};
 use objc2::{DefinedClass, Encode, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationTerminateReply, NSEventModifierFlags, NSMenu, NSMenuItem,
-    NSPasteboard, NSPasteboardTypeString, NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+    NSApplication, NSApplicationTerminateReply, NSEventModifierFlags, NSMenu, NSMenuDelegate,
+    NSMenuItem, NSPasteboard, NSPasteboardTypeString, NSStatusBar, NSStatusItem,
+    NSVariableStatusItemLength,
 };
 use objc2_foundation::{MainThreadMarker, NSObject, NSObjectProtocol, NSString};
 use std::sync::mpsc::{self, Receiver, SyncSender};
@@ -115,6 +116,7 @@ enum Command {
 }
 struct BridgeState {
     active: Cell<bool>,
+    refresh_requested: Cell<bool>,
     commands: Vec<Command>,
     sender: SyncSender<Command>,
     ctx: egui::Context,
@@ -127,6 +129,15 @@ define_class!(
     #[ivars = BridgeState]
     struct StudioMenuTarget;
     unsafe impl NSObjectProtocol for StudioMenuTarget {}
+    unsafe impl NSMenuDelegate for StudioMenuTarget {
+        #[unsafe(method(menuWillOpen:))]
+        fn will_open(&self, _menu: &NSMenu) {
+            // AppKit forbids structural menu changes in this callback. Wake the
+            // ordinary app loop; existing workers publish results asynchronously.
+            self.ivars().refresh_requested.set(true);
+            self.ivars().ctx.request_repaint();
+        }
+    }
     impl StudioMenuTarget {
         // Keep Studio's dynamic guards when AppKit auto-validates the app menu.
         #[unsafe(method(validateMenuItem:))]
@@ -340,6 +351,7 @@ impl DesktopMenu {
         }
         let allocated = StudioMenuTarget::alloc(mtm).set_ivars(BridgeState {
             active: Cell::new(true),
+            refresh_requested: Cell::new(false),
             commands,
             sender,
             ctx: ctx.clone(),
@@ -350,6 +362,7 @@ impl DesktopMenu {
             // SAFETY: Retained target implements the registered action; _target keeps it alive.
             unsafe { entry.setTarget(Some(&target)) };
         }
+        status_menu.setDelegate(Some(ProtocolObject::from_ref(&*target)));
         // Standard app commands retain AppKit validation; custom entries use Studio guards.
         Self {
             status_item,
@@ -427,6 +440,10 @@ impl DesktopMenu {
         close
     }
 
+    pub fn take_workload_refresh(&self) -> bool {
+        self._target.ivars().refresh_requested.replace(false)
+    }
+
     pub fn take_workload_actions(&self) -> Vec<Action> {
         std::mem::take(&mut *self.workload_actions.borrow_mut())
     }
@@ -446,6 +463,12 @@ impl DesktopMenu {
             wired: &mut Vec<Retained<NSMenuItem>>,
         ) {
             for entry in entries.iter().take(50) {
+                if entry.choices.is_empty() && entry.children.is_empty() {
+                    let notice = item(mtm, &entry.title, "", None);
+                    notice.setEnabled(false);
+                    menu.addItem(&notice);
+                    continue;
+                }
                 let child = submenu(mtm, menu, &entry.title);
                 for choice in &entry.choices {
                     let item = item(mtm, &choice.title, "", Some(sel!(studioMenuAction:)));
@@ -498,6 +521,7 @@ impl DesktopMenu {
         }
         let allocated = StudioMenuTarget::alloc(mtm).set_ivars(BridgeState {
             active: Cell::new(true),
+            refresh_requested: Cell::new(false),
             commands,
             sender: self._target.ivars().sender.clone(),
             ctx: self._target.ivars().ctx.clone(),

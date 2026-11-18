@@ -4,6 +4,10 @@
 mod desktop_menu;
 
 #[cfg(target_os = "macos")]
+#[path = "support/menu_tracking.rs"]
+mod menu_tracking;
+
+#[cfg(target_os = "macos")]
 mod native_editor {
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
@@ -58,9 +62,20 @@ fn main() {
     use eframe::egui::{self, Event, Key};
     use objc2::runtime::ProtocolObject;
     use objc2::{msg_send, sel};
-    use objc2_app_kit::{NSApplication, NSApplicationTerminateReply, NSMenu, NSMenuItem};
+    use objc2_app_kit::{
+        NSApplication, NSApplicationTerminateReply, NSMenu, NSMenuDelegate, NSMenuItem,
+    };
     use objc2_foundation::{MainThreadMarker, ns_string};
 
+    if std::env::args().nth(1).as_deref() == Some("--winit-tracking-probe") {
+        menu_tracking::run(
+            std::env::args_os()
+                .nth(2)
+                .expect("isolated probe directory")
+                .into(),
+        );
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("--winit-menu-probe") {
         winit_menu_probe(
             std::env::args()
@@ -134,6 +149,17 @@ fn main() {
                 .is_empty()
         );
     }
+    let menu_delegate = status_menu.delegate().unwrap();
+    menu_delegate.menuWillOpen(&status_menu);
+    menu_delegate.menuWillOpen(&status_menu);
+    assert!(
+        menu.take_workload_refresh(),
+        "opening the menu requests one refresh"
+    );
+    assert!(
+        !menu.take_workload_refresh(),
+        "opening events coalesce without polling"
+    );
     menu.set_status_visible(false);
     assert!(!menu.status_visible());
     menu.set_status_visible(true);
@@ -358,7 +384,7 @@ fn main() {
     entry.add("Stop", &target, Verb::Stop, false);
     let snapshot = Snapshot {
         environments: vec![entry],
-        containers: vec![],
+        containers: vec![Entry::notice("Updating containers…")],
     };
     assert!(snapshot.permits(&action));
     assert!(!snapshot.permits(&Action {

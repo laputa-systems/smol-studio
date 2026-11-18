@@ -8,10 +8,7 @@ impl DockerView {
         inventory: Inventory,
         warning: Option<String>,
     ) {
-        self.menu_rows = inventory.rows.clone();
-        self.menu_runtime = Some(runtime.clone());
-        self.menu_endpoint = self.connection.as_ref().and_then(|c| c.endpoint.clone());
-        self.menu_valid = true;
+        self.remember_workload_menu(runtime, &inventory);
         self.error = warning;
         self.rows = inventory.rows;
         self.projects = inventory.projects;
