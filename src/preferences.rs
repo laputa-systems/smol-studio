@@ -12,6 +12,8 @@ pub struct Preferences {
     pub use_cli_session: bool,
     #[serde(default)]
     pub hide_menu_bar: bool,
+    #[serde(default)]
+    pub dark_mode: Option<bool>,
 }
 pub(crate) fn directory() -> Result<PathBuf, String> {
     directories::ProjectDirs::from("com", "smolmachines", "studio")

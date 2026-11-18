@@ -1,0 +1,552 @@
+use super::*;
+use crate::app_gateway::{
+    certificates::{Authority, Error, SecretStore},
+    routes::Registration,
+};
+use std::sync::Mutex;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use zeroize::Zeroizing;
+
+#[derive(Default)]
+struct Memory(Mutex<Option<Zeroizing<Vec<u8>>>>);
+impl SecretStore for Memory {
+    fn load(&self) -> Result<Option<Zeroizing<Vec<u8>>>, Error> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+    fn save(&self, bytes: &[u8]) -> Result<(), Error> {
+        *self.0.lock().unwrap() = Some(Zeroizing::new(bytes.to_vec()));
+        Ok(())
+    }
+}
+const NAME: &str = "web.project.smol.localhost";
+
+struct Fixture {
+    authority: Authority<Memory>,
+    routes: Routes,
+    gateway: Option<Gateway>,
+    http: std::net::SocketAddr,
+    https: std::net::SocketAddr,
+}
+impl Fixture {
+    fn new(target: Target) -> Self {
+        let authority = Authority::open(Memory::default()).unwrap();
+        let routes = Routes::default();
+        let name = AppName::parse(NAME).unwrap();
+        routes
+            .replace(vec![Registration {
+                certificate: authority.issue(&name).unwrap(),
+                name,
+                owner: "container-a:start-1".into(),
+                target,
+            }])
+            .unwrap();
+        let plain = TcpListener::bind("127.0.0.1:0").unwrap();
+        let secure = TcpListener::bind("127.0.0.1:0").unwrap();
+        let http = plain.local_addr().unwrap();
+        let https = secure.local_addr().unwrap();
+        let gateway = Some(
+            Gateway::start(
+                vec![
+                    Listener {
+                        socket: plain,
+                        tls: false,
+                    },
+                    Listener {
+                        socket: secure,
+                        tls: true,
+                    },
+                ],
+                routes.clone(),
+            )
+            .unwrap(),
+        );
+        Self {
+            authority,
+            routes,
+            gateway,
+            http,
+            https,
+        }
+    }
+    async fn stream(&self, tls: bool, name: &str) -> io::Result<Box<dyn Stream>> {
+        let stream =
+            tokio::net::TcpStream::connect(if tls { self.https } else { self.http }).await?;
+        if !tls {
+            return Ok(Box::new(stream));
+        }
+        let mut roots = rustls::RootCertStore::empty();
+        roots
+            .add(rustls::pki_types::CertificateDer::from(
+                self.authority.certificate_der().to_vec(),
+            ))
+            .unwrap();
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+        let stream = timeout(
+            Duration::from_secs(2),
+            connector.connect(name.to_owned().try_into().unwrap(), stream),
+        )
+        .await??;
+        Ok(Box::new(stream))
+    }
+    async fn client(
+        &self,
+        tls: bool,
+    ) -> (hyper::client::conn::http1::SendRequest<Full<Bytes>>, Driver) {
+        let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(
+            self.stream(tls, NAME).await.unwrap(),
+        ))
+        .await
+        .unwrap();
+        let driver = Driver(tokio::spawn(async move {
+            let _ = connection.with_upgrades().await;
+        }));
+        (sender, driver)
+    }
+}
+
+fn request(path: &str, bytes: impl Into<Bytes>) -> Request<Full<Bytes>> {
+    Request::builder()
+        .uri(path)
+        .header(header::HOST, NAME)
+        .body(Full::new(bytes.into()))
+        .unwrap()
+}
+async fn send(
+    sender: &mut hyper::client::conn::http1::SendRequest<Full<Bytes>>,
+    request: Request<Full<Bytes>>,
+) -> Response<Incoming> {
+    timeout(Duration::from_secs(3), sender.send_request(request))
+        .await
+        .unwrap()
+        .unwrap()
+}
+async fn bytes(response: Response<Incoming>) -> Bytes {
+    timeout(Duration::from_secs(3), response.into_body().collect())
+        .await
+        .unwrap()
+        .unwrap()
+        .to_bytes()
+}
+
+async fn backend() -> (
+    std::net::SocketAddr,
+    Driver,
+    Arc<std::sync::atomic::AtomicUsize>,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = requests.clone();
+    let driver = Driver(tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let count = count.clone();
+            tokio::spawn(async move {
+                let service = hyper::service::service_fn(move |mut req: Request<Incoming>| {
+                    count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    async move {
+                        let res = match req.uri().path() {
+                            "/echo" => Response::new(req.into_body().boxed_unsync()),
+                            "/ws" => {
+                                let upgrade = hyper::upgrade::on(&mut req);
+                                tokio::spawn(async move {
+                                    let mut io = TokioIo::new(upgrade.await.unwrap());
+                                    let mut buffer = [0; 4096];
+                                    while let Ok(n) = io.read(&mut buffer).await {
+                                        if n == 0 || io.write_all(&buffer[..n]).await.is_err() {
+                                            break;
+                                        }
+                                    }
+                                });
+                                let mut res = response(StatusCode::SWITCHING_PROTOCOLS, "");
+                                res.headers_mut().insert(
+                                    header::CONNECTION,
+                                    HeaderValue::from_static("upgrade"),
+                                );
+                                res.headers_mut()
+                                    .insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+                                res.headers_mut().insert(
+                                    "sec-websocket-accept",
+                                    HeaderValue::from_static("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="),
+                                );
+                                res
+                            }
+                            _ => {
+                                let headers: std::collections::BTreeMap<_, _> = req
+                                    .headers()
+                                    .iter()
+                                    .map(|(k, v)| (k.as_str(), v.to_str().unwrap()))
+                                    .collect();
+                                Response::new(
+                                    Full::new(Bytes::from(serde_json::to_vec(&headers).unwrap()))
+                                        .map_err(|n| match n {})
+                                        .boxed_unsync(),
+                                )
+                            }
+                        };
+                        Ok::<_, Infallible>(res)
+                    }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .with_upgrades()
+                    .await;
+            });
+        }
+    }));
+    (address, driver, requests)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn http_and_trusted_https_stream_uploads_and_replace_untrusted_forwarding_headers() {
+    let (address, _backend, _) = backend().await;
+    let fixture = Fixture::new(Target::Loopback(address));
+    for tls in [false, true] {
+        let (mut client, _driver) = fixture.client(tls).await;
+        let mut req = request("/headers?query=kept", "");
+        for (key, value) in [
+            ("forwarded", "host=evil.test"),
+            ("x-forwarded-proto", "evil"),
+            ("x-forwarded-for", "1.2.3.4"),
+            ("x-forwarded-host", "evil.test"),
+            ("connection", "x-secret-hop"),
+            ("x-secret-hop", "remove"),
+            ("cookie", "session=keep"),
+        ] {
+            req.headers_mut().insert(
+                header::HeaderName::from_static(key),
+                HeaderValue::from_static(value),
+            );
+        }
+        let res = send(&mut client, req).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let received: serde_json::Value = serde_json::from_slice(&bytes(res).await).unwrap();
+        assert_eq!(received["host"], NAME);
+        assert_eq!(received["x-forwarded-host"], NAME);
+        assert_eq!(
+            received["x-forwarded-proto"],
+            if tls { "https" } else { "http" }
+        );
+        assert_eq!(received["x-forwarded-for"], "127.0.0.1");
+        assert_eq!(received["cookie"], "session=keep");
+        assert!(received.get("forwarded").is_none());
+        assert!(received.get("x-secret-hop").is_none());
+        let payload = vec![0x52; 2 * 1024 * 1024];
+        let mut upload = request("/echo", payload.clone());
+        *upload.method_mut() = Method::POST;
+        assert_eq!(bytes(send(&mut client, upload).await).await, payload);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn unknown_sni_and_mismatched_hosts_never_reach_a_workload() {
+    let (address, _backend, count) = backend().await;
+    let fixture = Fixture::new(Target::Loopback(address));
+    assert!(
+        fixture
+            .stream(true, "unknown.smol.localhost")
+            .await
+            .is_err()
+    );
+    for tls in [false, true] {
+        let (mut client, _driver) = fixture.client(tls).await;
+        for (host, expected) in [
+            ("outside.example", StatusCode::BAD_REQUEST),
+            (
+                "unknown.smol.localhost",
+                if tls {
+                    StatusCode::MISDIRECTED_REQUEST
+                } else {
+                    StatusCode::NOT_FOUND
+                },
+            ),
+            ("web.project.smol.localhost:1", StatusCode::BAD_REQUEST),
+        ] {
+            let mut req = request("/", "");
+            req.headers_mut()
+                .insert(header::HOST, host.parse().unwrap());
+            let res = send(&mut client, req).await;
+            assert_eq!(res.status(), expected);
+            let _ = bytes(res).await;
+        }
+        let res = send(&mut client, request("http://outside.example/", "")).await;
+        assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn websocket_frames_pass_both_directions_and_revocation_disconnects_them() {
+    let (address, _backend, _) = backend().await;
+    let fixture = Fixture::new(Target::Loopback(address));
+    let (mut client, _driver) = fixture.client(true).await;
+    let mut req = request("/ws", "");
+    for (key, value) in [
+        ("connection", "upgrade"),
+        ("upgrade", "websocket"),
+        ("sec-websocket-version", "13"),
+        ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ=="),
+    ] {
+        req.headers_mut().insert(
+            header::HeaderName::from_static(key),
+            HeaderValue::from_static(value),
+        );
+    }
+    let mut res = send(&mut client, req).await;
+    assert_eq!(res.status(), StatusCode::SWITCHING_PROTOCOLS);
+    assert_eq!(
+        res.headers()["sec-websocket-accept"],
+        "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+    );
+    let mut stream = TokioIo::new(
+        timeout(Duration::from_secs(2), hyper::upgrade::on(&mut res))
+            .await
+            .unwrap()
+            .unwrap(),
+    );
+    // A masked RFC6455 text frame; this proxy must relay bytes, not interpret them.
+    let frame = [
+        0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58,
+    ];
+    stream.write_all(&frame).await.unwrap();
+    let mut received = [0; 11];
+    timeout(Duration::from_secs(2), stream.read_exact(&mut received))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(received, frame);
+    fixture.routes.clear();
+    let read = timeout(Duration::from_secs(2), stream.read(&mut received))
+        .await
+        .unwrap();
+    assert!(matches!(read, Ok(0) | Err(_)));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn route_replacement_revokes_old_tls_connections_and_gateway_shutdown_releases_sockets() {
+    let (address, _backend, count) = backend().await;
+    let mut fixture = Fixture::new(Target::Loopback(address));
+    let (mut client, _driver) = fixture.client(true).await;
+    assert_eq!(
+        send(&mut client, request("/", "")).await.status(),
+        StatusCode::OK
+    );
+    let name = AppName::parse(NAME).unwrap();
+    fixture
+        .routes
+        .replace(vec![Registration {
+            certificate: fixture.authority.issue(&name).unwrap(),
+            name,
+            owner: "container-b:start-1".into(),
+            target: Target::Loopback(address),
+        }])
+        .unwrap();
+    let res = timeout(
+        Duration::from_secs(2),
+        client.send_request(request("/", "")),
+    )
+    .await
+    .unwrap();
+    assert!(res.is_err() || res.unwrap().status() == StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 1);
+    let (mut new_client, _new_driver) = fixture.client(true).await;
+    assert_eq!(
+        send(&mut new_client, request("/", "")).await.status(),
+        StatusCode::OK
+    );
+    drop(fixture.gateway.take());
+    assert!(tokio::net::TcpStream::connect(fixture.https).await.is_err());
+    assert!(tokio::net::TcpStream::connect(fixture.http).await.is_err());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn invalid_snapshot_preserves_existing_routes_and_failed_inventory_withdraws_them() {
+    let (address, _backend, count) = backend().await;
+    let fixture = Fixture::new(Target::Loopback(address));
+    let name = AppName::parse(NAME).unwrap();
+    assert!(
+        fixture
+            .routes
+            .replace(vec![Registration {
+                certificate: fixture.authority.issue(&name).unwrap(),
+                name,
+                owner: "bad".into(),
+                target: Target::Loopback("8.8.8.8:80".parse().unwrap())
+            }])
+            .is_err()
+    );
+    let (mut client, _driver) = fixture.client(false).await;
+    assert_eq!(
+        send(&mut client, request("/", "")).await.status(),
+        StatusCode::OK
+    );
+    fixture.routes.clear();
+    assert_eq!(
+        send(&mut client, request("/", "")).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn container_app_uses_private_engine_upgrade_without_publishing_a_host_port() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("engine.sock");
+    let listener = tokio::net::UnixListener::bind(&path).unwrap();
+    let id = "a".repeat(64);
+    let expected_id = id.clone();
+    let engine = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let service = hyper::service::service_fn(move |mut req: Request<Incoming>| {
+            assert_eq!(req.method(), Method::POST);
+            assert_eq!(
+                req.uri().path(),
+                format!("/containers/{expected_id}/smol/ports/8080/connect")
+            );
+            assert_eq!(
+                req.uri().query(),
+                Some("started_at=2026-11-18T00%3A00%3A01Z")
+            );
+            async move {
+                let upgrade = hyper::upgrade::on(&mut req);
+                tokio::spawn(async move {
+                    let stream = TokioIo::new(upgrade.await.unwrap());
+                    let application = hyper::service::service_fn(|_: Request<Incoming>| async {
+                        Ok::<_, Infallible>(response(StatusCode::OK, "container application"))
+                    });
+                    hyper::server::conn::http1::Builder::new()
+                        .serve_connection(TokioIo::new(stream), application)
+                        .await
+                        .unwrap();
+                });
+                let mut res = response(StatusCode::SWITCHING_PROTOCOLS, "");
+                res.headers_mut()
+                    .insert(header::CONNECTION, HeaderValue::from_static("upgrade"));
+                res.headers_mut()
+                    .insert(header::UPGRADE, HeaderValue::from_static("tcp"));
+                Ok::<_, Infallible>(res)
+            }
+        });
+        hyper::server::conn::http1::Builder::new()
+            .serve_connection(TokioIo::new(stream), service)
+            .with_upgrades()
+            .await
+            .unwrap();
+    });
+    let fixture = Fixture::new(Target::Container {
+        socket: path,
+        id,
+        started_at: "2026-11-18T00:00:01Z".into(),
+        port: 8080,
+    });
+    let (mut client, _driver) = fixture.client(true).await;
+    assert_eq!(
+        bytes(send(&mut client, request("/", "")).await).await,
+        "container application"
+    );
+    timeout(Duration::from_secs(2), engine)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn event_stream_delivers_before_completion_and_route_removal_closes_the_upstream() {
+    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fixture = Fixture::new(Target::Loopback(upstream.local_addr().unwrap()));
+    let (release, wait) = tokio::sync::oneshot::channel();
+    let backend = tokio::spawn(async move {
+        let (mut stream, _) = upstream.accept().await.unwrap();
+        let mut request = Vec::new();
+        loop {
+            request.push(stream.read_u8().await.unwrap());
+            if request.ends_with(b"\r\n\r\n") {
+                break;
+            }
+            assert!(request.len() < 8192);
+        }
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n9\r\ndata: 1\n\n\r\n").await.unwrap();
+        wait.await.unwrap();
+        stream.write_all(b"9\r\ndata: 2\n\n\r\n").await.unwrap();
+        // The unfinished stream must close when this route is removed.
+        let mut byte = [0];
+        timeout(Duration::from_secs(2), stream.read(&mut byte))
+            .await
+            .unwrap()
+            .unwrap()
+    });
+    let (mut client, _driver) = fixture.client(true).await;
+    let mut res = send(&mut client, request("/events", "")).await;
+    let first = timeout(Duration::from_secs(2), res.body_mut().frame())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .into_data()
+        .unwrap();
+    assert_eq!(first, "data: 1\n\n");
+    release.send(()).unwrap();
+    let second = timeout(Duration::from_secs(2), res.body_mut().frame())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .into_data()
+        .unwrap();
+    assert_eq!(second, "data: 2\n\n");
+    fixture.routes.clear();
+    assert_eq!(backend.await.unwrap(), 0);
+    assert!(
+        timeout(Duration::from_secs(2), res.body_mut().frame())
+            .await
+            .unwrap()
+            .is_none_or(|frame| frame.is_err())
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn ambiguous_hosts_and_oversized_headers_are_rejected_before_connecting_upstream() {
+    let (address, _backend, count) = backend().await;
+    let fixture = Fixture::new(Target::Loopback(address));
+    for (wire, status) in [
+        (
+            format!(
+                "GET / HTTP/1.1\r\nHost: {NAME}\r\nHost: other.smol.localhost\r\nConnection: close\r\n\r\n"
+            ),
+            "400",
+        ),
+        (
+            format!(
+                "GET / HTTP/1.1\r\nHost: {NAME}\r\nX-Large: {}\r\nConnection: close\r\n\r\n",
+                "x".repeat(40 * 1024)
+            ),
+            "431",
+        ),
+        (
+            format!(
+                "CONNECT example.com:443 HTTP/1.1\r\nHost: {NAME}\r\nConnection: close\r\n\r\n"
+            ),
+            "400",
+        ),
+    ] {
+        let mut stream = fixture.stream(false, NAME).await.unwrap();
+        stream.write_all(wire.as_bytes()).await.unwrap();
+        let mut reply = Vec::new();
+        timeout(Duration::from_secs(2), stream.read_to_end(&mut reply))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&reply).starts_with(&format!("HTTP/1.1 {status}")));
+    }
+    assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 0);
+}

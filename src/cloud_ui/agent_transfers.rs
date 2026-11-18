@@ -50,6 +50,15 @@ impl Active {
     }
 }
 impl CloudView {
+    pub(super) fn transfer_agent_progress_active(&self) -> bool {
+        self.transfer_agent
+            .as_ref()
+            .is_some_and(|p| !p.request.operation.is_observation())
+            || self
+                .active_transfer
+                .as_ref()
+                .is_some_and(|a| a.running && a.agent)
+    }
     pub(super) fn transfer_agent_active(&self) -> bool {
         self.transfer_agent.is_some()
             || self

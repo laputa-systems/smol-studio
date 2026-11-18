@@ -1,0 +1,175 @@
+//! A route belongs to a specific running workload, not merely its display name.
+//! Replacing or withdrawing it also revokes already connected clients.
+use super::{AppName, certificates::Issued};
+use rustls::{ServerConfig, sign::CertifiedKey};
+use std::{
+    collections::HashMap,
+    io,
+    net::SocketAddr,
+    sync::{Arc, RwLock},
+};
+use tokio::sync::watch;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// Only already verified local engine endpoints may be registered.
+    Loopback(SocketAddr),
+    #[cfg(unix)]
+    Container {
+        socket: std::path::PathBuf,
+        id: String,
+        started_at: String,
+        port: u16,
+    },
+}
+
+pub struct Registration {
+    pub name: AppName,
+    /// Include the immutable container/machine ID and its running generation.
+    pub owner: String,
+    pub target: Target,
+    pub certificate: Issued,
+}
+
+pub(crate) struct Route {
+    pub name: AppName,
+    owner: String,
+    pub target: Target,
+    pub tls: Arc<ServerConfig>,
+    expires_unix: i64,
+    revoked: watch::Sender<bool>,
+}
+impl Route {
+    pub fn cancellation(&self) -> watch::Receiver<bool> {
+        self.revoked.subscribe()
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct Routes(Arc<RwLock<HashMap<AppName, Arc<Route>>>>);
+
+#[derive(Debug)]
+struct Fixed(Arc<CertifiedKey>);
+impl rustls::server::ResolvesServerCert for Fixed {
+    fn resolve(&self, _: rustls::server::ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        Some(self.0.clone())
+    }
+}
+
+impl Routes {
+    /// Publish a complete verified snapshot atomically. Errors preserve the old
+    /// snapshot; a failed inventory must explicitly call `clear` instead.
+    pub fn replace(&self, registrations: Vec<Registration>) -> io::Result<()> {
+        if registrations.len() > 512 {
+            return Err(invalid());
+        }
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let mut next = HashMap::new();
+        for registration in registrations {
+            let Registration {
+                name,
+                owner,
+                target,
+                certificate,
+            } = registration;
+            let valid_target = match &target {
+                Target::Loopback(addr) => addr.ip().is_loopback() && addr.port() != 0,
+                #[cfg(unix)]
+                Target::Container {
+                    socket,
+                    id,
+                    started_at,
+                    port,
+                } => {
+                    socket.is_absolute()
+                        && super::engine::valid_id(id)
+                        && !started_at.is_empty()
+                        && started_at.len() <= 64
+                        && *port != 0
+                }
+            };
+            if !valid_target
+                || owner.is_empty()
+                || certificate.expires_unix <= now
+                || next.contains_key(&name)
+            {
+                return Err(invalid());
+            }
+            let mut tls = ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .map_err(|_| invalid())?
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(Fixed(certificate.key)));
+            tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+            // Do not cache resumptions across workload replacement.
+            tls.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+            let (revoked, _) = watch::channel(false);
+            next.insert(
+                name.clone(),
+                Arc::new(Route {
+                    name,
+                    owner,
+                    target,
+                    tls: Arc::new(tls),
+                    expires_unix: certificate.expires_unix,
+                    revoked,
+                }),
+            );
+        }
+        let mut current = self.0.write().map_err(|_| invalid())?;
+        for (name, old) in current.iter() {
+            if let Some(new) = next.get_mut(name)
+                && old.owner == new.owner
+                && old.target == new.target
+                && old.expires_unix == new.expires_unix
+            {
+                *new = old.clone();
+            } else {
+                old.revoked.send_replace(true);
+            }
+        }
+        *current = next;
+        Ok(())
+    }
+    pub fn clear(&self) {
+        if let Ok(mut current) = self.0.write() {
+            for route in current.values() {
+                route.revoked.send_replace(true);
+            }
+            current.clear();
+        }
+    }
+    #[cfg(unix)]
+    pub(super) fn withdraw_container(&self, id: &str) {
+        if let Ok(mut current) = self.0.write() {
+            current.retain(|_, route| {
+                let remove =
+                    matches!(&route.target, Target::Container { id: owner, .. } if owner == id);
+                if remove {
+                    route.revoked.send_replace(true);
+                }
+                !remove
+            });
+        }
+    }
+    pub(crate) fn get(&self, name: &AppName) -> Option<Arc<Route>> {
+        let route = self.0.read().ok()?.get(name)?.clone();
+        (route.expires_unix > time::OffsetDateTime::now_utc().unix_timestamp()).then_some(route)
+    }
+}
+fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, "Invalid local app route")
+}
+
+pub(crate) async fn cancelled(mut signal: watch::Receiver<bool>) {
+    loop {
+        if *signal.borrow_and_update() {
+            return;
+        }
+        if signal.changed().await.is_err() {
+            return;
+        }
+    }
+}

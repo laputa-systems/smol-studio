@@ -79,6 +79,7 @@ pub struct Studio {
     refresh_error: bool,
     activity: String,
     close_notice: bool,
+    relaunching: bool,
     create: Option<crate::new_machine_ui::Editor>,
     editing: Option<crate::machine_settings_ui::Editor>,
     settings_request: Option<String>,
@@ -87,6 +88,7 @@ pub struct Studio {
     #[cfg(target_os = "linux")]
     installation: crate::installation_ui::View,
     settings_error: Option<String>,
+    settings_appearance_error: Option<String>,
     #[cfg(target_os = "macos")]
     settings_menu_error: Option<String>,
     settings_feedback: Option<String>,
@@ -121,6 +123,15 @@ impl Studio {
     pub fn new(cc: &eframe::CreationContext<'_>, runtime: Runtime) -> Self {
         let ctx = cc.egui_ctx.clone();
         theme(&ctx);
+        if let Ok(preferences) = smol_studio::preferences::Preferences::load()
+            && let Some(dark) = preferences.dark_mode
+        {
+            ctx.set_theme(if dark {
+                egui::ThemePreference::Dark
+            } else {
+                egui::ThemePreference::Light
+            });
+        }
         let worker = Worker::new(move || ctx.request_repaint());
         let ctx = cc.egui_ctx.clone();
         let inventory = Inventory::new(move || ctx.request_repaint());
@@ -168,6 +179,7 @@ impl Studio {
             refresh_error: false,
             activity: "Connecting to Smol…".into(),
             close_notice: false,
+            relaunching: false,
             create: None,
             editing: None,
             settings_request: None,
@@ -176,6 +188,7 @@ impl Studio {
             #[cfg(target_os = "linux")]
             installation: crate::installation_ui::View::default(),
             settings_error: None,
+            settings_appearance_error: None,
             #[cfg(target_os = "macos")]
             settings_menu_error: None,
             settings_feedback: None,
@@ -581,7 +594,31 @@ impl Studio {
                             self.workspace = Workspace::Resources;
                         }
                         ui.add_space(12.0);
-                        design::nav_group(ui, "Docker");
+                        design::nav_group(ui, "Environments");
+                        if design::nav(
+                            ui,
+                            self.workspace == Workspace::Machines,
+                            Icon::Machine,
+                            "Machines",
+                        )
+                        .on_hover_text("Linux environments on this computer and in the cloud")
+                        .clicked()
+                        {
+                            self.workspace = Workspace::Machines;
+                        }
+                        if design::nav(
+                            ui,
+                            self.workspace == Workspace::Kubernetes,
+                            Icon::Network,
+                            "Kubernetes",
+                        )
+                        .on_hover_text("Clusters, workloads and services")
+                        .clicked()
+                        {
+                            self.workspace = Workspace::Kubernetes;
+                        }
+                        ui.add_space(12.0);
+                        design::nav_group(ui, "Containers");
                         ui.add_enabled_ui(!self.docker.navigating(), |ui| {
                             for (kind, icon, label, description) in [
                                 (
@@ -621,30 +658,6 @@ impl Studio {
                                 }
                             }
                         });
-                        ui.add_space(12.0);
-                        design::nav_group(ui, "Environments");
-                        if design::nav(
-                            ui,
-                            self.workspace == Workspace::Machines,
-                            Icon::Machine,
-                            "Machines",
-                        )
-                        .on_hover_text("Linux environments on this computer and in the cloud")
-                        .clicked()
-                        {
-                            self.workspace = Workspace::Machines;
-                        }
-                        if design::nav(
-                            ui,
-                            self.workspace == Workspace::Kubernetes,
-                            Icon::Network,
-                            "Kubernetes",
-                        )
-                        .on_hover_text("Clusters, workloads and services")
-                        .clicked()
-                        {
-                            self.workspace = Workspace::Kubernetes;
-                        }
                     });
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.add_space(4.0);
@@ -1193,6 +1206,10 @@ impl eframe::App for Studio {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.relaunching {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         // AppKit hiding and window occlusion do not necessarily minimize the
         // viewport. Stop view-only observers whenever the window is not shown.
         let visible = ctx.input(|i| i.viewport().visible() != Some(false));
@@ -1243,6 +1260,31 @@ impl eframe::App for Studio {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.close_notice = true;
+        }
+        if self.docker.app_restart_requested()
+            && !self.pending.as_ref().is_some_and(Operation::is_mutation)
+            && !self.cloud.mutating()
+            && !self.docker.mutating()
+            && !self.kubernetes.mutating()
+            && !self.installation_mutating()
+        {
+            let result = std::env::current_exe().and_then(|exe| {
+                std::process::Command::new(exe)
+                    .arg("--relaunch")
+                    .arg("--cli")
+                    .arg(&self.runtime.executable)
+                    .spawn()
+            });
+            match result {
+                Ok(_) => {
+                    self.docker.app_restart_acknowledged();
+                    self.relaunching = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                Err(error) => self
+                    .docker
+                    .app_restart_failed(format!("Studio could not restart: {error}")),
+            }
         }
         let active = visible && ctx.input(|i| i.viewport().focused == Some(true));
         let machine = self
@@ -1305,6 +1347,11 @@ impl eframe::App for Studio {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.relaunching {
+            ui.spinner();
+            ui.label("Restarting Studio…");
+            return;
+        }
         let ctx = ui.ctx().clone();
         crate::search_ui::begin(&ctx);
         if !self.modal_open()
@@ -1350,11 +1397,15 @@ impl eframe::App for Studio {
                         } else {
                             "You can now close Studio.".to_owned()
                         }
-                    } else if self.docker.agent_active() {
+                    } else if self.docker.agent_progress_active() {
                         format!("Agent · {}", self.docker.status())
-                    } else if self.cloud.agent_active() {
+                    } else if self.cloud.agent_progress_active() {
                         "Agent · Managing machines and transfers".into()
-                    } else if self.machine_agent.is_some() {
+                    } else if self
+                        .machine_agent
+                        .as_ref()
+                        .is_some_and(agents::Pending::reports_progress)
+                    {
                         format!(
                             "Agent · {}",
                             self.pending
@@ -1371,14 +1422,19 @@ impl eframe::App for Studio {
                             Workspace::Machines => self
                                 .pending
                                 .as_ref()
+                                .filter(|operation| operation.is_mutation())
                                 .map(Operation::label)
                                 .unwrap_or_else(|| self.activity.clone()),
                         }
                     };
-                    if self.docker.agent_active()
-                        || self.cloud.agent_active()
-                        || self.machine_agent.is_some()
-                        || (self.workspace == Workspace::Machines && self.pending.is_some())
+                    if self.docker.agent_progress_active()
+                        || self.cloud.agent_progress_active()
+                        || self
+                            .machine_agent
+                            .as_ref()
+                            .is_some_and(agents::Pending::reports_progress)
+                        || (self.workspace == Workspace::Machines
+                            && self.pending.as_ref().is_some_and(Operation::is_mutation))
                     {
                         ui.spinner();
                     }
@@ -1415,7 +1471,11 @@ impl eframe::App for Studio {
         match self.workspace {
             Workspace::Resources => self.resources_view.show(ui, &self.resources),
             Workspace::Home => self.start_page(ui, frame),
-            Workspace::Kubernetes => self.kubernetes.ui(ui, &self.runtime, frame),
+            Workspace::Kubernetes => {
+                if self.kubernetes.ui(ui, &self.runtime, frame) {
+                    self.open_settings();
+                }
+            }
             Workspace::Containers => self.docker.ui(ui, &self.runtime, frame),
             Workspace::Machines => {
                 egui::Panel::top("machines-heading")

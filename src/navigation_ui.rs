@@ -17,12 +17,12 @@ impl Destination {
     pub const ALL: [Self; 10] = [
         Self::Home,
         Self::Resources,
+        Self::Machines,
+        Self::Kubernetes,
         Self::Docker(Kind::Containers),
         Self::Docker(Kind::Images),
         Self::Docker(Kind::Volumes),
         Self::Docker(Kind::Networks),
-        Self::Machines,
-        Self::Kubernetes,
         Self::Account,
         Self::Settings,
     ];
@@ -197,7 +197,7 @@ impl Switcher {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new(if docker_busy {
-                        "Docker views will be available when the current operation finishes."
+                        "Container views will be available when the current operation finishes."
                     } else {
                         "↑ ↓ to navigate   ·   Enter to open   ·   Esc to close"
                     })

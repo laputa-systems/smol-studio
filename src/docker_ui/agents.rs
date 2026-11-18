@@ -1,6 +1,6 @@
 use super::*;
 use serde_json::json;
-use smol_studio::agents::{Operation, Request};
+use smol_studio::agents::Request;
 
 pub(super) struct Pending {
     request: Request,
@@ -11,6 +11,14 @@ pub(super) struct Pending {
 impl DockerView {
     pub fn agent_active(&self) -> bool {
         self.agent.is_some()
+    }
+    pub(super) fn agent_observing(&self) -> bool {
+        self.agent
+            .as_ref()
+            .is_some_and(|p| p.request.operation.is_observation())
+    }
+    pub fn agent_progress_active(&self) -> bool {
+        self.agent_active() && !self.agent_observing()
     }
 
     pub fn submit_agent(&mut self, runtime: &Runtime, request: Request) {
@@ -28,7 +36,9 @@ impl DockerView {
                     preparing: true,
                     applied: None,
                 });
-                self.activity = "Agent is preparing local workloads…".into();
+                if self.agent_progress_active() {
+                    self.activity = "Agent is preparing local workloads…".into();
+                }
             }
             Err(error) => request.complete(Err(error)),
         }
@@ -45,6 +55,7 @@ impl DockerView {
                 {
                     self.connection = Some(connection);
                     self.connection_error = None;
+                    self.update_app_addresses();
                     let Some(action) = pending.request.operation.action() else {
                         pending
                             .request
@@ -102,7 +113,11 @@ impl DockerView {
                 json!({"applied":true,"name":name,"warning":warning,"inventory_warning":"Refresh project inventory to inspect its containers."}),
             ),
             Ok(Output::Text(text)) => Ok(json!({"text":text})),
-            Ok(Output::Details(details)) => Ok(details_value(&details)),
+            Ok(Output::Details(details)) => {
+                self.update_app_addresses();
+                let apps = self.local_apps.agent_access(&details);
+                Ok(smol_studio::agents::container_inspect(&details, apps))
+            }
             Ok(Output::Completed) => Ok(json!({"completed":true})),
             Err(error) if pending.applied.is_some() => {
                 let (name, warning) = pending.applied.unwrap();
@@ -111,14 +126,14 @@ impl DockerView {
             Err(error) => Err(error),
             _ => Err("Studio returned an unexpected operation result.".into()),
         };
-        self.activity = if response.is_ok() {
-            "Agent operation finished."
-        } else {
-            "Agent operation failed."
-        }
-        .into();
-        self.valid = false;
-        if !matches!(pending.request.operation, Operation::Projects) {
+        if !pending.request.operation.is_observation() {
+            self.activity = if response.is_ok() {
+                "Agent operation finished."
+            } else {
+                "Agent operation failed."
+            }
+            .into();
+            self.valid = false;
             self.projects_valid = false;
         }
         pending.request.complete(response);
@@ -128,11 +143,4 @@ impl DockerView {
 fn project_value(project: &smol_studio::compose::Project) -> Value {
     json!({"name":project.name,"state":project.state(),"source":project.source,
         "containers":project.containers.iter().map(|c|json!({"id":c.id,"name":c.name,"service":c.service,"image":c.image,"state":c.state})).collect::<Vec<_>>()})
-}
-
-fn details_value(details: &smol_studio::container_details::ContainerDetails) -> Value {
-    json!({"id":details.id,"name":details.name,"image":details.image,"state":details.state,
-        "health":details.health,"exit_code":details.exit_code,"error":details.error,"oom_killed":details.oom_killed,
-        "project":details.project,"service":details.service,
-        "ports":details.ports.iter().map(|p|json!({"container":p.container,"host_ip":p.host_ip,"host_port":p.host_port,"url":p.browser_url()})).collect::<Vec<_>>()})
 }

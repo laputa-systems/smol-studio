@@ -13,6 +13,7 @@ mod files_ui;
 mod installation_ui;
 mod kubernetes_ui;
 mod live_logs_ui;
+mod local_apps_ui;
 mod machine_settings_ui;
 mod navigation_ui;
 mod new_machine_ui;
@@ -27,6 +28,19 @@ use eframe::egui;
 use smol_studio::runtime::Runtime;
 
 fn main() -> eframe::Result {
+    #[cfg(target_os = "macos")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--setup-local-apps")) {
+        if std::env::args_os().count() != 2 {
+            eprintln!("Run smol-studio --setup-local-apps without other arguments.");
+            std::process::exit(2);
+        }
+        if let Err(error) = smol_studio::app_gateway::desktop::setup_local_apps() {
+            eprintln!("Local app setup failed: {error}");
+            std::process::exit(1);
+        }
+        println!("Local app addresses are enabled. Open Studio to activate them.");
+        return Ok(());
+    }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--mcp")) {
         if std::env::args_os().count() != 2 {
             eprintln!("Run smol-studio --mcp without other arguments.");
@@ -77,9 +91,11 @@ fn main() -> eframe::Result {
         }
         Err(e) => eprintln!("{e}"),
     }
+    let mut relaunch = false;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--relaunch") => relaunch = true,
             Some("--cli") => runtime.executable = path_argument(&mut args, "--cli"),
             Some("--help" | "-h") => {
                 println!(
@@ -89,6 +105,10 @@ fn main() -> eframe::Result {
                 println!(
                     "\nInstall or upgrade: smol-studio --install\nList installed versions: smol-studio --installed-versions\nRestore an installed version: smol-studio --restore-version ID"
                 );
+                #[cfg(target_os = "macos")]
+                println!(
+                    "\nEnable local HTTPS: quit Studio, then run smol-studio --setup-local-apps.\nmacOS will ask to install the one-shot socket helper and trust local app certificates."
+                );
                 return Ok(());
             }
             _ => {
@@ -97,10 +117,21 @@ fn main() -> eframe::Result {
             }
         }
     }
-    let _instance = smol_studio::preferences::instance_lock().unwrap_or_else(|e| {
-        eprintln!("{e}");
-        std::process::exit(1);
-    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let _instance = loop {
+        match smol_studio::preferences::instance_lock() {
+            Ok(lock) => break lock,
+            Err(_) if relaunch && std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(25))
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+    };
+    #[cfg(target_os = "macos")]
+    smol_studio::app_gateway::desktop::reserve_before_threads();
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Smol Studio")
