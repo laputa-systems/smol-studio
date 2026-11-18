@@ -1312,6 +1312,8 @@ impl DockerView {
                 }
             });
             ui.add_space(16.0);
+            self.local_apps.show_project(ui, &project);
+            egui::CollapsingHeader::new("Project settings").id_salt(("project-settings", &project.name)).show(ui, |ui| {
             design::card(ui.ctx()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 design::eyebrow(ui, "COMPOSE FILES");
@@ -1353,6 +1355,7 @@ impl DockerView {
                 }
                 if project.containers.is_empty() && ui.add_enabled(enabled, egui::Button::new("Forget project…")).clicked() { self.confirm = Some(Action::ForgetProject(project.name.clone())); }
             });
+            });
             ui.add_space(12.0);
             ui.separator();
             for (service, containers) in project.services() {
@@ -1360,6 +1363,12 @@ impl DockerView {
                 ui.horizontal(|ui| {
                     ui.label(design::heading(service, 14.0));
                     ui.label(RichText::new(count(containers.len(), "container")).small().color(design::palette(ui).muted));
+                    if containers.iter().any(|c| !c.is_job()) && ui.add_enabled(enabled, egui::Button::new("View logs")).clicked() {
+                        self.project_service = Some(service.to_owned());
+                        self.project_logs_open = true;
+                        self.project_logs.set_visible(true);
+                        self.progress.dismiss_finished();
+                    }
                 });
                 for container in containers {
                     let subtitle = if container.is_job() { format!("{} · one-off job", container.image) } else { container.image.clone() };

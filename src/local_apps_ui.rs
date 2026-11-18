@@ -9,6 +9,8 @@ use smol_studio::app_gateway::desktop::{Controller, Phase};
 use smol_studio::{app_access::Endpoint, container_details::ContainerDetails};
 
 mod menu;
+#[cfg(target_os = "macos")]
+mod project;
 pub use menu::Link;
 
 #[cfg(all(test, target_os = "macos"))]
@@ -153,27 +155,60 @@ impl View {
                 error: self.error.as_deref(),
                 restarting: self.restart,
             };
-            match app_card(ui, details, published, status) {
-                Some(Action::Setup) => self.setup_open = true,
-                Some(Action::Retry) => {
-                    if let Some(c) = &mut self.controller {
-                        c.retry();
-                    }
-                }
-                Some(Action::Refresh) => {
-                    if let Some(c) = &self.controller {
-                        c.refresh();
-                    }
-                }
-                Some(Action::Restart) => {
-                    self.restart = true;
-                    self.error = None;
-                }
-                None => {}
-            }
+            let action = app_card(ui, details, published, status);
+            self.apply_action(action);
             self.setup_dialog(ui.ctx());
         }
     }
+    pub fn show_project(&mut self, ui: &mut egui::Ui, project: &smol_studio::compose::Project) {
+        #[cfg(target_os = "macos")]
+        {
+            let phase = self
+                .controller
+                .as_ref()
+                .map(|c| c.phase().clone())
+                .unwrap_or(Phase::Waiting);
+            let state = self.controller.as_ref().and_then(Controller::session);
+            let action = project::card(
+                ui,
+                project,
+                Status {
+                    phase: &phase,
+                    session: state.as_ref(),
+                    error: self.error.as_deref(),
+                    restarting: self.restart,
+                },
+            );
+            self.apply_action(action);
+            self.setup_dialog(ui.ctx());
+            ui.add_space(16.0);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (ui, project);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn apply_action(&mut self, action: Option<Action>) {
+        match action {
+            Some(Action::Setup) => self.setup_open = true,
+            Some(Action::Retry) => {
+                if let Some(c) = &mut self.controller {
+                    c.retry();
+                }
+            }
+            Some(Action::Refresh) => {
+                if let Some(c) = &self.controller {
+                    c.refresh();
+                }
+            }
+            Some(Action::Restart) => {
+                self.restart = true;
+                self.error = None;
+            }
+            None => {}
+        }
+    }
+
     #[cfg(target_os = "macos")]
     fn setup_dialog(&mut self, ctx: &egui::Context) {
         if !self.setup_open {
@@ -245,44 +280,6 @@ pub(crate) fn app_card(
             ui.colored_label(design::palette(ui).red, error);
         }
         match status.phase {
-            Phase::NeedsSetup => {
-                ui.label(
-                    "Open local web apps using private HTTPS addresses, without publishing ports.",
-                );
-                if ui
-                    .add(design::primary(ui, "Enable local app addresses…"))
-                    .clicked()
-                {
-                    action = Some(Action::Setup);
-                }
-            }
-            Phase::Starting => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label("Preparing local app addresses…");
-                });
-            }
-            Phase::RestartRequired => {
-                if status.restarting {
-                    ui.label("Setup complete. Studio will restart when current operations finish.");
-                } else {
-                    ui.label("Setup complete. Restart Studio to activate app addresses.");
-                    if ui.button("Restart Studio").clicked() {
-                        action = Some(Action::Restart);
-                    }
-                }
-            }
-            Phase::Failed(error) => {
-                ui.label(error);
-                ui.horizontal(|ui| {
-                    if ui.button("Try again").clicked() {
-                        action = Some(Action::Retry);
-                    }
-                    if ui.button("Restart Studio").clicked() {
-                        action = Some(Action::Restart);
-                    }
-                });
-            }
             Phase::Ready => {
                 if let Some(state) = status.session {
                     if let Some(problem) = &state.problem {
@@ -338,12 +335,7 @@ pub(crate) fn app_card(
                     ui.label("Loading app addresses…");
                 }
             }
-            Phase::Waiting => {
-                ui.label("App addresses will appear when local workloads are ready.");
-            }
-            Phase::Unsupported => {
-                ui.label("Automatic app addresses are unavailable for this engine.");
-            }
+            _ => action = preparation(ui, &status),
         }
         if !published.is_empty() {
             ui.add_space(8.0);
@@ -377,4 +369,57 @@ fn app_row(ui: &mut egui::Ui, app: &smol_studio::app_gateway::discovery::App) {
             .size(11.5)
             .color(design::palette(ui).muted),
     );
+}
+
+#[cfg(target_os = "macos")]
+fn preparation(ui: &mut egui::Ui, status: &Status<'_>) -> Option<Action> {
+    let mut action = None;
+    match status.phase {
+        Phase::NeedsSetup => {
+            ui.label(
+                "Open local web apps using private HTTPS addresses, without publishing ports.",
+            );
+            if ui
+                .add(design::primary(ui, "Enable local app addresses…"))
+                .clicked()
+            {
+                action = Some(Action::Setup);
+            }
+        }
+        Phase::Starting => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Preparing local app addresses…");
+            });
+        }
+        Phase::RestartRequired => {
+            if status.restarting {
+                ui.label("Setup complete. Studio will restart when current operations finish.");
+            } else {
+                ui.label("Setup complete. Restart Studio to activate app addresses.");
+                if ui.button("Restart Studio").clicked() {
+                    action = Some(Action::Restart);
+                }
+            }
+        }
+        Phase::Failed(error) => {
+            ui.label(error);
+            ui.horizontal(|ui| {
+                if ui.button("Try again").clicked() {
+                    action = Some(Action::Retry);
+                }
+                if ui.button("Restart Studio").clicked() {
+                    action = Some(Action::Restart);
+                }
+            });
+        }
+        Phase::Waiting => {
+            ui.label("App addresses will appear when local workloads are ready.");
+        }
+        Phase::Unsupported => {
+            ui.label("Automatic app addresses are unavailable for this engine.");
+        }
+        Phase::Ready => {}
+    }
+    action
 }
