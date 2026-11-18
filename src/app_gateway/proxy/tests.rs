@@ -99,8 +99,15 @@ impl Fixture {
         &self,
         tls: bool,
     ) -> (hyper::client::conn::http1::SendRequest<Full<Bytes>>, Driver) {
+        self.client_named(tls, NAME).await
+    }
+    async fn client_named(
+        &self,
+        tls: bool,
+        name: &str,
+    ) -> (hyper::client::conn::http1::SendRequest<Full<Bytes>>, Driver) {
         let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(
-            self.stream(tls, NAME).await.unwrap(),
+            self.stream(tls, name).await.unwrap(),
         ))
         .await
         .unwrap();
@@ -109,6 +116,114 @@ impl Fixture {
         }));
         (sender, driver)
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn independent_sources_preserve_https_connections_and_revoke_only_their_own_workloads() {
+    const MACHINE: &str = "worker-8080.machine.smol.localhost";
+    let (address, _backend, _) = backend().await;
+    let fixture = Fixture::new(Target::Loopback(address));
+    let machines = fixture.routes.machines();
+    let name = AppName::parse(MACHINE).unwrap();
+    let certificate = fixture.authority.issue(&name).unwrap();
+    let registration = |owner: &str| Registration {
+        name: name.clone(),
+        certificate: certificate.clone(),
+        owner: owner.into(),
+        target: Target::Loopback(address),
+    };
+    machines
+        .replace(vec![registration("local:worker:1")])
+        .unwrap();
+    let machine_request = || {
+        Request::builder()
+            .uri("/echo")
+            .header(header::HOST, MACHINE)
+            .body(Full::new(Bytes::from_static(b"machine")))
+            .unwrap()
+    };
+    let (mut machine, _machine_driver) = fixture.client_named(true, MACHINE).await;
+    let (mut container, _container_driver) = fixture.client(true).await;
+    assert_eq!(
+        bytes(send(&mut machine, machine_request()).await).await,
+        "machine"
+    );
+    assert_eq!(
+        bytes(send(&mut container, request("/echo", "container")).await).await,
+        "container"
+    );
+
+    // A machine transfer revokes its old connection without touching Docker.
+    machines
+        .replace(vec![registration("cloud:account:worker:1")])
+        .unwrap();
+    let old = timeout(
+        Duration::from_secs(2),
+        machine.send_request(machine_request()),
+    )
+    .await
+    .unwrap();
+    assert!(old.is_err() || old.unwrap().status() == StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        bytes(send(&mut container, request("/echo", "still local")).await).await,
+        "still local"
+    );
+    let (mut moved, _moved_driver) = fixture.client_named(true, MACHINE).await;
+    assert_eq!(
+        bytes(send(&mut moved, machine_request()).await).await,
+        "machine"
+    );
+
+    // Losing the Docker endpoint must leave the cloud app's existing TLS
+    // connection usable; no reconnect or certificate request is required.
+    fixture.routes.clear();
+    assert_eq!(
+        bytes(send(&mut moved, machine_request()).await).await,
+        "machine"
+    );
+    let old = timeout(
+        Duration::from_secs(2),
+        container.send_request(request("/", "")),
+    )
+    .await
+    .unwrap();
+    assert!(old.is_err() || old.unwrap().status() == StatusCode::SERVICE_UNAVAILABLE);
+    machines.clear();
+    let old = timeout(
+        Duration::from_secs(2),
+        moved.send_request(machine_request()),
+    )
+    .await
+    .unwrap();
+    assert!(old.is_err() || old.unwrap().status() == StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_source_cannot_take_another_sources_address_or_revoke_it_with_a_failed_update() {
+    let (address, _backend, _) = backend().await;
+    let fixture = Fixture::new(Target::Loopback(address));
+    let machines = fixture.routes.machines();
+    let name = AppName::parse(NAME).unwrap();
+    let (mut container, _driver) = fixture.client(true).await;
+    assert_eq!(
+        bytes(send(&mut container, request("/echo", "before")).await).await,
+        "before"
+    );
+    assert!(
+        machines
+            .replace(vec![Registration {
+                certificate: fixture.authority.issue(&name).unwrap(),
+                name,
+                owner: "cloud:attempted-collision".into(),
+                target: Target::Loopback(address),
+            }])
+            .is_err()
+    );
+    machines.clear();
+    assert_eq!(
+        bytes(send(&mut container, request("/echo", "after")).await).await,
+        "after"
+    );
 }
 
 fn request(path: &str, bytes: impl Into<Bytes>) -> Request<Full<Bytes>> {

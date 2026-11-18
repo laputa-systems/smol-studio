@@ -45,8 +45,20 @@ impl Route {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+enum Source {
+    #[default]
+    Containers,
+    Machines,
+}
+
+type Registry = HashMap<(Source, AppName), Arc<Route>>;
+
 #[derive(Default, Clone)]
-pub struct Routes(Arc<RwLock<HashMap<AppName, Arc<Route>>>>);
+pub struct Routes {
+    registry: Arc<RwLock<Registry>>,
+    source: Source,
+}
 
 #[derive(Debug)]
 struct Fixed(Arc<CertifiedKey>);
@@ -57,6 +69,15 @@ impl rustls::server::ResolvesServerCert for Fixed {
 }
 
 impl Routes {
+    /// Machine routing shares the same listeners, but its lifecycle is
+    /// independent of container discovery and the selected Docker endpoint.
+    pub fn machines(&self) -> Self {
+        Self {
+            registry: self.registry.clone(),
+            source: Source::Machines,
+        }
+    }
+
     /// Publish a complete verified snapshot atomically. Errors preserve the old
     /// snapshot; a failed inventory must explicitly call `clear` instead.
     pub fn replace(&self, registrations: Vec<Registration>) -> io::Result<()> {
@@ -118,8 +139,25 @@ impl Routes {
                 }),
             );
         }
-        let mut current = self.0.write().map_err(|_| invalid())?;
-        for (name, old) in current.iter() {
+        let mut current = self.registry.write().map_err(|_| invalid())?;
+        // Reject the entire update before revoking any live connections. A
+        // source cannot replace an address already owned by another source.
+        if current
+            .keys()
+            .any(|(source, name)| *source != self.source && next.contains_key(name))
+            || current
+                .keys()
+                .filter(|(source, _)| *source != self.source)
+                .count()
+                + next.len()
+                > 512
+        {
+            return Err(invalid());
+        }
+        for ((source, name), old) in current.iter() {
+            if *source != self.source {
+                continue;
+            }
             if let Some(new) = next.get_mut(name)
                 && old.owner == new.owner
                 && old.target == new.target
@@ -130,23 +168,31 @@ impl Routes {
                 old.revoked.send_replace(true);
             }
         }
-        *current = next;
+        current.retain(|(source, _), _| *source != self.source);
+        current.extend(
+            next.into_iter()
+                .map(|(name, route)| ((self.source, name), route)),
+        );
         Ok(())
     }
     pub fn clear(&self) {
-        if let Ok(mut current) = self.0.write() {
-            for route in current.values() {
-                route.revoked.send_replace(true);
-            }
-            current.clear();
+        if let Ok(mut current) = self.registry.write() {
+            current.retain(|(source, _), route| {
+                if *source == self.source {
+                    route.revoked.send_replace(true);
+                    false
+                } else {
+                    true
+                }
+            });
         }
     }
     #[cfg(unix)]
     pub(super) fn withdraw_container(&self, id: &str) {
-        if let Ok(mut current) = self.0.write() {
-            current.retain(|_, route| {
-                let remove =
-                    matches!(&route.target, Target::Container { id: owner, .. } if owner == id);
+        if let Ok(mut current) = self.registry.write() {
+            current.retain(|(source, _), route| {
+                let remove = *source == self.source
+                    && matches!(&route.target, Target::Container { id: owner, .. } if owner == id);
                 if remove {
                     route.revoked.send_replace(true);
                 }
@@ -155,7 +201,11 @@ impl Routes {
         }
     }
     pub(crate) fn get(&self, name: &AppName) -> Option<Arc<Route>> {
-        let route = self.0.read().ok()?.get(name)?.clone();
+        let current = self.registry.read().ok()?;
+        let route = current
+            .get(&(Source::Containers, name.clone()))
+            .or_else(|| current.get(&(Source::Machines, name.clone())))?
+            .clone();
         (route.expires_unix > time::OffsetDateTime::now_utc().unix_timestamp()).then_some(route)
     }
 }
