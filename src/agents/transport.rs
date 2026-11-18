@@ -437,7 +437,7 @@ mod tests {
         assert_eq!(output.len(), 5);
         assert_eq!(output[0]["error"]["code"], -32002);
         assert_eq!(output[1]["result"]["protocolVersion"], "2025-11-25");
-        assert_eq!(output[2]["result"]["tools"].as_array().unwrap().len(), 11);
+        assert_eq!(output[2]["result"]["tools"].as_array().unwrap().len(), 15);
         assert_eq!(output[3]["error"]["code"], -32602);
         assert_eq!(output[4]["result"]["isError"], true);
     }

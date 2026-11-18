@@ -57,6 +57,17 @@ impl Studio {
         };
         match (&pending.stage, result) {
             (Stage::Resolve, Ok(Payload::Machines(machines))) => {
+                match operation.app_request(&self.runtime, machines) {
+                    Ok(Some(app)) => {
+                        self.cloud.submit_local_app_agent(pending.request, app);
+                        return;
+                    }
+                    Err(error) => {
+                        pending.request.complete(Err(error));
+                        return;
+                    }
+                    Ok(None) => {}
+                }
                 match operation.prepare(machines) {
                     Ok(Some(action)) => {
                         pending.stage = Stage::Run;

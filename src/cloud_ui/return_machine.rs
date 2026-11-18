@@ -85,7 +85,7 @@ impl CloudView {
                 if !view.busy && ui.button("All transfers").clicked() { history = true; }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if view.busy {
-                        stop = ui.add_enabled(!view.stop_requested, egui::Button::new("Stop transfer")).clicked();
+                        stop = ui.add_enabled(!view.stop_requested && self.worker.transfer_can_stop(), egui::Button::new("Stop transfer")).clicked();
                     } else {
                         if ui.button("Done").clicked() { close = true; }
                         if let Some(plan) = &view.plan {

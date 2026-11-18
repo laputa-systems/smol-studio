@@ -125,6 +125,10 @@ impl Backend {
         check_local_destination(&plan)?;
         let mut record = Record::new(plan);
         let journal = Journal::create(&self.transfer_root, &mut record)?;
+        self.announce_transfer(
+            crate::machine_transfer::TransferRecord::ToLocal(Box::new(record.clone())),
+            "Preparing return",
+        );
         let result = (|| {
             check_cancel(cancel)?;
             self.hold_return_apps(&record)?;
@@ -167,6 +171,10 @@ impl Backend {
         self.return_access(Some(&record.plan.account))?;
         record.stopped = false;
         record.error = None;
+        self.announce_transfer(
+            crate::machine_transfer::TransferRecord::ToLocal(Box::new(record.clone())),
+            "Checking return recovery",
+        );
         let result = self.return_stages(&mut record, &journal, report, cancel);
         finish(record, &journal, result, cancel)
     }

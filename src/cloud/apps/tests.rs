@@ -10,6 +10,8 @@ fn opening_a_local_app_verifies_the_current_public_cli_identity_and_keeps_its_ur
     fs::set_permissions(&cli, fs::Permissions::from_mode(0o755)).unwrap();
     let mut backend = crate::cloud::tests::backend("https://cloud.example.invalid");
     backend.transfer_root = root.path().join("transfers");
+    backend.session = None;
+    backend.cli = None;
     let runtime = crate::runtime::Runtime {
         executable: cli,
         state_dir: None,

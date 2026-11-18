@@ -80,7 +80,9 @@ impl Runtime {
             .unwrap_or_else(|| find_tool(executable_name()));
         Self {
             executable,
-            state_dir: None,
+            // Commands inherit this override; durable app/transfer identities
+            // must retain the same root instead of recording the default one.
+            state_dir: std::env::var_os("SMOLVM_DATA_DIR").map(PathBuf::from),
         }
     }
 
@@ -996,6 +998,59 @@ mod tests {
             matches!(runtime.execute(&Operation::Refresh, &stop).unwrap(), Payload::Machines(ref m) if m.is_empty())
         );
         result.unwrap();
+    }
+
+    #[test]
+    fn discovered_data_root_keeps_saved_machine_identity_scoped() {
+        const CHILD: &str = "SMOL_STUDIO_DATA_ROOT_TEST";
+        let Some(root) = std::env::var_os(CHILD) else {
+            let root = tempfile::tempdir().unwrap();
+            let mut identities = Vec::new();
+            for name in ["first", "second"] {
+                let directory = root.path().join(name);
+                std::fs::create_dir(&directory).unwrap();
+                let output = Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "runtime::tests::discovered_data_root_keeps_saved_machine_identity_scoped",
+                        "--nocapture",
+                    ])
+                    .env(CHILD, &directory)
+                    .env("SMOLVM_DATA_DIR", &directory)
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                identities.push(std::fs::read(directory.join("identity.json")).unwrap());
+            }
+            assert_ne!(
+                identities[0], identities[1],
+                "Same-named machines in different data roots must not share app or transfer identities"
+            );
+            return;
+        };
+        let root = PathBuf::from(root);
+        let runtime = Runtime::discover();
+        assert_eq!(runtime.state_dir.as_ref(), Some(&root));
+        // A durable transfer record must retain its original root after restart.
+        let restored: Runtime =
+            serde_json::from_slice(&serde_json::to_vec(&runtime).unwrap()).unwrap();
+        let command = restored.command_args(Vec::new()).unwrap();
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == "SMOLVM_DATA_DIR" && value == Some(root.as_os_str()))
+        );
+        let identity = crate::app_routes::Resource::local(&restored, "same-name", 1).unwrap();
+        std::fs::write(
+            root.join("identity.json"),
+            serde_json::to_vec(&identity).unwrap(),
+        )
+        .unwrap();
     }
 
     #[cfg(unix)]

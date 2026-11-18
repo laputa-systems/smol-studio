@@ -6,12 +6,18 @@ fn call(app: &mut Studio, name: &str, arguments: Value) -> Result<Value, String>
     let name = name.to_owned();
     let request = std::thread::spawn(move || smol_studio::agents::call_desktop(&name, arguments));
     let deadline = Instant::now() + Duration::from_secs(15);
+    let ctx = egui::Context::default();
     while !request.is_finished() {
         app.receive();
         app.receive_agents();
+        app.cloud.logic(&ctx, false);
         assert!(Instant::now() < deadline, "agent call timed out");
         std::thread::sleep(Duration::from_millis(5));
     }
+    assert!(
+        ctx.output(|o| o.commands.is_empty()),
+        "agent calls must not replace clipboard or open a browser"
+    );
     request.join().unwrap()
 }
 
@@ -51,6 +57,9 @@ fn machine_tools_use_desktop_worker_and_report_applied_changes() {
         return;
     };
     let root = std::path::PathBuf::from(root);
+    let server = AppServer::new();
+    fs::write(root.join("app-port"), server.port.to_string()).unwrap();
+    fs::write(root.join("status-pid"), "42").unwrap();
     let cli = root.join("smol");
     fs::write(&cli, r#"#!/bin/sh
 set -eu
@@ -59,8 +68,10 @@ case "$*" in
   'machine ls --local --json')
     [ ! -f "$d/fail-refresh" ] || exit 7
     printf '['
-    if [ -f "$d/state" ]; then printf '{"name":"agent-vm","state":"%s","cpus":1,"memory_mib":512},' "$(cat "$d/state")"; fi
+    if [ -f "$d/state" ]; then printf '{"name":"agent-vm","state":"%s","pid":42,"cpus":1,"memory_mib":512,"port_mappings":[{"guest":8080,"host":%s,"protocol":"tcp"}]},' "$(cat "$d/state")" "$(cat "$d/app-port")"; fi
     printf '{"name":"builder","state":"stopped","cpus":1,"memory_mib":512,"labels":{"smolvm.engine.builder":"owned"}}]\n' ;;
+  'machine status --local --name agent-vm --json')
+    printf '{"name":"agent-vm","state":"%s","pid":%s,"created_at":17,"cpus":1,"memory_mib":512,"network":true,"mounts":0,"ports":1,"shared_folders":[],"port_mappings":[{"guest":8080,"host":%s,"protocol":"tcp"}]}' "$(cat "$d/state")" "$(cat "$d/status-pid")" "$(cat "$d/app-port")" ;;
   'machine create --local --name agent-vm '*) echo created > "$d/state" ;;
   'machine start --local --name agent-vm') echo running > "$d/state" ;;
   'machine pause --local --name agent-vm') echo paused > "$d/state" ;;
@@ -144,6 +155,50 @@ esac
     )
     .unwrap();
     assert_eq!(inspected["machine"]["state"], "running");
+    let url_call = |app: &mut Studio| {
+        call(
+            app,
+            "studio_local_machine",
+            json!({"name":"agent-vm","action":"app_url","port":8080}),
+        )
+    };
+    let opened = url_call(&mut app).unwrap();
+    let url = opened["url"].as_str().unwrap().to_owned();
+    assert!(url.starts_with("http://smol-"));
+    assert!(url.contains(".localhost:"));
+    assert_eq!(opened["location"], "local");
+    assert_eq!(fetch(&url), "local-agent-app");
+    assert!(
+        call(
+            &mut app,
+            "studio_local_machine",
+            json!({"name":"agent-vm","action":"app_url","port":8081})
+        )
+        .is_err()
+    );
+    fs::write(root.join("status-pid"), "43").unwrap();
+    assert!(
+        url_call(&mut app)
+            .unwrap_err()
+            .contains("changed or stopped")
+    );
+    fs::write(root.join("status-pid"), "42").unwrap();
+    assert_eq!(url_call(&mut app).unwrap()["url"], url);
+    call(
+        &mut app,
+        "studio_local_machine",
+        json!({"name":"agent-vm","action":"pause"}),
+    )
+    .unwrap();
+    assert!(url_call(&mut app).is_err());
+    call(
+        &mut app,
+        "studio_local_machine",
+        json!({"name":"agent-vm","action":"resume"}),
+    )
+    .unwrap();
+    assert_eq!(url_call(&mut app).unwrap()["url"], url);
+    assert_eq!(fetch(&url), "local-agent-app");
     let logs = call(
         &mut app,
         "studio_local_machine",
@@ -196,4 +251,86 @@ esac
     );
     assert!(app.machine_agent.is_none());
     assert!(app.pending.is_none());
+}
+
+struct AppServer {
+    port: u16,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+impl AppServer {
+    fn new() -> Self {
+        use std::{
+            io::{Read, Write},
+            net::TcpListener,
+            sync::{
+                Arc,
+                atomic::{AtomicBool, Ordering},
+            },
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let worker = std::thread::spawn(move || {
+            while !stopped.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(2)))
+                            .unwrap();
+                        stream
+                            .set_write_timeout(Some(Duration::from_secs(2)))
+                            .unwrap();
+                        let mut headers = Vec::new();
+                        let mut byte = [0];
+                        while !headers.ends_with(b"\r\n\r\n") && headers.len() < 32768 {
+                            if stream.read_exact(&mut byte).is_err() {
+                                break;
+                            }
+                            headers.push(byte[0]);
+                        }
+                        let body = "local-agent-app";
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        );
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(2))
+                    }
+                    Err(error) => panic!("{error}"),
+                }
+            }
+        });
+        Self {
+            port,
+            stop,
+            worker: Some(worker),
+        }
+    }
+}
+impl Drop for AppServer {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::Release);
+        self.worker.take().unwrap().join().unwrap();
+    }
+}
+fn fetch(url: &str) -> String {
+    let parsed = reqwest::Url::parse(url).unwrap();
+    reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .resolve(parsed.host_str().unwrap(), "127.0.0.1:0".parse().unwrap())
+        .build()
+        .unwrap()
+        .get(url)
+        .send()
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .unwrap()
 }

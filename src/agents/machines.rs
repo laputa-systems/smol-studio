@@ -10,6 +10,7 @@ pub enum LocalMachine {
         name: String,
         action: Action,
         command: Option<String>,
+        port: Option<u16>,
     },
 }
 
@@ -24,6 +25,7 @@ pub enum Action {
     Delete,
     Logs,
     Exec,
+    AppUrl,
 }
 
 pub(super) fn parse(tool: &str, arguments: Value) -> Result<LocalMachine, String> {
@@ -36,6 +38,7 @@ pub(super) fn parse(tool: &str, arguments: Value) -> Result<LocalMachine, String
         name: String,
         action: Action,
         command: Option<String>,
+        port: Option<u16>,
     }
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -128,10 +131,18 @@ pub(super) fn parse(tool: &str, arguments: Value) -> Result<LocalMachine, String
             } else if c.command.is_some() {
                 return Err("Only the exec action accepts a command.".into());
             }
+            if c.action == Action::AppUrl {
+                if c.port.is_none_or(|p| p == 0) {
+                    return Err("Supply the published TCP guest port for app_url.".into());
+                }
+            } else if c.port.is_some() {
+                return Err("Only app_url accepts a port.".into());
+            }
             Ok(LocalMachine::Selected {
                 name: c.name,
                 action: c.action,
                 command: c.command,
+                port: c.port,
             })
         }
         _ => Err("Unknown local machine tool.".into()),
@@ -154,6 +165,7 @@ impl LocalMachine {
                 name,
                 action,
                 command,
+                port,
             } => {
                 let m = machines.iter().find(|m| &m.name == name)
                     .ok_or("Machine is not in Studio's local Machines inventory; list local machines again.")?;
@@ -162,14 +174,35 @@ impl LocalMachine {
                     Action::Start => m.can_start(),
                     Action::Stop => m.can_stop(),
                     Action::Delete => m.can_delete(),
-                    Action::Pause | Action::Exec => m.state == "running",
+                    Action::Pause | Action::Exec | Action::AppUrl => m.state == "running",
                     Action::Resume => m.state == "paused",
                 };
                 if !allowed {
                     return Err(format!("Cannot {action:?} a machine in state {}.", m.state));
                 }
+                if *action == Action::AppUrl {
+                    let guest = port.ok_or("Missing app port.")?;
+                    if m.pid.is_none_or(|pid| pid == 0) {
+                        return Err("The machine's running process could not be verified; refresh its inventory.".into());
+                    }
+                    if !m
+                        .port_mappings
+                        .as_deref()
+                        .unwrap_or_default()
+                        .iter()
+                        .any(|p| {
+                            p.guest == guest
+                                && p.host != 0
+                                && p.protocol.eq_ignore_ascii_case("tcp")
+                        })
+                    {
+                        return Err(
+                            "That TCP guest port is not published by this local machine.".into(),
+                        );
+                    }
+                }
                 Ok(Some(match action {
-                    Action::Inspect => return Ok(None),
+                    Action::Inspect | Action::AppUrl => return Ok(None),
                     Action::Start => Operation::Start(name.clone()),
                     Action::Stop => Operation::Stop(name.clone()),
                     Action::Pause => Operation::Pause(name.clone()),
@@ -183,6 +216,35 @@ impl LocalMachine {
                 }))
             }
         }
+    }
+
+    /// App URLs use the same route owner as the desktop's Open app action.
+    /// Validate fresh inventory here; the worker rechecks the PID and port.
+    pub fn app_request(
+        &self,
+        runtime: &crate::runtime::Runtime,
+        machines: &[Machine],
+    ) -> Result<Option<crate::app_routes::Request>, String> {
+        let Self::Selected {
+            name,
+            action: Action::AppUrl,
+            port,
+            ..
+        } = self
+        else {
+            return Ok(None);
+        };
+        self.prepare(machines)?;
+        let machine = machines
+            .iter()
+            .find(|m| &m.name == name)
+            .ok_or("Local machine is no longer available.")?;
+        Ok(Some(crate::app_routes::Request::Local {
+            runtime: runtime.clone(),
+            name: name.clone(),
+            pid: machine.pid,
+            guest: port.ok_or("Missing app port.")?,
+        }))
     }
 
     pub fn inventory(&self, machines: &[Machine]) -> Value {
@@ -208,7 +270,7 @@ pub(super) fn tools() -> Vec<Value> {
     let string = json!({"type":"string"});
     [
         ("studio_local_machines", "List local machines", "List fresh local Linux machine state and published ports from Studio's selected runtime; excludes container, builder and Kubernetes infrastructure.", json!({}), json!([]), true),
-        ("studio_local_machine", "Control local machine", "Inspect, start, stop, pause, resume, delete, read logs or execute a shell command in an existing local machine by its exact inventory name. Delete requires a stopped machine. Exec output includes its exit status and is bounded to 75 seconds; stop and pause preserve storage. Mutations reuse Studio's app-route holds.", json!({"name":string,"action":{"type":"string","enum":["inspect","start","stop","pause","resume","delete","logs","exec"]},"command":string}), json!(["name","action"]), false),
+        ("studio_local_machine", "Control local machine", "Inspect, start, stop, pause, resume, delete, read logs, execute a shell command or obtain a durable private app URL for an existing local machine by its exact inventory name. Delete requires a stopped machine. Exec output includes its exit status and is bounded to 75 seconds; stop and pause preserve storage. Mutations reuse Studio's app-route holds. app_url requires a published TCP guest port, needs no cloud sign-in, and returns an address available while Studio is open without changing the clipboard or browser.", json!({"name":string,"action":{"type":"string","enum":["inspect","start","stop","pause","resume","delete","logs","exec","app_url"]},"command":string,"port":{"type":"integer","minimum":1,"maximum":65535}}), json!(["name","action"]), false),
         ("studio_create_local_machine", "Create local machine", "Create a local Linux machine through Studio; then start it with studio_local_machine. Defaults: 2 CPUs, 2048 MiB RAM, networking enabled, SSH agent disabled. Returns refreshed inventory after completion.", json!({"name":string,"image":string,"cpus":{"type":"integer","minimum":1,"maximum":64},"memory_mib":{"type":"integer","minimum":256,"maximum":262144},"network":{"type":"boolean"},"ssh_agent":{"type":"boolean"},"init_script":string,"folders":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["host","guest"],"properties":{"host":string,"guest":string,"read_only":{"type":"boolean"}}}},"ports":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["host","guest","protocol"],"properties":{"host":{"type":"integer","minimum":1,"maximum":65535},"guest":{"type":"integer","minimum":1,"maximum":65535},"protocol":{"type":"string","enum":["tcp","udp"]}}}}}), json!(["name","image"]), false),
     ].into_iter().map(|(name,title,description,properties,required,read_only)| json!({
         "name":name,"title":title,"description":description,
@@ -228,6 +290,9 @@ mod tests {
             json!({"name":"vm","action":"exec"}),
             json!({"name":"vm","action":"stop","command":"echo ignored"}),
             json!({"name":"vm","action":"start","tenant":"other"}),
+            json!({"name":"vm","action":"app_url"}),
+            json!({"name":"vm","action":"app_url","port":0}),
+            json!({"name":"vm","action":"inspect","port":8080}),
         ] {
             assert!(parse("studio_local_machine", arguments).is_err());
         }
@@ -241,6 +306,37 @@ mod tests {
         assert!(parse("studio_create_local_machine", json!({"name":"vm","image":"alpine","folders":[{"host":"relative","guest":"/shared"}]})).is_err());
     }
 
+    #[test]
+    fn local_app_requires_a_running_process_and_published_tcp_port() {
+        let op = parse(
+            "studio_local_machine",
+            json!({"name":"vm","action":"app_url","port":8080}),
+        )
+        .unwrap();
+        let runtime = crate::runtime::Runtime {
+            executable: std::env::temp_dir().join("smol"),
+            state_dir: None,
+        };
+        let row = json!({"name":"vm","state":"running","pid":42,"cpus":1,"memory_mib":512,"port_mappings":[{"host":12345,"guest":8080,"protocol":"tcp"}]});
+        let mut rows: Vec<Machine> = serde_json::from_value(json!([row])).unwrap();
+        assert!(matches!(
+            op.app_request(&runtime, &rows).unwrap(),
+            Some(crate::app_routes::Request::Local {
+                pid: Some(42),
+                guest: 8080,
+                ..
+            })
+        ));
+        rows[0].port_mappings.as_mut().unwrap()[0].protocol = "udp".into();
+        assert!(op.app_request(&runtime, &rows).is_err());
+        rows[0].port_mappings.as_mut().unwrap()[0].protocol = "tcp".into();
+        rows[0].pid = None;
+        assert!(op.app_request(&runtime, &rows).is_err());
+        rows[0].pid = Some(42);
+        rows[0].state = "paused".into();
+        assert!(op.app_request(&runtime, &rows).is_err());
+        assert!(op.app_request(&runtime, &[]).is_err());
+    }
     #[test]
     fn fresh_inventory_rejects_running_delete_and_managed_targets() {
         let raw = json!([

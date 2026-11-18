@@ -21,6 +21,10 @@ impl Backend {
                 "This sign-in cannot remove uploads in the transfer's original account.".into(),
             );
         }
+        self.announce_transfer(
+            transfer::TransferRecord::ToCloud(Box::new(record.clone())),
+            "Removing saved upload",
+        );
         let result = self.remove_owned_upload(&record);
         match result {
             Ok(()) => {
