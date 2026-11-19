@@ -14,10 +14,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ["${{ vars.LINUX_RUNNER || 'smol' }}", "${{ vars.MACOS_RUNNER || 'macos-latest' }}", "${{ vars.WINDOWS_RUNNER || 'windows-latest' }}"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -62,7 +65,9 @@ jobs:
           python tests/native_registry_linux.py
       - run: cargo build --locked
       - uses: actions/upload-artifact@v4
+        if: github.event_name != 'pull_request'
         with:
+          retention-days: 7
           name: studio-debug-${{ runner.os }}-${{ runner.arch }}
           path: |
             target/debug/smol-studio
@@ -88,14 +93,15 @@ jobs:
           shutil.copy2(executables[0], destination / 'desktop-menu')
           PY
       - name: Preserve native window test executable
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
+          retention-days: 7
           name: studio-native-window-tests-${{ runner.arch }}
           path: ${{ runner.temp }}/studio-native-window-tests/desktop-menu
           if-no-files-found: error
   linux-credentials-arm:
-    runs-on: ubuntu-24.04-arm
+    runs-on: ${{ vars.LINUX_ARM_RUNNER || 'smol-arm64' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
