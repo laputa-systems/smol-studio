@@ -62,6 +62,14 @@ pub(crate) fn check_local_start_in(
     name: &str,
     cancel: &AtomicBool,
 ) -> Result<()> {
+    let candidates = local_sources(root, runtime, name)?;
+    if candidates.is_empty() {
+        return Ok(());
+    }
+    check_local_identity(runtime, name, cancel, &candidates)
+}
+
+pub(crate) fn local_sources(root: &Path, runtime: &Runtime, name: &str) -> Result<Vec<Record>> {
     let mut candidates = Vec::new();
     visit(root, "move-", |id| {
         let (_, record) = Journal::load(root.to_owned(), id)?;
@@ -79,9 +87,15 @@ pub(crate) fn check_local_start_in(
         }
         Ok(())
     })?;
-    if candidates.is_empty() {
-        return Ok(());
-    }
+    Ok(candidates)
+}
+
+fn check_local_identity(
+    runtime: &Runtime,
+    name: &str,
+    cancel: &AtomicBool,
+    candidates: &[Record],
+) -> Result<()> {
     // Read current identity only when history names this source. Renaming or
     // replacing a machine must not inherit another machine's retained state.
     let bytes = capture(

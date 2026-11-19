@@ -238,6 +238,165 @@ fn live_roundtrip_recovers_idle_pause_and_keeps_one_app_address() {
     );
 }
 
+/// Recover a deliberately older local backup only after cloud deletion is
+/// confirmed, preserving bookmarks while excluding later cloud-only writes.
+#[test]
+#[ignore = "requires SMOL_STUDIO_OWNED_CONTROL_FIXTURE and an isolated real engine/control plane"]
+fn live_deleted_cloud_recovers_original_local_backup_and_urls() {
+    let fixture = std::path::PathBuf::from(
+        std::env::var_os("SMOL_STUDIO_OWNED_CONTROL_FIXTURE").expect("owned fixture"),
+    );
+    let owned: Value = serde_json::from_slice(&fs::read(&fixture).unwrap()).unwrap();
+    assert_eq!(owned["phase"], "ready");
+    let root = std::path::PathBuf::from(owned["root"].as_str().unwrap());
+    let endpoint = owned["endpoint"].as_str().unwrap();
+    let parsed = reqwest::Url::parse(endpoint).unwrap();
+    assert_eq!(parsed.scheme(), "http");
+    assert_eq!(parsed.host_str(), Some("127.0.0.1"));
+    let name = owned["name"].as_str().unwrap().to_owned();
+    assert!(name.starts_with("studio-handoff-"));
+    let account = owned["tenant"].as_str().unwrap().to_owned();
+    let credentials = Credentials::new(
+        endpoint,
+        fs::read_to_string(root.join("account-key")).unwrap(),
+    );
+    let client = smol_cloud::blocking::Client::new(credentials.clone())
+        .unwrap()
+        .with_tenant(&account)
+        .unwrap();
+    assert!(client.machines().unwrap().is_empty(), "fresh account only");
+    let local = Runtime {
+        executable: owned["cli"].as_str().unwrap().into(),
+        state_dir: Some(owned["source_root"].as_str().unwrap().into()),
+    };
+    assert!(!root.join("transfers").exists());
+    let worker = || {
+        let mut b = backend(endpoint);
+        b.http = http_client().unwrap();
+        b.cli = Some(credentials.clone());
+        b.transfer_root = root.join("transfers");
+        b
+    };
+    let mut b = worker();
+    let Event::MovePrepared(plan) = b
+        .prepare_move(local.clone(), name.clone(), Some(account.clone()))
+        .unwrap()
+    else {
+        panic!("reviewed move")
+    };
+    assert_eq!(Some(plan.source.created_at), owned["created_at"].as_u64());
+    let sample = |runtime: &Runtime, name: &str| {
+        String::from_utf8(machine_return::run(runtime, &Operation::Exec { name: name.into(), command: "set -e; cat /proc/sys/kernel/random/boot_id; cat /workspace/transfer-pid; kill -0 $(cat /workspace/transfer-pid); cat /workspace/transfer-counter; cat /workspace/transfer-marker".into() }, Duration::from_secs(20)).unwrap()).unwrap()
+    };
+    let original = sample(&local, &name);
+    fs::write(root.join("original-identity.txt"), &original).unwrap();
+    let identity = |text: &str| text.lines().take(2).map(str::to_owned).collect::<Vec<_>>();
+    let resource =
+        crate::app_routes::Resource::local(&local, &name, plan.source.created_at).unwrap();
+    let bookmark = b
+        .apps()
+        .unwrap()
+        .local(
+            &resource,
+            8080,
+            owned["local_port"].as_u64().unwrap() as u16,
+            plan.source.pid.unwrap(),
+        )
+        .unwrap();
+    let named = NamedApp::new(b.apps.named_apps());
+    let browser = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap();
+    assert_eq!(
+        browser.get(&bookmark).send().unwrap().text().unwrap(),
+        "studio-handoff-app"
+    );
+    named.check(&bookmark);
+
+    let moved = finished(
+        b.move_machine(*plan, &mut |stage| eprintln!("{stage}"))
+            .unwrap(),
+    );
+    assert!(moved.complete, "{:?}", moved.error);
+    let machine = moved.machine_id.as_deref().unwrap();
+    assert_eq!(
+        browser.get(&bookmark).send().unwrap().text().unwrap(),
+        "studio-handoff-app"
+    );
+    named.check(&bookmark);
+    let changed = client.exec(machine, &smol_cloud::types::Command {
+        command: vec!["sh".into(), "-c".into(), "set -e; printf later-cloud-work >/workspace/transfer-marker; printf cloud-only >/workspace/cloud-only; sync".into()],
+        timeout_seconds: Some(20), ..Default::default()
+    }, Duration::from_secs(30)).unwrap();
+    assert_eq!(changed.exit_code, Some(0));
+    client.delete(machine).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        if client
+            .deletion_status(machine)
+            .is_ok_and(|proof| proof.machine_id == machine && proof.execution_gone)
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "cloud execution deletion deadline"
+        );
+        thread::sleep(Duration::from_millis(250));
+    }
+    let Event::MoveInspected(review) = b.inspect_move(&moved.id).unwrap() else {
+        panic!("backup review")
+    };
+    assert!(review.can_recover_local_backup, "{}", review.detail);
+    assert!(
+        review
+            .detail
+            .contains("changes made later in cloud will not be included")
+    );
+    let recovered = finished(b.act(Action::RecoverLocalBackup(moved.id.clone())).unwrap());
+    assert_eq!(recovered.stage, "Running locally", "{:?}", recovered.error);
+    assert!(recovered.error.is_none() && recovered.recovered_local_backup);
+    let after = sample(&local, &name);
+    assert_eq!(identity(&after), identity(&original));
+    assert_eq!(after.lines().last(), Some("studio-handoff-data"));
+    machine_return::run(
+        &local,
+        &Operation::Exec {
+            name: name.clone(),
+            command: "test ! -e /workspace/cloud-only".into(),
+        },
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    thread::sleep(Duration::from_millis(2200));
+    let later = sample(&local, &name);
+    assert!(
+        later.lines().nth(2).unwrap().parse::<u64>().unwrap()
+            > after.lines().nth(2).unwrap().parse::<u64>().unwrap()
+    );
+    assert_eq!(
+        browser.get(&bookmark).send().unwrap().text().unwrap(),
+        "studio-handoff-app"
+    );
+    named.check(&bookmark);
+    assert!(client.machines().unwrap().is_empty());
+    transfer::retained::check_local_start_in(
+        &b.transfer_root,
+        &local,
+        &name,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap();
+    fs::write(root.join("proof.json"), serde_json::to_vec_pretty(&json!({
+        "passed":true,"original_identity":identity(&original),"recovered_identity":identity(&after),
+        "same_app_url":bookmark,"same_named_app_url":named.address,"cloud_machine":machine,
+        "move_id":moved.id,"cloud_deletion_confirmed":true,"original_marker_restored":true,
+        "later_cloud_file_excluded":true,"counter_advancing":true,"new_vm_created":false
+    })).unwrap()).unwrap();
+}
+
 /// Exercise the production HTTPS gateway and SDK transport against the real
 /// local and cloud VM destinations, using an ephemeral test CA and loopback
 /// port instead of changing host trust or competing with an open desktop.

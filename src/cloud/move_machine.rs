@@ -1,5 +1,6 @@
 mod cleanup;
 mod keep_local;
+mod local_backup;
 mod ports;
 mod recovery;
 
@@ -122,6 +123,12 @@ impl Backend {
             return Err("This account does not allow machine transfers.".into());
         }
         require_move_protocol(&identity)?;
+        transfer::retained::check_local_start_in(
+            &self.transfer_root,
+            &runtime,
+            &name,
+            &std::sync::atomic::AtomicBool::new(false),
+        )?;
         let account = identity
             .tenant_id
             .clone()
@@ -160,6 +167,12 @@ impl Backend {
     ) -> Result<Event> {
         transfer::validate_name(&plan.cloud_name)?;
         plan.source.cloud_ports()?;
+        transfer::retained::check_local_start_in(
+            &self.transfer_root,
+            &plan.runtime,
+            &plan.source.name,
+            &std::sync::atomic::AtomicBool::new(false),
+        )?;
         let identity: Identity =
             decode(&self.request(Method::GET, "/v1/me", Some(&plan.account), None)?)?;
         if identity.tenant_id.as_deref() != Some(&plan.account)

@@ -49,9 +49,27 @@ fn ordinary_start_and_resume_cannot_revive_a_returned_cloud_copy() {
             assert!(error.contains(&record.id), "{error}");
         }
     }
+    let repeated = backend
+        .prepare_return(
+            record.plan.runtime.clone(),
+            "mach-work".into(),
+            Some("team".into()),
+        )
+        .err()
+        .unwrap();
+    assert!(repeated.contains(&record.id));
+    let repeated = backend
+        .return_machine(
+            record.plan.clone(),
+            &mut |_| panic!("no second return may start"),
+            &smol_cloud::blocking::StreamCancel::new(),
+        )
+        .err()
+        .unwrap();
+    assert!(repeated.contains(&record.id));
     assert_eq!(server.count("POST "), 0);
-    assert_eq!(server.count("GET /v1/me "), 8);
-    assert_eq!(server.count("GET /v1/machines/mach-work "), 8);
+    assert_eq!(server.count("GET /v1/me "), 10);
+    assert_eq!(server.count("GET /v1/machines/mach-work "), 10);
     assert!(
         backend
             .check_retained_cloud_start(Some("other-team"), "mach-work")

@@ -90,6 +90,7 @@ impl Backend {
         id: String,
         tenant: Option<String>,
     ) -> Result<Event> {
+        self.check_retained_cloud_start(tenant.as_deref(), &id)?;
         if id.is_empty()
             || !id
                 .bytes()
@@ -166,6 +167,7 @@ impl Backend {
         cancel: &smol_cloud::blocking::StreamCancel,
     ) -> Result<Event> {
         plan.validate()?;
+        self.check_retained_cloud_start(Some(&plan.account), &plan.source.id)?;
         self.return_access(Some(&plan.account))?;
         let client = self.return_client(&plan)?;
         check_source(&client, &plan)?;

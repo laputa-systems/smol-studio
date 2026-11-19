@@ -83,6 +83,10 @@ pub struct Record {
     /// this record in cloud, even when a resume reply or app update is lost.
     #[serde(default)]
     pub kept_local: bool,
+    /// The completed destination was verified absent before explicitly
+    /// recovering the earlier local checkpoint; historical cloud IDs remain.
+    #[serde(default)]
+    pub recovered_local_backup: bool,
     #[serde(default)]
     pub ports_configured: bool,
     #[serde(default)]
@@ -104,6 +108,7 @@ impl Record {
             stopped: false,
             upload_removed: false,
             kept_local: false,
+            recovered_local_backup: false,
             ports_configured: false,
             app_url: None,
             error: None,
@@ -124,7 +129,7 @@ impl Record {
 
     pub fn can_keep_local(&self) -> bool {
         !self.complete
-            && self.machine_id.is_none()
+            && (self.machine_id.is_none() || self.recovered_local_backup && self.kept_local)
             && (self.kept_local
                 || matches!(
                     self.stage.as_str(),
@@ -134,6 +139,14 @@ impl Record {
                         | "Uploading saved execution"
                         | "Validating cloud checkpoint"
                 ))
+    }
+
+    pub fn has_local_backup(&self) -> bool {
+        (self.complete || self.recovered_local_backup && self.kept_local)
+            && self.machine_id.is_some()
+            && self.restore_request_id.is_some()
+            && self.boot_id.is_some()
+            && self.checkpoint_file.is_some()
     }
 
     pub fn can_remove_upload(&self) -> bool {
@@ -164,6 +177,7 @@ pub struct Recovery {
     pub cloud: String,
     pub checkpoint: String,
     pub continuation: Option<Continuation>,
+    pub can_recover_local_backup: bool,
     pub detail: String,
 }
 

@@ -3,6 +3,7 @@ use crate::cloud::tests::{backend, server_with};
 use crate::runtime::Runtime;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
+mod local_backup;
 mod rejected_pause;
 
 const BOOT: &str = "7f0f9472-3741-48c6-899b-92817f81bedc";

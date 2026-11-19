@@ -494,6 +494,17 @@ impl CloudView {
                     return;
                 }
             },
+            TransferAction::RecoverLocalBackup => match &record {
+                TransferRecord::ToCloud(r) if r.has_local_backup() => {
+                    Action::RecoverLocalBackup(id.clone())
+                }
+                _ => {
+                    pending.request.complete(Err(
+                        "This transfer has no original local backup eligible for recovery.".into(),
+                    ));
+                    return;
+                }
+            },
             TransferAction::RemoveUpload => match &record {
                 TransferRecord::ToCloud(r) if r.can_remove_upload() => {
                     Action::RemoveMoveUpload(id.clone())

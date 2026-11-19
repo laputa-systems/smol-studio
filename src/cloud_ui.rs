@@ -157,6 +157,7 @@ impl CloudView {
                 | Action::InspectMove(_)
                 | Action::ContinueMove(_)
                 | Action::KeepMoveLocal(_)
+                | Action::RecoverLocalBackup(_)
                 | Action::ListMoves(_)
                 | Action::LoadMove(_)
                 | Action::RemoveMoveUpload(_)
@@ -170,7 +171,10 @@ impl CloudView {
         );
         let recovering = matches!(
             action,
-            Action::InspectMove(_) | Action::ContinueMove(_) | Action::KeepMoveLocal(_)
+            Action::InspectMove(_)
+                | Action::ContinueMove(_)
+                | Action::KeepMoveLocal(_)
+                | Action::RecoverLocalBackup(_)
         );
         let creating = matches!(action, Action::Create { .. });
         let loading_logs = matches!(
@@ -322,6 +326,7 @@ impl CloudView {
                     self.transfer.stage.clear();
                 }
                 Event::MoveLoaded(record) => {
+                    self.transfer.confirm_backup = false;
                     self.transfer.record = Some(*record);
                     self.transfer.plan = None;
                     self.transfer.recovery = None;
@@ -330,6 +335,7 @@ impl CloudView {
                     self.transfer.stage.clear();
                 }
                 Event::MoveInspected(recovery) => {
+                    self.transfer.confirm_backup = false;
                     self.transfer.record = Some(recovery.record.clone());
                     self.transfer.recovery = Some(*recovery);
                     self.transfer.stage.clear();
@@ -338,6 +344,7 @@ impl CloudView {
                     self.local_changed = true;
                     self.transfer.stop_requested = false;
                     self.transfer.confirm_remove = false;
+                    self.transfer.confirm_backup = false;
                     self.transfer.recovery = None;
                     if record.complete
                         && self
