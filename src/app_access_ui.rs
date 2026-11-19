@@ -2,6 +2,7 @@ use crate::design;
 use eframe::egui::{self, RichText};
 use smol_studio::app_access::Endpoint;
 
+#[cfg(not(target_os = "macos"))]
 pub fn show(ui: &mut egui::Ui, location: &str, running: bool, endpoints: &[Endpoint], empty: &str) {
     design::card(ui.ctx()).show(ui, |ui| {
         ui.set_width(ui.available_width());

@@ -12,13 +12,22 @@ use std::{
     },
 };
 
+const ARCH: &str = if cfg!(target_arch = "aarch64") {
+    "arm64"
+} else {
+    "amd64"
+};
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod native;
+
 fn machine() -> Value {
-    json!({"id":"mach-work","name":"work","createdAt":"original","arch":"amd64","state":"started",
+    json!({"id":"mach-work","name":"work","createdAt":"original","arch":ARCH,"state":"started",
         "resources":{"cpus":1,"memoryMb":512},"ports":[{"port":8080}],"env":{"SECRET":"never-save"},"labels":{}})
 }
 fn saved(id: &str, wake: bool) -> Value {
     json!({"machineId":"mach-work","state":"paused","wakeOnRequest":wake,"checkpoint":{
-        "id":id,"machineId":"mach-work","status":"available","sizeBytes":4,"createdAt":"capture","arch":"amd64","downloadUrl":"https://unused.invalid/?secret=do-not-store"
+        "id":id,"machineId":"mach-work","status":"available","sizeBytes":4,"createdAt":"capture","arch":ARCH,"downloadUrl":"https://unused.invalid/?secret=do-not-store"
     }})
 }
 struct Server {
@@ -34,6 +43,9 @@ impl Server {
         Self::with_download(b"data".to_vec())
     }
     fn with_download(download: Vec<u8>) -> Self {
+        Self::with_machine(download, machine())
+    }
+    fn with_machine(download: Vec<u8>, machine: Value) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -85,7 +97,7 @@ impl Server {
                     } else if line.starts_with("GET /v1/machines/mach-work/pause ") {
                         state.lock().unwrap().to_string()
                     } else if line.starts_with("GET /v1/machines/mach-work ") {
-                        machine().to_string()
+                        machine.to_string()
                     } else if line.starts_with("POST /v1/machines/mach-work/pause ") {
                         "{}".into()
                     } else if line.contains("/download ") {
@@ -195,6 +207,28 @@ fn commands(root: &Path, command: &str) -> usize {
         .lines()
         .filter(|s| *s == command)
         .count()
+}
+
+#[test]
+fn mismatched_execution_architecture_is_rejected_before_cloud_pause_or_local_commands() {
+    let server = Server::new();
+    let root = tempfile::tempdir().unwrap();
+    let mut backend = backend(&server.url);
+    backend.transfer_root = root.path().join("transfers");
+    let mut plan = plan(root.path(), &server.url);
+    plan.source.arch = if ARCH == "arm64" { "amd64" } else { "arm64" }.into();
+    let error = backend
+        .return_machine(
+            plan,
+            &mut |_| {},
+            &smol_cloud::blocking::StreamCancel::new(),
+        )
+        .err()
+        .unwrap();
+    assert!(error.contains("same architecture"), "{error}");
+    assert!(server.requests.lock().unwrap().is_empty());
+    assert!(!backend.transfer_root.exists());
+    assert!(!root.path().join("commands").exists());
 }
 
 #[test]
@@ -400,6 +434,7 @@ fn changed_local_ownership_blocks_recovery() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[ignore = "downloads the saved cloud fixture from a test API, imports it with the real CLI and boots an owned VM; needs SMOL_STUDIO_RETURN_CHECKPOINT, SMOL_STUDIO_SETTINGS_CLI and SMOL_STUDIO_RETURN_PORT"]
 fn live_return_worker_downloads_imports_and_verifies_saved_execution() {
     let artifact = std::env::var_os("SMOL_STUDIO_RETURN_CHECKPOINT").expect("saved artifact");
@@ -535,7 +570,7 @@ fn review_checks_pause_capability_without_mutating_either_machine() {
     let Event::ReturnPrepared(review) = event else {
         panic!("wrong event")
     };
-    assert_eq!(review.source.arch, "amd64");
+    assert_eq!(review.source.arch, ARCH);
     assert_eq!(review.ports[0].guest, 8080);
     assert!(!backend.transfer_root.exists());
     assert_eq!(server.count("POST "), 0);

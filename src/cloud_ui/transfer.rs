@@ -168,6 +168,20 @@ impl CloudView {
                         }
                         if let Some(record) = &view.record {
                             draw_record(ui, record);
+                            if record.complete && let Some(id) = &record.machine_id {
+                                let requests = record.plan.source.cloud_ports().unwrap_or_default().into_iter().map(|guest| smol_studio::app_routes::Request::Cloud {
+                                    tenant: Some(record.plan.account.clone()),
+                                    id: id.clone(),
+                                    guest,
+                                }).collect::<Vec<_>>();
+                                if !requests.is_empty() {
+                                    let available = self.transfer_account_matches(&record.plan.endpoint, &record.plan.account);
+                                    self.transfer_app_access(ui, requests, available);
+                                    if !available {
+                                        ui.label(format!("Connect the original {} account to open these cloud apps.", record.plan.account_label));
+                                    }
+                                }
+                            }
                             if reveal_error && record.error.is_some() {
                                 ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                             }
@@ -556,29 +570,6 @@ fn draw_record(ui: &mut egui::Ui, record: &Record) {
         ui.label("The local saved execution was kept. Choose Keep running locally to resume it and restore its app addresses.");
     } else if record.stopped {
         ui.label("Saved resources are retained. Check status before continuing or removing the cloud upload.");
-    }
-    if record.complete && !record.plan.source.port_mappings.is_empty() {
-        ui.add_space(12.0);
-        let endpoints: Vec<_> = record
-            .app_url
-            .as_deref()
-            .and_then(smol_studio::app_access::Endpoint::cloud)
-            .into_iter()
-            .collect();
-        crate::app_access_ui::show(
-            ui,
-            "Smol Cloud",
-            true,
-            &endpoints,
-            "Cloud has not provided a browser URL. Open the machine in Machines to check app access.",
-        );
-        ui.label(
-            RichText::new(
-                "Private apps may ask you to sign in with this cloud account in your browser.",
-            )
-            .size(12.0)
-            .color(design::palette(ui).muted),
-        );
     }
     if let Some(id) = &record.machine_id {
         design::property(ui, "Cloud machine", id);

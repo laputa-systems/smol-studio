@@ -63,6 +63,39 @@ impl CloudView {
         requests: Vec<Request>,
         addresses: &mut crate::local_apps_ui::View,
     ) {
+        self.app_access_card(ui, running, requests, Some(addresses));
+    }
+
+    pub(super) fn transfer_app_access(
+        &mut self,
+        ui: &mut egui::Ui,
+        requests: Vec<Request>,
+        available: bool,
+    ) {
+        self.app_access_card(ui, available, requests, None);
+    }
+
+    pub(super) fn transfer_account_matches(&self, endpoint: &str, account: &str) -> bool {
+        self.valid
+            && self.snapshot.endpoint == endpoint
+            && self
+                .tenant
+                .as_deref()
+                .is_none_or(|selected| selected == account)
+            && self.snapshot.identity.as_ref().is_some_and(|i| {
+                i.tenant_id.as_deref() == Some(account)
+                    && i.allows("machine:read")
+                    && i.allows("machine:exec")
+            })
+    }
+
+    fn app_access_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        running: bool,
+        requests: Vec<Request>,
+        addresses: Option<&mut crate::local_apps_ui::View>,
+    ) {
         let mut selected = None;
         design::card(ui.ctx()).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -101,7 +134,9 @@ impl CloudView {
             }
             if !requests.is_empty() {
                 ui.add_space(6.0);
-                addresses.machine_controls(ui);
+                if let Some(addresses) = addresses {
+                    addresses.machine_controls(ui);
+                }
                 ui.label(RichText::new("Saved addresses follow this environment between this computer and Smol Cloud, while Studio is open.").size(11.5).color(design::palette(ui).muted));
             }
         });

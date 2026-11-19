@@ -61,6 +61,7 @@ impl Membership {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
+    pub endpoint: String,
     pub identity: Option<Identity>,
     pub memberships: Vec<Membership>,
     pub machines: Vec<Machine>,
@@ -614,6 +615,7 @@ impl Backend {
             );
         }
         let mut snapshot = Snapshot {
+            endpoint: self.endpoint.clone(),
             identity: Some(identity.clone()),
             ..Default::default()
         };
