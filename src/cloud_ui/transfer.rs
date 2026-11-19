@@ -17,6 +17,7 @@ pub(super) struct View {
     pub record: Option<Record>,
     pub recovery: Option<Recovery>,
     pub stage: String,
+    pub upload_progress: Option<(u64, u64)>,
     pub error: Option<String>,
     pub history_open: bool,
     pub history: Option<History>,
@@ -217,6 +218,13 @@ impl CloudView {
                                 &view.stage
                             });
                         });
+                        if view.stage == "Uploading saved execution"
+                            && let Some((bytes, total)) = view.upload_progress
+                            && total > 0
+                        {
+                            ui.add(egui::ProgressBar::new((bytes as f64 / total as f64).clamp(0.0, 1.0) as f32)
+                                .text(format!("{:.1} / {:.1} MiB", bytes as f64 / 1_048_576.0, total as f64 / 1_048_576.0)));
+                        }
                     }
                     if let Some(error) = &view.error {
                         ui.push_id("transfer-request-error", |ui| {

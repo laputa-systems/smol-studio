@@ -607,6 +607,112 @@ mod ports;
 mod recovery;
 
 #[test]
+fn upload_progress_can_stop_in_flight_without_completing_the_cloud_move() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::TcpListener;
+
+    const SIZE: u64 = 2 * 1_048_576;
+    let root = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let object_url = format!("http://{}/part", listener.local_addr().unwrap());
+    let object_join = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("upload never connected: {e}"),
+            }
+        };
+        // BSD sockets inherit O_NONBLOCK from the listener; this fixture uses
+        // blocking reads with a deadline after the bounded accept loop.
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut input = BufReader::new(socket);
+        let mut headers = String::new();
+        loop {
+            let mut line = String::new();
+            assert!(input.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+            headers.push_str(&line);
+        }
+        assert!(headers.starts_with("PUT /part "));
+        assert!(
+            headers
+                .to_lowercase()
+                .contains(&format!("content-length: {SIZE}"))
+        );
+        assert_eq!(
+            std::io::copy(&mut input.by_ref().take(SIZE), &mut std::io::sink()).unwrap(),
+            SIZE
+        );
+        // Keep the response pending. Cancellation must close this in-flight
+        // upload even when all bytes have been handed to the transport.
+        assert_eq!(input.read(&mut [0; 1]).unwrap(), 0);
+    });
+    let mut allocation: Value = serde_json::from_str(&upload("unused")).unwrap();
+    allocation["checkpoint"]["sizeBytes"] = json!(SIZE);
+    allocation["partSizeBytes"] = json!(SIZE);
+    allocation["uploadUrls"] = json!([object_url]);
+    let (url, requests, join) = server(vec![
+        (200, identity("t-team")),
+        (200, "[]".into()),
+        (201, allocation.to_string()),
+    ]);
+    let plan = fixture(root.path(), &url);
+    fs::write(
+        root.path().join("saved.checkpoint"),
+        vec![b'x'; SIZE as usize],
+    )
+    .unwrap();
+    let mut b = backend(&url);
+    b.transfer_root = root.path().join("journal");
+    let saved = b.transfer_root.clone();
+    let token = smol_cloud::blocking::StreamCancel::new();
+    let mut observed = Vec::new();
+    let record = finished(
+        b.move_machine_cancellable(
+            plan,
+            &mut |_| {},
+            &mut |bytes, total| {
+                assert_eq!(total, SIZE);
+                assert!(bytes <= total);
+                let durable = journal(&saved);
+                assert_eq!(durable.stage, "Uploading saved execution");
+                assert!(!durable.complete);
+                assert_eq!(durable.checkpoint_id.as_deref(), Some("ckpt-owned"));
+                observed.push((bytes, total));
+                if bytes == total {
+                    token.cancel();
+                }
+            },
+            &token,
+        )
+        .unwrap(),
+    );
+    assert_eq!(observed.last(), Some(&(SIZE, SIZE)));
+    assert!(record.stopped && !record.complete && record.error.is_none());
+    assert!(record.machine_id.is_none());
+    transfer::ensure_paused(&record.plan, record.checkpoint_file.as_deref().unwrap()).unwrap();
+    join.join().unwrap();
+    object_join.join().unwrap();
+    assert_eq!(
+        requests.try_iter().count(),
+        3,
+        "no cloud completion or restore may follow cancellation"
+    );
+}
+
+#[test]
 fn stopping_upload_retains_owned_checkpoint_without_completing_or_resuming() {
     let root = tempfile::tempdir().unwrap();
     let (url, requests, join) = server(vec![
@@ -626,6 +732,7 @@ fn stopping_upload_retains_owned_checkpoint_without_completing_or_resuming() {
                     token.cancel();
                 }
             },
+            &mut |_, _| {},
             &token,
         )
         .unwrap(),
@@ -755,7 +862,7 @@ fn transfer_start_notification_is_durable_and_can_stop_before_pausing() {
         cancel.cancel();
     }));
     let record = finished(
-        b.move_machine_cancellable(plan, &mut |_| {}, &token)
+        b.move_machine_cancellable(plan, &mut |_| {}, &mut |_, _| {}, &token)
             .unwrap(),
     );
     assert_eq!(

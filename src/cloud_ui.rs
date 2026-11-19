@@ -246,6 +246,12 @@ impl CloudView {
             if let Event::MoveProgress(stage) = event {
                 self.transfer_progress(&stage);
                 self.transfer.stage = stage;
+                self.transfer.upload_progress = None;
+                continue;
+            }
+            if let Event::MoveUploadProgress { bytes, total } = event {
+                self.transfer.upload_progress = Some((bytes, total));
+                self.transfer_upload_progress(bytes, total);
                 continue;
             }
             self.observe_transfer_event(&event);
@@ -282,6 +288,7 @@ impl CloudView {
                 Event::TransferStarted { .. }
                 | Event::ReturnProgress(_)
                 | Event::MoveProgress(_)
+                | Event::MoveUploadProgress { .. }
                 | Event::CloudApps(_)
                 | Event::LocalApps { .. } => {
                     unreachable!()

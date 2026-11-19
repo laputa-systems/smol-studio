@@ -28,6 +28,7 @@ pub(super) struct Active {
     cancellable: bool,
     agent: bool,
     error: Option<String>,
+    upload_progress: Option<(u64, u64)>,
 }
 impl Active {
     fn value(&self) -> Value {
@@ -36,6 +37,12 @@ impl Active {
         value["stage"] = json!(self.stage);
         value["stop_requested"] = json!(self.stopping);
         value["can_stop"] = json!(self.running && self.cancellable && !self.stopping);
+        if self.running
+            && let Some((bytes, total)) = self.upload_progress
+        {
+            value["bytes_transferred"] = json!(bytes);
+            value["total_bytes"] = json!(total);
+        }
         if self.running {
             value["completed"] = json!(false);
             value["stopped"] = json!(false);
@@ -192,6 +199,7 @@ impl CloudView {
             cancellable,
             agent: false,
             error: None,
+            upload_progress: None,
         };
         if let Some(pending) = self.transfer_agent.take() {
             let Operation::Transfer(operation) = &pending.request.operation else {
@@ -237,6 +245,15 @@ impl CloudView {
             && active.running
         {
             active.stage = stage.into();
+            active.upload_progress = None;
+        }
+    }
+    pub(super) fn transfer_upload_progress(&mut self, bytes: u64, total: u64) {
+        if let Some(active) = &mut self.active_transfer
+            && active.running
+            && matches!(active.record, TransferRecord::ToCloud(_))
+        {
+            active.upload_progress = Some((bytes, total));
         }
     }
     pub(super) fn observe_transfer_event(&mut self, event: &Event) {

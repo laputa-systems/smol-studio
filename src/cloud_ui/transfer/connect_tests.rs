@@ -119,6 +119,68 @@ fn offload_signin_keeps_the_environment_and_cancellation_prevents_a_late_review(
         "sign-in may prepare a review, never pause or move a workload"
     );
     assert!(view.transfer.plan.is_none());
+
+    // Byte updates are nonterminal events: they must keep the operation guard
+    // and its stop control, even when the transport has consumed every byte.
+    let (events, received) = std::sync::mpsc::channel();
+    view.worker.events = received;
+    view.transfer = View {
+        open: true,
+        busy: true,
+        stage: "Uploading saved execution".into(),
+        ..Default::default()
+    };
+    view.pending = true;
+    view.mutation = true;
+    events
+        .send(Event::MoveUploadProgress {
+            bytes: 1_048_576,
+            total: 2_097_152,
+        })
+        .unwrap();
+    view.logic(&ctx, false);
+    assert!(view.pending && view.mutation && view.transfer.busy);
+    render(&ctx, &mut view, vec![]);
+    let labels = render(&ctx, &mut view, vec![]);
+    assert!(labels.iter().any(|(label, _)| label == "1.0 / 2.0 MiB"));
+    events
+        .send(Event::MoveUploadProgress {
+            bytes: 2_097_152,
+            total: 2_097_152,
+        })
+        .unwrap();
+    view.logic(&ctx, false);
+    assert!(view.pending && view.mutation && view.transfer.busy);
+    let labels = render(&ctx, &mut view, vec![]);
+    let stop = labels
+        .iter()
+        .find(|(label, _)| label == "Stop upload")
+        .unwrap()
+        .1;
+    assert!(
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 640.0)).contains_rect(stop)
+    );
+    for pressed in [true, false] {
+        render(
+            &ctx,
+            &mut view,
+            vec![
+                egui::Event::PointerMoved(stop.center()),
+                egui::Event::PointerButton {
+                    pos: stop.center(),
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+    }
+    assert!(view.transfer.stop_requested);
+    events
+        .send(Event::MoveProgress("Validating cloud checkpoint".into()))
+        .unwrap();
+    view.logic(&ctx, false);
+    assert!(view.transfer.upload_progress.is_none());
 }
 
 fn render(

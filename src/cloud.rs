@@ -170,6 +170,10 @@ pub enum Event {
     ReturnLoaded(Box<crate::machine_return::Record>),
     MovePrepared(Box<crate::machine_transfer::Plan>),
     MoveProgress(String),
+    MoveUploadProgress {
+        bytes: u64,
+        total: u64,
+    },
     MoveFinished(Box<crate::machine_transfer::Record>),
     MoveInspected(Box<crate::machine_transfer::Recovery>),
     MovesListed(crate::machine_transfer::History),
@@ -1012,6 +1016,10 @@ impl CloudWorker {
                             *plan,
                             &mut |stage| {
                                 let _ = responses.send(Event::MoveProgress(stage));
+                                wake();
+                            },
+                            &mut |bytes, total| {
+                                let _ = responses.send(Event::MoveUploadProgress { bytes, total });
                                 wake();
                             },
                             &cancel,

@@ -138,9 +138,12 @@ fn transfer_id_releases_the_bridge_for_status_stop_and_disconnected_clients() {
     assert_eq!(started["running"], true);
     assert_eq!(started["completed"], false);
     view.transfer_progress("Uploading saved execution");
+    view.transfer_upload_progress(1_048_576, 2_097_152);
     view.account_open = true;
     let status = control(&bridge, &mut view, "team", "move-owned", "inspect").unwrap();
     assert_eq!(status["stage"], "Uploading saved execution");
+    assert_eq!(status["bytes_transferred"], 1_048_576);
+    assert_eq!(status["total_bytes"], 2_097_152);
     assert_eq!(status["can_keep_local"], false);
     assert!(control(&bridge, &mut view, "other", "move-owned", "stop").is_err());
     assert!(!view.active_transfer.as_ref().unwrap().stopping);
@@ -158,6 +161,7 @@ fn transfer_id_releases_the_bridge_for_status_stop_and_disconnected_clients() {
     let stopped = control(&bridge, &mut view, "team", "move-owned", "inspect").unwrap();
     assert_eq!(stopped["running"], false);
     assert_eq!(stopped["stopped"], true);
+    assert!(stopped.get("bytes_transferred").is_none());
 
     let path = directories::ProjectDirs::from("com", "smolmachines", "studio")
         .unwrap()

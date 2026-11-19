@@ -144,12 +144,18 @@ impl Backend {
         plan: Plan,
         report: &mut dyn FnMut(String),
     ) -> Result<Event> {
-        self.move_machine_cancellable(plan, report, &smol_cloud::blocking::StreamCancel::new())
+        self.move_machine_cancellable(
+            plan,
+            report,
+            &mut |_, _| {},
+            &smol_cloud::blocking::StreamCancel::new(),
+        )
     }
     pub(super) fn move_machine_cancellable(
         &mut self,
         plan: Plan,
         report: &mut dyn FnMut(String),
+        upload_progress: &mut dyn FnMut(u64, u64),
         cancel: &smol_cloud::blocking::StreamCancel,
     ) -> Result<Event> {
         transfer::validate_name(&plan.cloud_name)?;
@@ -181,7 +187,7 @@ impl Backend {
             transfer::TransferRecord::ToCloud(Box::new(record.clone())),
             "Preparing move to cloud",
         );
-        let result = self.move_stages(&mut record, &journal, report, cancel);
+        let result = self.move_stages(&mut record, &journal, report, upload_progress, cancel);
         if let Err(error) = result {
             record.error = Some(error);
             if let Err(save) = journal.save(&record) {
@@ -219,6 +225,7 @@ impl Backend {
         record: &mut Record,
         journal: &Journal,
         report: &mut dyn FnMut(String),
+        upload_progress: &mut dyn FnMut(u64, u64),
         cancel: &smol_cloud::blocking::StreamCancel,
     ) -> Result<()> {
         if stop_requested(record, journal, cancel)? {
@@ -258,9 +265,22 @@ impl Backend {
         record.checkpoint_id = Some(upload.checkpoint.id.clone());
         // Never send file data until the allocation ID has reached disk.
         stage(record, journal, report, "Uploading saved execution")?;
+        let mut last_progress = None;
         let upload_result = self
             .transfer_client(&record.plan)?
-            .send_checkpoint_upload_cancellable(&path, &upload, &mut |_, _| {}, cancel);
+            .send_checkpoint_upload_cancellable(
+                &path,
+                &upload,
+                &mut |bytes, total| {
+                    // The SDK samples at 250 ms; unchanged observations should
+                    // not wake the desktop or accumulate redundant UI events.
+                    if last_progress != Some((bytes, total)) {
+                        last_progress = Some((bytes, total));
+                        upload_progress(bytes, total);
+                    }
+                },
+                cancel,
+            );
         if stop_requested(record, journal, cancel)? {
             return Ok(());
         }
