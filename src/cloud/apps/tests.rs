@@ -1,6 +1,8 @@
 use super::*;
 use std::{fs, os::unix::fs::PermissionsExt};
 
+mod isolation;
+
 #[test]
 fn opening_a_local_app_verifies_the_current_public_cli_identity_and_keeps_its_url() {
     let root = tempfile::tempdir().unwrap();
