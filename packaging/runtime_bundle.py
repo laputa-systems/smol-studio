@@ -23,7 +23,13 @@ def validate_studio_capabilities(cli: Path, engine: Path):
                'environment SSH support'),
               (cli / ('smol' + suffix),
                ['machine', 'ls', '--local', '--json', '--watch', '--name',
-                'studio-capability-probe', '--help'], 'saved app observation')]
+                'studio-capability-probe', '--help'], 'saved app observation'),
+              (cli / ('smol' + suffix),
+               ['machine', 'checkpoint-requirements', '--local', '--name',
+                'studio-capability-probe', '--help'], 'cloud move compatibility checks'),
+              (engine / ('smolvm' + suffix),
+               ['machine', 'checkpoint-requirements', '--name',
+                'studio-capability-probe', '--help'], 'checkpoint reader requirements')]
     environment = {key: value for key, value in os.environ.items()
                    if not key.startswith(('SMOL', 'DOCKER_', 'BUILDX_', 'DYLD_'))}
     # --help checks command availability without reading accounts or booting VMs.

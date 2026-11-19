@@ -24,14 +24,39 @@ class CapabilitiesTests(unittest.TestCase):
                              [['kubernetes', '--help'], ['machine', 'image-feed', '--help'],
                               ['machine', 'ssh-config', '--help'], ['machine', 'ssh-config', '--help'],
                               ['machine', 'ls', '--local', '--json', '--watch', '--name',
+                               'studio-capability-probe', '--help'],
+                              ['machine', 'checkpoint-requirements', '--local', '--name',
+                               'studio-capability-probe', '--help'],
+                              ['machine', 'checkpoint-requirements', '--name',
                                'studio-capability-probe', '--help']])
 
     def test_missing_cli_or_engine_capability_rejects_the_bundle(self):
-        for codes in [[2], [0, 2], [0, 0, 2], [0, 0, 0, 2], [0, 0, 0, 0, 2]]:
+        for codes in [[0] * index + [2] for index in range(7)]:
             results = [subprocess.CompletedProcess([], code) for code in codes]
             with patch('runtime_bundle.subprocess.run', side_effect=results):
                 with self.assertRaisesRegex(ValueError, 'bundled runtime lacks'):
                     validate_studio_capabilities(Path('/bundle/runtime'), Path('/bundle/engine'))
+
+    @unittest.skipUnless(os.name == 'posix', 'executes the Unix distribution launcher')
+    def test_old_offload_runtimes_are_rejected_without_running_a_workload(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cli, engine = root / 'runtime', root / 'engine'
+            cli.mkdir(); engine.mkdir()
+            for missing in ['cli', 'engine', None]:
+                for kind, executable in [('cli', cli / 'smol'), ('engine', engine / 'smolvm')]:
+                    executable.write_text('''#!/bin/sh
+for argument in "$@"; do last="$argument"; done
+[ "$last" = --help ] || exit 99
+''' + ('[ "$2" != checkpoint-requirements ] || exit 2\n' if missing == kind else '') + 'exit 0\n')
+                    executable.chmod(0o755)
+                if missing is None:
+                    validate_studio_capabilities(cli, engine)
+                else:
+                    capability = ('cloud move compatibility checks' if missing == 'cli'
+                                  else 'checkpoint reader requirements')
+                    with self.assertRaisesRegex(ValueError, capability):
+                        validate_studio_capabilities(cli, engine)
 
 
 @contextmanager
