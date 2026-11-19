@@ -27,7 +27,6 @@ fn arm_linux_execution_returns_through_the_packaged_macos_cli() {
     };
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    drop(listener);
     let mut backend = backend(&server.url);
     backend.transfer_root = root.path().join("transfers");
     let Event::ReturnPrepared(mut plan) = backend
@@ -39,6 +38,23 @@ fn arm_linux_execution_returns_through_the_packaged_macos_cli() {
     assert_eq!(plan.source.arch, "arm64");
     assert_eq!(server.count("POST "), 0, "review must not pause execution");
     plan.ports[0].host = port;
+    let error = backend
+        .return_machine(
+            (*plan).clone(),
+            &mut |_| {},
+            &smol_cloud::blocking::StreamCancel::new(),
+        )
+        .err()
+        .unwrap();
+    assert!(error.contains(&port.to_string()), "{error}");
+    assert_eq!(
+        server.count("POST "),
+        0,
+        "an occupied port must not pause the source"
+    );
+    assert!(!backend.transfer_root.exists());
+    drop(listener);
+    eprintln!("Occupied local port rejected before cloud pause; retrying after releasing it");
     let client = backend.return_client(&plan).unwrap();
     let bookmark = backend
         .apps()

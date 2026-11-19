@@ -1,0 +1,145 @@
+//! Short-lived host port probes; the engine remains the final bind authority.
+use super::{MachinePort, Result};
+use std::{
+    io,
+    net::{Ipv4Addr, Ipv6Addr, TcpListener},
+};
+
+struct Bound {
+    port: u16,
+    _sockets: Vec<TcpListener>,
+}
+
+fn bind(port: u16) -> io::Result<Bound> {
+    let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).or_else(|error| {
+        // Match the engine's privileged-port fallback on macOS: this probe
+        // never accepts or relays connections and closes before returning.
+        if error.kind() == io::ErrorKind::PermissionDenied {
+            TcpListener::bind((Ipv4Addr::UNSPECIFIED, port))
+        } else {
+            Err(error)
+        }
+    })?;
+    let port = v4.local_addr()?.port();
+    let mut sockets = vec![v4];
+    match TcpListener::bind((Ipv6Addr::LOCALHOST, port)) {
+        Ok(v6) => sockets.push(v6),
+        // Avoid sending localhost clients to a different IPv6 app. Like the
+        // engine, otherwise tolerate hosts where IPv6 cannot be published.
+        Err(error) if error.kind() == io::ErrorKind::AddrInUse => return Err(error),
+        Err(_) => {}
+    }
+    Ok(Bound {
+        port,
+        _sockets: sockets,
+    })
+}
+
+/// Prefer the guest's port; choose an OS-allocated port when it is unavailable.
+/// Hold successful probes together so fallback ports cannot duplicate another
+/// mapping, and preserve all available preferred ports before allocating any.
+pub(crate) fn suggest(guests: &[u16]) -> Result<Vec<MachinePort>> {
+    let mut bound = Vec::with_capacity(guests.len());
+    for &guest in guests {
+        let socket = match bind(guest) {
+            Ok(socket) => Some(socket),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::AddrInUse | io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                None
+            }
+            Err(error) => return Err(format!("Cannot check local app ports: {error}")),
+        };
+        bound.push(socket);
+    }
+    for slot in &mut bound {
+        if slot.is_some() {
+            continue;
+        }
+        // An IPv4 ephemeral port may already belong to an IPv6-only app.
+        for _ in 0..32 {
+            match bind(0) {
+                Ok(socket) => {
+                    *slot = Some(socket);
+                    break;
+                }
+                Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
+                Err(error) => return Err(format!("Cannot choose a local app port: {error}")),
+            }
+        }
+        if slot.is_none() {
+            return Err("No free local app port could be selected. Try again after closing unused local apps.".into());
+        }
+    }
+    Ok(guests
+        .iter()
+        .zip(&bound)
+        .map(|(&guest, socket)| MachinePort {
+            guest,
+            host: socket.as_ref().expect("every port was bound").port,
+            protocol: "tcp".into(),
+        })
+        .collect())
+}
+
+/// Check the exact reviewed bindings without changing them. These are probes,
+/// not reservations across CLI execution; later bind failures remain recoverable.
+pub(crate) fn check(ports: &[MachinePort]) -> Result<()> {
+    let mut bound = Vec::with_capacity(ports.len());
+    for port in ports {
+        bound.push(bind(port.host).map_err(|error| {
+            format!(
+                "Local TCP port {} is unavailable ({error}). Free this port before continuing.",
+                port.host
+            )
+        })?);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggestions_avoid_occupied_ports_preserve_guest_identity_and_release_the_probes() {
+        let occupied = bind(0).unwrap();
+        let free = bind(0).unwrap();
+        let preferred = free.port;
+        drop(free);
+        let ports = suggest(&[occupied.port, preferred]).unwrap();
+        assert_eq!(ports[0].guest, occupied.port);
+        assert_ne!(ports[0].host, occupied.port);
+        assert_eq!(ports[1].host, preferred);
+        assert_eq!(ports[1].guest, preferred);
+        assert_ne!(ports[0].host, ports[1].host);
+        check(&ports).unwrap();
+        let _first = bind(ports[0].host).unwrap();
+        let _second = bind(ports[1].host).unwrap();
+    }
+
+    #[test]
+    fn an_ipv6_only_owner_is_not_shadowed_by_a_new_localhost_mapping() {
+        let Ok(occupied) = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) else {
+            return;
+        };
+        let port = occupied.local_addr().unwrap().port();
+        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        drop(v4);
+        let ports = suggest(&[port]).unwrap();
+        assert_ne!(ports[0].host, port);
+        assert!(
+            check(&[MachinePort {
+                guest: 80,
+                host: port,
+                protocol: "tcp".into()
+            }])
+            .is_err()
+        );
+        // A failed dual-stack probe must not leave its IPv4 half behind.
+        let _released = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+    }
+}

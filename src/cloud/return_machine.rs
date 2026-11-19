@@ -60,7 +60,7 @@ impl Backend {
             );
         }
         let source = returning::Source::read(&value, &id)?;
-        let plan = Plan {
+        let mut plan = Plan {
             runtime,
             ports: source
                 .ports
@@ -102,6 +102,7 @@ impl Backend {
         if !String::from_utf8_lossy(&bytes).contains("--from") {
             return Err("Update the Smol CLI to import saved execution.".into());
         }
+        plan.ports = returning::ports::suggest(&plan.source.ports)?;
         Ok(Event::ReturnPrepared(Box::new(plan)))
     }
     pub(super) fn return_machine(
@@ -277,6 +278,9 @@ impl Backend {
             if local["state"] != "created" {
                 return Err("The local machine changed before its first start.".into());
             }
+            // Leave the durable phase at Imported if another app has claimed
+            // a reviewed port, so continuing can retry without another import.
+            returning::ports::check(&record.plan.ports)?;
             stage(record, journal, report, Phase::Starting)?;
             returning::run(
                 &record.plan.runtime,
@@ -324,7 +328,7 @@ fn check_local_destination(plan: &Plan) -> Result<()> {
     if machines.iter().any(|m| m.name == plan.local_name) {
         return Err("A local machine already uses this name. Choose another name.".into());
     }
-    Ok(())
+    returning::ports::check(&plan.ports)
 }
 fn held_checkpoint(
     client: &smol_cloud::blocking::Client,

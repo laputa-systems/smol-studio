@@ -142,6 +142,9 @@ impl Drop for Server {
     }
 }
 fn plan(root: &Path, endpoint: &str) -> Plan {
+    let port = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = port.local_addr().unwrap().port();
+    fs::write(root.join("host-port"), host.to_string()).unwrap();
     let executable = root.join("smol");
     fs::write(&executable, r#"#!/bin/sh
 base=$(dirname "$0")
@@ -165,7 +168,7 @@ start)
   ;;
 status)
   [ -f "$base/owner" ] || exit 4
-  printf '{"name":"work-local","created_at":42,"pid":123,"state":"%s","labels":{"smol.studio.transfer":"%s"},"port_mappings":[{"host":18080,"guest":8080,"protocol":"tcp"}]}' "$(cat "$base/state")" "$(cat "$base/owner")"
+  printf '{"name":"work-local","created_at":42,"pid":123,"state":"%s","labels":{"smol.studio.transfer":"%s"},"port_mappings":[{"host":%s,"guest":8080,"protocol":"tcp"}]}' "$(cat "$base/state")" "$(cat "$base/owner")" "$(cat "$base/host-port")"
   ;;
 exec)
   n=100
@@ -189,7 +192,7 @@ esac
         endpoint: endpoint.into(),
         local_name: "work-local".into(),
         ports: vec![crate::model::MachinePort {
-            host: 18080,
+            host,
             guest: 8080,
             protocol: "tcp".into(),
         }],
@@ -207,6 +210,98 @@ fn commands(root: &Path, command: &str) -> usize {
         .lines()
         .filter(|s| *s == command)
         .count()
+}
+
+#[test]
+fn occupied_local_port_is_rejected_before_pausing_cloud_execution() {
+    let server = Server::new();
+    let root = tempfile::tempdir().unwrap();
+    let mut backend = backend(&server.url);
+    backend.transfer_root = root.path().join("transfers");
+    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut plan = plan(root.path(), &server.url);
+    plan.ports[0].host = occupied.local_addr().unwrap().port();
+    let result = backend.return_machine(
+        plan,
+        &mut |_| {},
+        &smol_cloud::blocking::StreamCancel::new(),
+    );
+    assert_eq!(server.count("POST /v1/machines/mach-work/pause "), 0);
+    assert!(result.err().unwrap().contains("port"));
+    assert!(!backend.transfer_root.exists());
+    assert_eq!(commands(root.path(), "create"), 0);
+}
+
+#[test]
+fn review_selects_a_free_local_port_without_changing_the_cloud_app_port() {
+    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+    let guest = occupied.local_addr().unwrap().port();
+    let mut source = machine();
+    source["ports"] = json!([{"port":guest}]);
+    let server = Server::with_machine(b"data".to_vec(), source);
+    let root = tempfile::tempdir().unwrap();
+    let fixture = plan(root.path(), &server.url);
+    let mut backend = backend(&server.url);
+    backend.transfer_root = root.path().join("transfers");
+    let Event::ReturnPrepared(plan) = backend
+        .prepare_return(fixture.runtime, "mach-work".into(), Some("team".into()))
+        .unwrap()
+    else {
+        panic!("return review");
+    };
+    assert_eq!(plan.ports[0].guest, guest);
+    assert_ne!(plan.ports[0].host, guest);
+    returning::ports::check(&plan.ports).unwrap();
+    assert_eq!(server.count("POST "), 0);
+    assert!(!backend.transfer_root.exists());
+}
+
+#[test]
+fn a_port_claimed_during_transfer_can_be_retried_without_repausing_or_reimporting() {
+    for blocked_phase in [Phase::Downloaded, Phase::Imported] {
+        let server = Server::new();
+        let root = tempfile::tempdir().unwrap();
+        let mut backend = backend(&server.url);
+        backend.transfer_root = root.path().join("transfers");
+        let plan = plan(root.path(), &server.url);
+        let host = plan.ports[0].host;
+        let mut occupied = None;
+        let first = record(
+            backend
+                .return_machine(
+                    plan,
+                    &mut |stage| {
+                        if stage == blocked_phase.label() {
+                            occupied = Some(TcpListener::bind(("127.0.0.1", host)).unwrap());
+                        }
+                    },
+                    &smol_cloud::blocking::StreamCancel::new(),
+                )
+                .unwrap(),
+        );
+        assert_eq!(first.phase, blocked_phase);
+        assert!(first.error.as_deref().unwrap().contains(&host.to_string()));
+        assert_eq!(
+            commands(root.path(), "create"),
+            usize::from(blocked_phase == Phase::Imported)
+        );
+        assert_eq!(commands(root.path(), "start"), 0);
+        drop(occupied);
+        let resumed = record(
+            backend
+                .continue_return(
+                    &first.id,
+                    &mut |_| {},
+                    &smol_cloud::blocking::StreamCancel::new(),
+                )
+                .unwrap(),
+        );
+        assert_eq!(resumed.phase, Phase::Complete, "{:?}", resumed.error);
+        assert!(resumed.error.is_none());
+        assert_eq!(server.count("POST /v1/machines/mach-work/pause "), 1);
+        assert_eq!(commands(root.path(), "create"), 1);
+        assert_eq!(commands(root.path(), "start"), 1);
+    }
 }
 
 #[test]
