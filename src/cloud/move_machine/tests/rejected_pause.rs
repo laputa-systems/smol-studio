@@ -82,7 +82,7 @@ fn rejected_pause_preserves_the_http_bookmark_across_studio_restart() {
     assert!(
         commands
             .lines()
-            .all(|c| matches!(c, "status" | "exec" | "pause"))
+            .all(|c| matches!(c, "status" | "ls" | "exec" | "pause"))
     );
     assert_eq!(commands.lines().filter(|c| *c == "pause").count(), 1);
 }

@@ -22,10 +22,12 @@ class CapabilitiesTests(unittest.TestCase):
             validate_studio_capabilities(Path('/bundle/runtime'), Path('/bundle/engine'))
             self.assertEqual([call.args[0][1:] for call in run.call_args_list],
                              [['kubernetes', '--help'], ['machine', 'image-feed', '--help'],
-                              ['machine', 'ssh-config', '--help'], ['machine', 'ssh-config', '--help']])
+                              ['machine', 'ssh-config', '--help'], ['machine', 'ssh-config', '--help'],
+                              ['machine', 'ls', '--local', '--json', '--watch', '--name',
+                               'studio-capability-probe', '--help']])
 
     def test_missing_cli_or_engine_capability_rejects_the_bundle(self):
-        for codes in [[2], [0, 2], [0, 0, 2], [0, 0, 0, 2]]:
+        for codes in [[2], [0, 2], [0, 0, 2], [0, 0, 0, 2], [0, 0, 0, 0, 2]]:
             results = [subprocess.CompletedProcess([], code) for code in codes]
             with patch('runtime_bundle.subprocess.run', side_effect=results):
                 with self.assertRaisesRegex(ValueError, 'bundled runtime lacks'):

@@ -1,7 +1,6 @@
 use super::*;
 use crate::{
     machine_settings::{Protocol, Settings},
-    model::Operation,
     runtime::Runtime,
 };
 use std::{
@@ -9,6 +8,8 @@ use std::{
     thread,
     time::Duration,
 };
+
+mod stream;
 
 const PERIOD: Duration = Duration::from_secs(5);
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
@@ -40,6 +41,7 @@ impl Observer {
                 let (wait, error) = match observations.step(&worker_shared, &path, &worker_stop) {
                     Ok(wait) => (Some(wait), None),
                     Err(error) => {
+                        observations.stream = None;
                         worker_shared.suspend_local_routes();
                         for (_, status) in &mut observations.rows {
                             status.error = Some(error.clone());
@@ -67,7 +69,10 @@ impl Observer {
                 }
                 // A registration or transfer may have happened after the
                 // observation released the mutex. Never lose that notification.
-                if wait.as_ref().is_some_and(|wait| wait.epoch != state.epoch) {
+                if wait.as_ref().is_some_and(|wait| {
+                    wait.epoch != state.epoch
+                        || wait.revision != observations.stream.as_ref().map(|s| s.revision())
+                }) {
                     continue;
                 }
                 match wait.map_or(Some(PERIOD), |wait| wait.timeout) {
@@ -150,11 +155,13 @@ mod tests;
 
 #[derive(Default)]
 struct Observations {
+    stream: Option<stream::Stream>,
     cursor: usize,
     rows: Vec<(Resource, Status)>,
 }
 struct Wait {
     epoch: u64,
+    revision: Option<u64>,
     timeout: Option<Duration>,
 }
 
@@ -169,9 +176,13 @@ impl Observations {
     fn step(&mut self, shared: &Shared, path: &std::path::Path, stop: &AtomicBool) -> Result<Wait> {
         let mut state = shared.load(path.to_path_buf())?;
         let epoch = state.0.epoch;
+        let revision = self.stream.as_ref().map(|s| s.revision());
         let Some(runtime) = state.0.runtime.clone() else {
+            drop(state);
+            self.stream = None;
             return Ok(Wait {
                 epoch,
+                revision,
                 timeout: None,
             });
         };
@@ -216,15 +227,35 @@ impl Observations {
             }
         }
         if resources.is_empty() {
+            drop(state);
+            self.stream = None;
             return Ok(Wait {
                 epoch,
+                revision,
                 // A custom path (or one of its ancestors) can be redirected
                 // to another saved scope without an in-app settings change.
                 // Keep reconciliation while any local bookmark may reappear.
                 timeout: (has_saved_local_apps && !all_local_held).then_some(PERIOD),
             });
         }
-        if all_local_held {
+        let mut names: Vec<_> = saved
+            .iter()
+            .filter_map(|app| {
+                let Resource::Local { name, .. } = &app.resource else {
+                    return None;
+                };
+                (!app.held
+                    && !state
+                        .0
+                        .local_holds
+                        .iter()
+                        .any(|hold| same_local_machine(hold, &app.resource)))
+                .then(|| name.clone())
+            })
+            .collect();
+        names.sort();
+        names.dedup();
+        if names.is_empty() {
             // Publish every held address in one update, then sleep until a
             // release, registration, runtime change or shutdown signals us.
             let pending: Vec<_> = resources
@@ -246,12 +277,14 @@ impl Observations {
                 })
                 .collect();
             drop(state);
+            self.stream = None;
             for observation in pending {
                 self.apply(shared, path, observation, Err(HELD.into()), stop)?;
             }
             return Ok(Wait {
                 epoch,
-                timeout: None,
+                revision,
+                timeout: (!all_local_held).then_some(PERIOD),
             });
         }
         self.cursor %= resources.len();
@@ -280,17 +313,50 @@ impl Observations {
             }
         }
         drop(state);
+        // Immediately stop observing newly held machines, including when the
+        // resource selected for this iteration is itself held.
+        if self.stream.as_ref().is_some_and(|watch| {
+            watch.runtime != observation.runtime
+                || watch.scope != scope
+                || watch.epoch != observation.epoch
+                || watch.names != names
+        }) {
+            self.stream = None;
+        }
         let checked = if held || observation.apps.iter().all(|app| app.held) {
-            Err(HELD.into())
+            Some(Err(HELD.into()))
         } else {
-            read_status(&observation.runtime, &observation.resource, stop)
+            // Restart after an ownership epoch change. A snapshot captured
+            // before a pause/transfer cannot become fresh merely by arriving
+            // after that operation has finished.
+            if self.stream.is_none() {
+                self.stream = Some(stream::Stream::start(
+                    observation.runtime.clone(),
+                    scope,
+                    observation.epoch,
+                    names,
+                    shared.clone(),
+                )?);
+            }
+            let Resource::Local { name, .. } = &observation.resource else {
+                unreachable!()
+            };
+            self.stream.as_ref().unwrap().status(name, stop)?
         };
-        self.apply(shared, path, observation, checked, stop)?;
-        // One read verifies every saved port on a machine; rotate machines so
-        // a slow or unavailable CLI cannot monopolize the observer indefinitely.
+        let pending = checked.is_none();
+        if let Some(checked) = checked {
+            self.apply(shared, path, observation, checked, stop)?;
+        }
+        // One observation verifies every saved port; rotate route reconciliation
+        // across machines without launching another CLI process.
         Ok(Wait {
             epoch,
-            timeout: Some((PERIOD / resources.len() as u32).max(Duration::from_millis(100))),
+            revision,
+            timeout: Some(
+                (PERIOD / resources.len() as u32)
+                    .max(Duration::from_millis(100))
+                    .min(if pending { STATUS_TIMEOUT } else { PERIOD }),
+            ),
         })
     }
 
@@ -378,27 +444,4 @@ impl Observations {
         self.rows.sort_by(|(_, a), (_, b)| a.url.cmp(&b.url));
         Ok(())
     }
-}
-
-fn read_status(
-    runtime: &Runtime,
-    resource: &Resource,
-    stop: &AtomicBool,
-) -> Result<(Settings, Option<u32>)> {
-    let Resource::Local { name, .. } = resource else {
-        unreachable!()
-    };
-    let bytes = crate::runtime::capture(
-        &mut runtime.command(&Operation::ReadSettings(name.clone()))?,
-        STATUS_TIMEOUT,
-        4 * 1024 * 1024,
-        stop,
-    )?;
-    let settings = Settings::parse(&bytes, name)?;
-    let value: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|_| "Cannot read the machine process identity.")?;
-    let pid = value["pid"]
-        .as_u64()
-        .and_then(|pid| u32::try_from(pid).ok());
-    Ok((settings, pid))
 }

@@ -20,7 +20,10 @@ def validate_studio_capabilities(cli: Path, engine: Path):
               (cli / ('smol' + suffix), ['machine', 'ssh-config', '--help'],
                'environment editor connections'),
               (engine / ('smolvm' + suffix), ['machine', 'ssh-config', '--help'],
-               'environment SSH support')]
+               'environment SSH support'),
+              (cli / ('smol' + suffix),
+               ['machine', 'ls', '--local', '--json', '--watch', '--name',
+                'studio-capability-probe', '--help'], 'saved app observation')]
     environment = {key: value for key, value in os.environ.items()
                    if not key.startswith(('SMOL', 'DOCKER_', 'BUILDX_', 'DYLD_'))}
     # --help checks command availability without reading accounts or booting VMs.

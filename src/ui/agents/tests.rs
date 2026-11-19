@@ -71,6 +71,15 @@ case "$*" in
     printf '['
     if [ -f "$d/state" ]; then printf '{"name":"agent-vm","state":"%s","pid":42,"cpus":1,"memory_mib":512,"port_mappings":[{"guest":8080,"host":%s,"protocol":"tcp"}]},' "$(cat "$d/state")" "$(cat "$d/app-port")"; fi
     printf '{"name":"builder","state":"stopped","cpus":1,"memory_mib":512,"labels":{"smolvm.engine.builder":"owned"}}]\n' ;;
+  'machine ls --local --json --watch --name agent-vm')
+    sequence=0
+    while :; do
+      sequence=$((sequence + 1))
+      printf '{"version":1,"name":"agent-vm","sequence":%s,"snapshot":{"machine":' "$sequence"
+    printf '{"name":"agent-vm","state":"%s","pid":%s,"created_at":17,"cpus":1,"memory_mib":512,"network":true,"mounts":0,"ports":1,"shared_folders":[],"port_mappings":[{"guest":8080,"host":%s,"protocol":"tcp"}]}' "$(cat "$d/state")" "$(cat "$d/status-pid")" "$(cat "$d/app-port")"
+      printf '}}\n'
+      sleep 0.05
+    done ;;
   'machine status --local --name agent-vm --json')
     printf '{"name":"agent-vm","state":"%s","pid":%s,"created_at":17,"cpus":1,"memory_mib":512,"network":true,"mounts":0,"ports":1,"shared_folders":[],"port_mappings":[{"guest":8080,"host":%s,"protocol":"tcp"}]}' "$(cat "$d/state")" "$(cat "$d/status-pid")" "$(cat "$d/app-port")" ;;
   'machine create --local --name agent-vm '*) echo created > "$d/state" ;;

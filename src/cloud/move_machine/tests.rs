@@ -52,6 +52,14 @@ base=$(dirname "$0")
 case "$*" in *--help*) echo --json; exit 0;; esac
 printf '%s\n' "$2" >> "$base/commands"
 case "$2" in
+ls)
+    [ "$*" = 'machine ls --local --json --watch --name dev' ] || exit 83
+    sequence=0
+    while :; do
+        sequence=$((sequence + 1))
+        printf '{"version":1,"name":"dev","sequence":%s,"snapshot":{"machine":%s}}\n' "$sequence" "$(cat "$base/status.json")"
+        sleep 0.05
+    done;;
 status) cat "$base/status.json";;
 exec)
     [ ! -f "$base/fail-recovery-exec" ] || exit 7
