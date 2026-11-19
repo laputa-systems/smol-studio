@@ -1,5 +1,6 @@
 use super::*;
 use crate::app_routes::tests::{App, fetch};
+use crate::model::Operation;
 use serde_json::json;
 use std::{
     os::unix::fs::PermissionsExt,
@@ -47,6 +48,20 @@ fn cli_fixture() -> Arc<tempfile::TempDir> {
 [ "$1" = machine ] || exit 90
 printf '%s\n' "$*" >> "$SMOLVM_DATA_DIR/calls"
 case "$2" in
+ls)
+    case "$*" in
+    'machine ls --local --json --watch --name dev'|'machine ls --local --json --watch --name dev --name other') ;;
+    *) exit 93;;
+    esac
+    sequence=0
+    while :; do
+        smol_test_snapshot=$(cat "$SMOLVM_DATA_DIR/status.json")
+        touch "$SMOLVM_DATA_DIR/entered"
+        while [ -e "$SMOLVM_DATA_DIR/read-hold" ]; do sleep 0.01; done
+        sequence=$((sequence + 1))
+        printf '{"version":1,"name":"dev","sequence":%s,"snapshot":{"machine":%s}}\n' "$sequence" "$smol_test_snapshot"
+        sleep 0.05
+    done;;
 status)
     [ "$*" = 'machine status --local --name dev --json' ] || exit 91
     smol_test_snapshot=$(cat "$SMOLVM_DATA_DIR/status.json")
@@ -63,13 +78,21 @@ esac
         )
         .unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
-        crate::runtime::capture(
-            std::process::Command::new(&path).arg("--fixture-ready"),
-            Duration::from_secs(10),
-            1024,
-            &AtomicBool::new(false),
-        )
-        .expect("mock CLI initialization failed");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match crate::runtime::capture(
+                std::process::Command::new(&path).arg("--fixture-ready"),
+                Duration::from_secs(10),
+                1024,
+                &AtomicBool::new(false),
+            ) {
+                Ok(_) => break,
+                Err(error) if error.contains("Text file busy") && Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(10))
+                }
+                Err(error) => panic!("mock CLI initialization failed: {error}"),
+            }
+        }
     }
     *cached = Arc::downgrade(&cli);
     cli
@@ -94,7 +117,7 @@ fn fixture(host: u16) -> (Fixture, Runtime, Resource, PathBuf) {
     let resource = Resource::local(&runtime, "dev", 17).unwrap();
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
-        match read_status(&runtime, &resource, &AtomicBool::new(false)) {
+        match fixture_read_status(&runtime, &resource, &AtomicBool::new(false)) {
             Ok(_) => break,
             Err(error) if error.contains("Text file busy") && Instant::now() < deadline => {
                 thread::sleep(Duration::from_millis(10))
@@ -124,7 +147,7 @@ fn shared(runtime: &Runtime) -> Shared {
 }
 
 #[test]
-fn saved_bookmarks_restore_stop_and_restart_with_one_status_read_for_all_ports() {
+fn saved_bookmarks_restore_stop_and_restart_with_one_observer_for_all_ports() {
     let app = App::start();
     let (root, runtime, resource, path) = fixture(app.port);
     let mut before = Registry::load(path.clone()).unwrap();
@@ -134,7 +157,13 @@ fn saved_bookmarks_restore_stop_and_restart_with_one_status_read_for_all_ports()
     let shared = shared(&runtime);
     let mut observations = Observations::default();
     let stop = AtomicBool::new(false);
-    observations.step(&shared, &path, &stop).unwrap();
+    until(|| {
+        observations.step(&shared, &path, &stop).unwrap();
+        observations.rows.len() == 2
+    });
+    for _ in 0..4 {
+        observations.step(&shared, &path, &stop).unwrap();
+    }
     assert_eq!(fetch(&url).unwrap(), "app");
     assert_eq!(fetch(&second).unwrap(), "app");
     assert_eq!(
@@ -145,16 +174,20 @@ fn saved_bookmarks_restore_stop_and_restart_with_one_status_read_for_all_ports()
         1
     );
     profile(root.path(), "stopped", None, 17, app.port);
-    observations.step(&shared, &path, &stop).unwrap();
-    assert!(fetch(&url).is_err());
+    until(|| {
+        observations.step(&shared, &path, &stop).unwrap();
+        fetch(&url).is_err()
+    });
     assert_eq!(
         fetch(&format!("http://127.0.0.1:{}/", app.port)).unwrap(),
         "app",
         "upstream is still alive"
     );
     profile(root.path(), "running", Some(43), 17, app.port);
-    observations.step(&shared, &path, &stop).unwrap();
-    assert_eq!(fetch(&url).unwrap(), "app");
+    until(|| {
+        observations.step(&shared, &path, &stop).unwrap();
+        fetch(&url).is_ok_and(|body| body == "app")
+    });
     assert!(
         observations
             .rows
@@ -162,7 +195,18 @@ fn saved_bookmarks_restore_stop_and_restart_with_one_status_read_for_all_ports()
             .any(|(_, status)| status.url == url)
     );
     profile(root.path(), "running", Some(43), 18, app.port);
-    observations.step(&shared, &path, &stop).unwrap();
+    until(|| {
+        observations.step(&shared, &path, &stop).unwrap();
+        observations.rows.is_empty()
+    });
+    assert_eq!(
+        fs::read_to_string(root.path().join("calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        1,
+        "unchanged reads and external lifecycle changes must reuse one observer"
+    );
     assert!(
         fetch(&url).is_err(),
         "same name and PID must not adopt a replacement VM"
@@ -210,9 +254,12 @@ fn a_status_read_started_before_a_completed_operation_cannot_reopen_its_route() 
         "late running snapshot crossed the operation boundary"
     );
     assert!(observations.rows.is_empty());
-    observations
-        .step(&shared, &path, &AtomicBool::new(false))
-        .unwrap();
+    until(|| {
+        observations
+            .step(&shared, &path, &AtomicBool::new(false))
+            .unwrap();
+        !observations.rows.is_empty()
+    });
     assert!(observations.rows[0].1.error.is_some());
     assert!(fetch(&url).is_err());
 }
@@ -272,10 +319,12 @@ fn command_worker_owns_the_hold_until_stop_finishes_without_ui_polling() {
         .unwrap();
     assert!(fetch(&url).is_err());
     profile(root.path(), "running", Some(43), 17, app.port);
-    observations
-        .step(&shared, &path, &AtomicBool::new(false))
-        .unwrap();
-    assert_eq!(fetch(&url).unwrap(), "app");
+    until(|| {
+        observations
+            .step(&shared, &path, &AtomicBool::new(false))
+            .unwrap();
+        fetch(&url).is_ok_and(|body| body == "app")
+    });
 }
 
 #[test]
@@ -381,7 +430,7 @@ fn upgrading_the_cli_preserves_urls_and_discards_the_previous_clis_observation()
         apps: shared.load(path.clone()).unwrap().saved_apps(),
         held: false,
     };
-    let checked = read_status(&runtime, &resource, &AtomicBool::new(false));
+    let checked = fixture_read_status(&runtime, &resource, &AtomicBool::new(false));
     let upgraded = Runtime {
         executable: root.cli.path().join("smol-upgraded"),
         ..runtime
@@ -393,9 +442,12 @@ fn upgrading_the_cli_preserves_urls_and_discards_the_previous_clis_observation()
         .unwrap();
     assert!(observations.rows.is_empty());
     assert!(fetch(&url).is_err());
-    observations
-        .step(&shared, &path, &AtomicBool::new(false))
-        .unwrap();
+    until(|| {
+        observations
+            .step(&shared, &path, &AtomicBool::new(false))
+            .unwrap();
+        !observations.rows.is_empty()
+    });
     assert_eq!(observations.rows[0].1.url, url);
     assert!(
         observations.rows[0].1.error.is_none(),
@@ -416,6 +468,7 @@ fn an_occupied_bookmark_port_is_reported_and_retried_without_changing_the_url() 
     let id = "e".repeat(32);
     let url = format!("http://smol-{id}.localhost:{port}/");
     let saved = serde_json::to_vec(&vec![Saved {
+        hostname: None,
         id,
         port,
         guest: 3000,
@@ -426,9 +479,12 @@ fn an_occupied_bookmark_port_is_reported_and_retried_without_changing_the_url() 
     fs::write(&path, &saved).unwrap();
     let shared = shared(&runtime);
     let mut observations = Observations::default();
-    observations
-        .step(&shared, &path, &AtomicBool::new(false))
-        .unwrap();
+    until(|| {
+        observations
+            .step(&shared, &path, &AtomicBool::new(false))
+            .unwrap();
+        !observations.rows.is_empty()
+    });
     assert!(
         observations.rows[0]
             .1
@@ -439,9 +495,12 @@ fn an_occupied_bookmark_port_is_reported_and_retried_without_changing_the_url() 
     );
     assert_eq!(fs::read(&path).unwrap(), saved);
     drop(occupied);
-    observations
-        .step(&shared, &path, &AtomicBool::new(false))
-        .unwrap();
+    until(|| {
+        observations
+            .step(&shared, &path, &AtomicBool::new(false))
+            .unwrap();
+        !observations.rows.is_empty()
+    });
     assert_eq!(observations.rows[0].1.url, url);
     assert_eq!(fetch(&url).unwrap(), "app");
 }
@@ -503,6 +562,105 @@ fn held_apps_sleep_until_release_and_reconnect_without_waiting_for_a_timer() {
 }
 
 #[test]
+fn a_peer_without_observations_does_not_delay_or_disconnect_a_ready_app() {
+    let app = App::start();
+    let (root, runtime, resource, path) = fixture(app.port);
+    let other = Resource::local(&runtime, "other", 18).unwrap();
+    let (url, other_url) = {
+        let mut saved = Registry::load(path.clone()).unwrap();
+        (
+            saved.local(&resource, 3000, app.port, 42).unwrap(),
+            saved.local(&other, 3000, app.port, 43).unwrap(),
+        )
+    };
+    // This fixture only emits dev observations; other stays unresponsive.
+    let (tx, rx) = mpsc::channel();
+    let observer = Observer::new(
+        shared(&runtime),
+        path,
+        runtime,
+        Arc::new(AtomicBool::new(false)),
+        move |rows, error| {
+            let _ = tx.send((rows, error));
+        },
+    );
+    let (rows, error) = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(error.is_none());
+    assert!(rows.iter().any(|row| row.url == url && row.error.is_none()));
+    assert_eq!(fetch(&url).unwrap(), "app");
+    loop {
+        let (rows, error) = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        assert!(
+            error.is_none(),
+            "a peer failure suspended the shared observer"
+        );
+        assert!(rows.iter().any(|row| row.url == url && row.error.is_none()));
+        if rows
+            .iter()
+            .any(|row| row.url == other_url && row.error.is_some())
+        {
+            break;
+        }
+    }
+    assert_eq!(fetch(&url).unwrap(), "app");
+    assert!(fetch(&other_url).is_err());
+    assert_eq!(
+        fs::read_to_string(root.path().join("calls"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    drop(observer);
+}
+
+#[test]
+fn mixed_transfer_holds_exclude_held_machine_from_the_shared_observer() {
+    let app = App::start();
+    let (root, runtime, resource, path) = fixture(app.port);
+    let shared = shared(&runtime);
+    let other = Resource::local(&runtime, "other", 18).unwrap();
+    {
+        let mut apps = shared.load(path.clone()).unwrap();
+        apps.local(&resource, 3000, app.port, 42).unwrap();
+        apps.local(&other, 3000, app.port, 43).unwrap();
+    }
+    let stop = AtomicBool::new(false);
+    let mut observations = Observations::default();
+    observations.step(&shared, &path, &stop).unwrap();
+    assert_eq!(
+        observations.stream.as_ref().unwrap().names,
+        ["dev", "other"]
+    );
+    shared
+        .load(path.clone())
+        .unwrap()
+        .hold(&other, "move-other")
+        .unwrap();
+    // Reconciliation may select the held resource first. It must close the old
+    // observer immediately, then observe only the remaining machine.
+    observations.step(&shared, &path, &stop).unwrap();
+    assert!(
+        observations
+            .stream
+            .as_ref()
+            .is_none_or(|s| s.names == ["dev"])
+    );
+    observations.step(&shared, &path, &stop).unwrap();
+    assert_eq!(observations.stream.as_ref().unwrap().names, ["dev"]);
+    until(|| {
+        fs::read_to_string(root.path().join("calls")).is_ok_and(|calls| {
+            calls.lines().last() == Some("machine ls --local --json --watch --name dev")
+        })
+    });
+    let calls = fs::read_to_string(root.path().join("calls")).unwrap();
+    assert_eq!(
+        calls.lines().last(),
+        Some("machine ls --local --json --watch --name dev")
+    );
+}
+
+#[test]
 fn held_current_scope_keeps_discovery_for_unheld_bookmarks_in_another_scope() {
     let app = App::start();
     let (_root, runtime, resource, path) = fixture(app.port);
@@ -512,15 +670,27 @@ fn held_current_scope_keeps_discovery_for_unheld_bookmarks_in_another_scope() {
         let mut apps = shared.load(path.clone()).unwrap();
         apps.local(&resource, 3000, app.port, 42).unwrap();
         apps.local(&other_resource, 3000, app.port, 42).unwrap();
-        apps.hold(&resource, "move-current").unwrap();
     }
     let mut observations = Observations::default();
+    observations
+        .step(&shared, &path, &AtomicBool::new(false))
+        .unwrap();
+    assert!(observations.stream.is_some());
+    shared
+        .load(path.clone())
+        .unwrap()
+        .hold(&resource, "move-current")
+        .unwrap();
     assert!(
         observations
             .step(&shared, &path, &AtomicBool::new(false))
             .unwrap()
             .timeout
             .is_some()
+    );
+    assert!(
+        observations.stream.is_none(),
+        "a transfer hold must close the active observer"
     );
     shared
         .load(path.clone())
@@ -720,4 +890,27 @@ fn redirected_state_directory_rediscovers_saved_apps_without_a_ui_change() {
     assert_eq!(rows[0].url, url);
     assert_eq!(fetch(&url).unwrap(), "app");
     drop(observer);
+}
+
+fn fixture_read_status(
+    runtime: &Runtime,
+    resource: &Resource,
+    stop: &AtomicBool,
+) -> Result<(Settings, Option<u32>)> {
+    let Resource::Local { name, .. } = resource else {
+        unreachable!()
+    };
+    let bytes = crate::runtime::capture(
+        &mut runtime.command(&Operation::ReadSettings(name.clone()))?,
+        STATUS_TIMEOUT,
+        4 * 1024 * 1024,
+        stop,
+    )?;
+    let settings = Settings::parse(&bytes, name)?;
+    let value: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| "Cannot read the machine process identity.")?;
+    let pid = value["pid"]
+        .as_u64()
+        .and_then(|pid| u32::try_from(pid).ok());
+    Ok((settings, pid))
 }

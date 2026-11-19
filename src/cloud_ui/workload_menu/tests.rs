@@ -43,6 +43,13 @@ fn cloud_app_menu_requires_current_account_permissions_and_ready_machine() {
     view.snapshot.identity = Some(serde_json::from_value(serde_json::json!({"subject":"account-a","tenantId":"team-a","tenantStatus":"active","scopes":["machine:read","machine:exec"]})).unwrap());
     view.tenant = Some("team-a".into());
     view.valid = true;
+    view.snapshot.endpoint = "https://original.invalid".into();
+    assert!(view.transfer_account_matches("https://original.invalid", "team-a"));
+    assert!(!view.transfer_account_matches("https://another.invalid", "team-a"));
+    assert!(!view.transfer_account_matches("https://original.invalid", "team-b"));
+    view.valid = false;
+    assert!(!view.transfer_account_matches("https://original.invalid", "team-a"));
+    view.valid = true;
     view.snapshot.machines = vec![serde_json::from_value(serde_json::json!({"id":"machine-a","state":"started","ready":true,"ports":[{"port":3000}]})).unwrap()];
     let menu = |view: &CloudView| MenuSnapshot {
         environments: view.workload_menu(true),
@@ -67,6 +74,7 @@ fn cloud_app_menu_requires_current_account_permissions_and_ready_machine() {
     assert!(!menu(&view).permits(&action));
     view.snapshot.machines[0].ready = Some(true);
     view.snapshot.identity.as_mut().unwrap().scopes = vec!["machine:read".into()];
+    assert!(!view.transfer_account_matches("https://original.invalid", "team-a"));
     assert!(!menu(&view).permits(&action));
     view.snapshot
         .identity
@@ -79,6 +87,7 @@ fn cloud_app_menu_requires_current_account_permissions_and_ready_machine() {
     assert!(!menu(&view).permits(&action));
     view.snapshot.identity.as_mut().unwrap().subject = "account-a".into();
     view.tenant = Some("team-b".into());
+    assert!(!view.transfer_account_matches("https://original.invalid", "team-a"));
     assert!(!menu(&view).permits(&action));
     view.snapshot.identity = None;
     assert!(view.workload_menu(true).is_empty());

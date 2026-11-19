@@ -40,6 +40,7 @@ pub enum Action {
     Inspect,
     Continue,
     KeepLocal,
+    RecoverLocalBackup,
     RemoveUpload,
     Stop,
 }
@@ -187,7 +188,7 @@ pub fn diagnostic(text: &str) -> String {
 pub fn value(record: &TransferRecord) -> Value {
     match record {
         TransferRecord::ToCloud(r) => {
-            json!({"id":r.id,"account":r.plan.account,"direction":"to_cloud","source":r.plan.source.name,"destination":r.plan.cloud_name,"machine_id":r.machine_id,"stage":r.stage,"completed":r.complete,"stopped":r.stopped,"kept_local":r.kept_local,"upload_removed":r.upload_removed,"error":r.error.as_deref().map(diagnostic),"can_keep_local":r.can_keep_local(),"can_remove_upload":r.can_remove_upload()})
+            json!({"id":r.id,"account":r.plan.account,"direction":"to_cloud","source":r.plan.source.name,"destination":r.plan.cloud_name,"machine_id":r.machine_id,"stage":r.stage,"completed":r.complete,"stopped":r.stopped,"kept_local":r.kept_local,"local_backup_recovery_started":r.recovered_local_backup,"local_backup_recovered":r.recovered_local_backup && r.stage=="Running locally" && r.error.is_none(),"upload_removed":r.upload_removed,"error":r.error.as_deref().map(diagnostic),"can_keep_local":r.can_keep_local(),"can_remove_upload":r.can_remove_upload()})
         }
         TransferRecord::ToLocal(r) => {
             json!({"id":r.id,"account":r.plan.account,"direction":"to_local","source":r.plan.source.id,"destination":r.plan.local_name,"stage":r.phase.label(),"completed":r.phase==Phase::Complete,"stopped":r.stopped,"error":r.error.as_deref().map(diagnostic)})
@@ -203,7 +204,7 @@ pub(super) fn tools() -> Vec<Value> {
         ("studio_move_to_cloud","Move machine to cloud","Pause a running local machine and move its saved execution to the explicit selected cloud account, which is billed for cloud resources. Requires supported checkpoint transfer and no host mounts; outbound network is blocked unless outbound is true. Returns a durable transfer ID once work starts, not a completion claim; use studio_transfer to monitor, stop, or recover it.",json!({"account":string,"name":string,"destination_name":string,"outbound":{"type":"boolean"}}),json!(["account","name"]),false),
         ("studio_move_to_local","Move machine to this computer","Pause the cloud machine and move its saved execution to this computer; the cloud copy stays paused. Returns a durable transfer ID once work starts; inspect it for completion. Optional port mappings override published guest ports on this computer.",json!({"account":string,"id":string,"destination_name":string,"ports":{"type":"array","maxItems":32,"items":{"type":"object","properties":{"guest":{"type":"integer","minimum":1,"maximum":65535},"host":{"type":"integer","minimum":1,"maximum":65535}},"required":["guest","host"],"additionalProperties":false}}}),json!(["account","id"]),false),
         ("studio_transfers","List saved transfers","List a page of durable transfer records, including interrupted work from earlier Studio sessions; no cloud sign-in is required. While a transfer is running use studio_transfer with its ID.",json!({"offset":{"type":"integer","minimum":0}}),json!([]),true),
-        ("studio_transfer","Inspect or recover transfer","Inspect a saved transfer, continue it, keep a supported forward transfer running locally, remove its unused upload, or stop the active transfer. Exact account and durable ID are required. Stop requests cancellation at a safe step and does not claim the transfer is already stopped; inspect until running is false. Continuation retains the same transfer ID.",json!({"account":string,"id":string,"action":{"type":"string","enum":["inspect","continue","keep_local","remove_upload","stop"]}}),json!(["account","id","action"]),false),
+        ("studio_transfer","Inspect or recover transfer","Inspect a saved transfer, continue it, keep a supported forward transfer running locally, remove its unused upload, recover its earlier local backup after the completed cloud destination was deleted, or stop the active transfer. recover_local_backup resumes the checkpoint from before the cloud move and excludes later cloud changes; it verifies destination absence and rejects conflicting later transfers. Exact account and durable ID are required. Stop requests cancellation at a safe step and does not claim the transfer is already stopped; inspect until running is false. Continuation retains the same transfer ID.",json!({"account":string,"id":string,"action":{"type":"string","enum":["inspect","continue","keep_local","recover_local_backup","remove_upload","stop"]}}),json!(["account","id","action"]),false),
     ].into_iter().map(|(name,title,description,properties,required,read_only)|json!({"name":name,"title":title,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false},"annotations":{"readOnlyHint":read_only,"destructiveHint":!read_only,"openWorldHint":true}})).collect()
 }
 

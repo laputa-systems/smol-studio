@@ -6,6 +6,60 @@ use crate::{
 };
 
 impl Backend {
+    pub(super) fn check_retained_cloud_start(
+        &mut self,
+        tenant: Option<&str>,
+        id: &str,
+    ) -> Result<()> {
+        let records = crate::machine_transfer::retained::cloud_sources(
+            &self.transfer_root,
+            &self.endpoint,
+            tenant,
+            id,
+        )?;
+        if records.is_empty() {
+            return Ok(());
+        }
+        let identity: Identity = decode(&self.request(Method::GET, "/v1/me", tenant, None)?)?;
+        let account = identity
+            .tenant_id
+            .ok_or("Cannot verify this machine's account.")?;
+        if tenant.is_some_and(|tenant| tenant != account) {
+            return Err(
+                "Cloud returned a different account. Refresh before starting the machine.".into(),
+            );
+        }
+        let records: Vec<_> = records
+            .into_iter()
+            .filter(|r| r.plan.account == account)
+            .collect();
+        if records.is_empty() {
+            return Ok(());
+        }
+        let value: Value = decode(&self.request(
+            Method::GET,
+            &format!("/v1/machines/{}", segment(id)?),
+            Some(&account),
+            None,
+        )?)?;
+        if value["id"].as_str() != Some(id) || value["createdAt"].as_str().is_none() {
+            return Err(
+                "Cannot verify the retained cloud machine. Open Transfers before starting it."
+                    .into(),
+            );
+        }
+        if let Some(record) = records
+            .iter()
+            .find(|r| value["createdAt"].as_str() == Some(&r.plan.source.created_at))
+        {
+            return Err(format!(
+                "This is the cloud copy retained by transfer {} to {} on this computer. Starting it could run an older copy alongside your local work. Open Transfers to continue an unfinished return, or use Move to cloud on the local environment to offload its latest work.",
+                record.id, record.plan.local_name,
+            ));
+        }
+        Ok(())
+    }
+
     fn return_client(&mut self, plan: &Plan) -> Result<smol_cloud::blocking::Client> {
         if self.endpoint != plan.endpoint {
             return Err(
@@ -36,6 +90,7 @@ impl Backend {
         id: String,
         tenant: Option<String>,
     ) -> Result<Event> {
+        self.check_retained_cloud_start(tenant.as_deref(), &id)?;
         if id.is_empty()
             || !id
                 .bytes()
@@ -60,7 +115,7 @@ impl Backend {
             );
         }
         let source = returning::Source::read(&value, &id)?;
-        let plan = Plan {
+        let mut plan = Plan {
             runtime,
             ports: source
                 .ports
@@ -102,6 +157,7 @@ impl Backend {
         if !String::from_utf8_lossy(&bytes).contains("--from") {
             return Err("Update the Smol CLI to import saved execution.".into());
         }
+        plan.ports = returning::ports::suggest(&plan.source.ports)?;
         Ok(Event::ReturnPrepared(Box::new(plan)))
     }
     pub(super) fn return_machine(
@@ -111,6 +167,7 @@ impl Backend {
         cancel: &smol_cloud::blocking::StreamCancel,
     ) -> Result<Event> {
         plan.validate()?;
+        self.check_retained_cloud_start(Some(&plan.account), &plan.source.id)?;
         self.return_access(Some(&plan.account))?;
         let client = self.return_client(&plan)?;
         check_source(&client, &plan)?;
@@ -277,6 +334,9 @@ impl Backend {
             if local["state"] != "created" {
                 return Err("The local machine changed before its first start.".into());
             }
+            // Leave the durable phase at Imported if another app has claimed
+            // a reviewed port, so continuing can retry without another import.
+            returning::ports::check(&record.plan.ports)?;
             stage(record, journal, report, Phase::Starting)?;
             returning::run(
                 &record.plan.runtime,
@@ -324,7 +384,7 @@ fn check_local_destination(plan: &Plan) -> Result<()> {
     if machines.iter().any(|m| m.name == plan.local_name) {
         return Err("A local machine already uses this name. Choose another name.".into());
     }
-    Ok(())
+    returning::ports::check(&plan.ports)
 }
 fn held_checkpoint(
     client: &smol_cloud::blocking::Client,
@@ -460,5 +520,11 @@ fn finish(
     Ok(Event::ReturnFinished(Box::new(record)))
 }
 
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    test,
+    any(
+        all(target_os = "linux", target_arch = "x86_64"),
+        all(target_os = "macos", target_arch = "aarch64")
+    )
+))]
 mod tests;

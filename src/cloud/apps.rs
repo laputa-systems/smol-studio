@@ -5,6 +5,12 @@ mod maintenance;
 #[cfg(all(test, unix))]
 mod tests;
 
+enum CloudAppFailureScope {
+    Account,
+    Machine(String),
+    Port(Resource, u16),
+}
+
 impl Backend {
     pub(super) fn hold_move_apps(
         &mut self,
@@ -144,11 +150,18 @@ impl Backend {
                     AppRequest::Local { runtime, name, .. } => {
                         self.apps.suspend_local(runtime, name)?
                     }
-                    AppRequest::Cloud { .. } => self.suspend_cloud_apps()?,
+                    // Cloud failures are scoped after account and machine
+                    // verification in app_url; one failed app is not an outage
+                    // of every other environment in the selected account.
+                    AppRequest::Cloud { .. } => {}
                 }
                 return Err(error);
             }
         };
+        let url = self
+            .apps
+            .named_apps()
+            .wait_url(&url, std::time::Duration::from_secs(2));
         Ok(Event::AppOpened { request, url, copy })
     }
 
@@ -191,49 +204,102 @@ impl Backend {
                     .local(&resource, *guest, port.host, pid.unwrap())?
             }
             AppRequest::Cloud { tenant, id, guest } => {
-                self.select_app_account(tenant.as_deref())?;
                 segment(id)?;
-                let identity: Identity =
-                    decode(&self.request(Method::GET, "/v1/me", tenant.as_deref(), None)?)?;
-                if tenant.is_some() && identity.tenant_id != *tenant
-                    || !identity.allows("machine:read")
-                    || !identity.allows("machine:exec")
-                {
-                    return Err("This account cannot open the selected machine's apps.".into());
+                if let Some(tenant) = tenant {
+                    segment(tenant)?;
                 }
-                let account = identity
-                    .tenant_id
-                    .ok_or("This sign-in has no machine account.")?;
-                let credentials = match &self.cli {
-                    Some(cli) => cli.clone(),
-                    None => Credentials::new(self.endpoint.clone(), self.token(false)?),
-                };
-                let client = smol_cloud::blocking::Client::new(credentials)
-                    .and_then(|client| client.with_tenant(&account))
-                    .map_err(super::move_machine::cloud_error)?;
-                let machine = client
-                    .machine(id)
-                    .map_err(super::move_machine::cloud_error)?;
-                if machine.id != *id
-                    || !machine.is_started()
-                    || !machine.is_ready()
-                    || !machine.ports.iter().any(|port| port.port == *guest)
-                {
-                    return Err(
-                        "The cloud app is not ready on that port. Refresh the machine.".into(),
-                    );
+                if *guest == 0 {
+                    return Err("Choose a published app port.".into());
                 }
-                let resource = Resource::Cloud {
-                    endpoint: self.endpoint.clone(),
-                    account: account.clone(),
-                    id: id.clone(),
-                };
-                let url = self.apps()?.cloud(&resource, *guest, &client)?;
-                self.app_account = Some(account);
-                self.remember_cloud_app(request.clone(), url.clone());
-                url
+                let mut scope = CloudAppFailureScope::Account;
+                let result: Result<String> = (|| {
+                    self.select_app_account(tenant.as_deref())?;
+                    let identity: Identity =
+                        decode(&self.request(Method::GET, "/v1/me", tenant.as_deref(), None)?)?;
+                    if tenant.is_some() && identity.tenant_id != *tenant
+                        || !identity.allows("machine:read")
+                        || !identity.allows("machine:exec")
+                    {
+                        return Err("This account cannot open the selected machine's apps.".into());
+                    }
+                    let account = identity
+                        .tenant_id
+                        .ok_or("This sign-in has no machine account.")?;
+                    // The default account can change even when the caller's
+                    // tenant remains None; old destinations must be revoked.
+                    if self.app_account.as_deref() != Some(account.as_str()) {
+                        self.reset_cloud_apps()?;
+                        self.app_account = Some(account.clone());
+                    }
+                    let credentials = match &self.cli {
+                        Some(cli) => cli.clone(),
+                        None => Credentials::new(self.endpoint.clone(), self.token(false)?),
+                    };
+                    let client = smol_cloud::blocking::Client::new(credentials)
+                        .and_then(|client| client.with_tenant(&account))
+                        .map_err(super::move_machine::cloud_error)?;
+                    scope = CloudAppFailureScope::Machine(id.clone());
+                    let machine = client.machine(id).map_err(|error| {
+                        if matches!(error.status(), Some(401 | 403)) {
+                            scope = CloudAppFailureScope::Account;
+                        }
+                        super::move_machine::cloud_error(error)
+                    })?;
+                    if machine.id != *id || !machine.is_started() || !machine.is_ready() {
+                        return Err(
+                            "The cloud app is not ready on that port. Refresh the machine.".into(),
+                        );
+                    }
+                    let resource = Resource::Cloud {
+                        endpoint: self.endpoint.clone(),
+                        account: account.clone(),
+                        id: id.clone(),
+                    };
+                    scope = CloudAppFailureScope::Port(resource.clone(), *guest);
+                    if !machine.ports.iter().any(|port| port.port == *guest) {
+                        return Err(
+                            "This cloud app port is no longer published. Refresh the machine."
+                                .into(),
+                        );
+                    }
+                    let url = self.apps()?.cloud(&resource, *guest, &client)?;
+                    self.remember_cloud_app(request.clone(), url.clone());
+                    Ok(url)
+                })();
+                if let Err(error) = &result {
+                    self.fail_cloud_app(scope, error)?;
+                }
+                result?
             }
         };
         Ok(url)
+    }
+
+    fn fail_cloud_app(&mut self, scope: CloudAppFailureScope, error: &str) -> Result<()> {
+        let (id, guest) = match scope {
+            CloudAppFailureScope::Account => {
+                self.fail_cloud_apps(error);
+                return Ok(());
+            }
+            CloudAppFailureScope::Machine(id) => {
+                self.apps.suspend_cloud_machine(&self.endpoint, &id)?;
+                (id, None)
+            }
+            CloudAppFailureScope::Port(resource, guest) => {
+                self.apps()?.suspend_app(&resource, guest)?;
+                let Resource::Cloud { id, .. } = resource else {
+                    unreachable!()
+                };
+                (id, Some(guest))
+            }
+        };
+        for status in &mut self.app_status {
+            if matches!(&status.request, AppRequest::Cloud { id: current, guest: port, .. }
+                if current == &id && guest.is_none_or(|guest| guest == *port))
+            {
+                status.error = Some(error.into());
+            }
+        }
+        Ok(())
     }
 }

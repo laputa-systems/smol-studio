@@ -208,12 +208,22 @@ impl DockerView {
         }
     }
 
+    #[cfg(test)]
     pub fn new(ctx: &egui::Context) -> Self {
+        Self::with_machine_apps(ctx, Default::default())
+    }
+    pub fn app_addresses(&mut self) -> &mut crate::local_apps_ui::View {
+        &mut self.local_apps
+    }
+    pub fn with_machine_apps(
+        ctx: &egui::Context,
+        machines: smol_studio::app_gateway::machines::Feed,
+    ) -> Self {
         let repaint = ctx.clone();
         let ctx = ctx.clone();
         Self {
             agent: None,
-            local_apps: crate::local_apps_ui::View::new(&ctx),
+            local_apps: crate::local_apps_ui::View::new(&ctx, machines),
             worker: DockerWorker::new(move || ctx.request_repaint()),
             progress: crate::command_progress_ui::ProgressView::default(),
             connection: None,

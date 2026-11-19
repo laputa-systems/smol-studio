@@ -10,16 +10,30 @@ impl Backend {
 
     fn inspect_move_record(&mut self, mut record: Record) -> Result<Recovery> {
         if record.can_inspect_locally() {
-            if record.machine_id.is_some() || record.restore_request_id.is_some() || record.complete
+            if (record.machine_id.is_some()
+                || record.restore_request_id.is_some()
+                || record.complete)
+                && !(record.recovered_local_backup
+                    && record.kept_local
+                    && !record.complete
+                    && record.has_local_backup())
             {
                 return Err("This abandoned transfer also records cloud execution. Inspect both copies; this move cannot continue automatically.".into());
             }
             // Read current local state even after a failed resume. A durable
             // abandonment decision alone does not prove that the VM is running.
-            let (local, detail) = match super::keep_local::local_state(&mut record) {
+            let observed = super::keep_local::local_state(&mut record).and_then(|running| {
+                if running && record.recovered_local_backup {
+                    super::local_backup::verify_backup_execution(&record)?;
+                }
+                Ok(running)
+            });
+            let (local, detail) = match observed {
                 Ok(running) => (
                     if running { "Running locally" } else { "Paused locally" },
-                    if record.kept_local {
+                    if record.recovered_local_backup {
+                        "This recovers the local checkpoint from before the cloud move; later cloud changes are not included. Retry local recovery if it still needs attention."
+                    } else if record.kept_local {
                         "This cloud move was abandoned and cannot continue in cloud. Use Keep running locally if local recovery still needs attention."
                     } else {
                         "Cloud restore was not attempted. Keep running locally abandons this move and restores the original machine's app addresses."
@@ -29,7 +43,12 @@ impl Backend {
             };
             return Ok(Recovery {
                 local: local.into(),
-                cloud: "Restore was not attempted".into(),
+                cloud: if record.recovered_local_backup {
+                    "Cloud execution was confirmed gone before recovery"
+                } else {
+                    "Restore was not attempted"
+                }
+                .into(),
                 checkpoint: if record.upload_removed {
                     "Removed"
                 } else if record.checkpoint_id.is_some() {
@@ -40,6 +59,7 @@ impl Backend {
                 .into(),
                 record,
                 continuation: None,
+                can_recover_local_backup: false,
                 detail,
             });
         }
@@ -170,6 +190,28 @@ impl Backend {
             continuation = None;
             detail = "The cloud machine's app ports changed. Inspect its configuration before continuing the transfer.".into();
         }
+        let mut can_recover_local_backup = false;
+        if record.complete
+            && record.has_local_backup()
+            && machine.is_none()
+            && local.is_ok()
+            && record.checkpoint_file.as_ref().is_some_and(|p| p.is_file())
+            && record
+                .boot_id
+                .as_deref()
+                .is_some_and(|id| transfer::parse_boot_id(id.as_bytes()).is_ok())
+        {
+            match self
+                .check_backup_history(&record)
+                .and_then(|()| self.confirm_backup_destination_deleted(&record))
+            {
+                Ok(()) => {
+                    can_recover_local_backup = true;
+                    detail = "The cloud execution is confirmed gone. You can recover the original local checkpoint; changes made later in cloud will not be included.".into();
+                }
+                Err(error) => detail = error,
+            }
+        }
         Ok(Recovery {
             local: if local.is_ok() {
                 "Paused at the saved checkpoint"
@@ -201,6 +243,7 @@ impl Backend {
                 }),
             record,
             continuation,
+            can_recover_local_backup,
             detail,
         })
     }

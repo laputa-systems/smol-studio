@@ -387,6 +387,9 @@ impl Runtime {
         shutdown: &AtomicBool,
         progress: Option<&crate::command_progress::Progress>,
     ) -> Result<Payload, String> {
+        if let Operation::Start(name) | Operation::Resume(name) = op {
+            crate::machine_transfer::retained::check_local_start(self, name, shutdown)?;
+        }
         if let Operation::UpdateSettings { original, .. } = op {
             let Payload::Settings(current) =
                 self.execute(&Operation::ReadSettings(original.name.clone()), shutdown)?

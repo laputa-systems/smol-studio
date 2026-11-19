@@ -3,7 +3,16 @@ use crate::cloud::tests::{backend, server_with};
 use crate::runtime::Runtime;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
+mod local_backup;
+mod preflight;
 mod rejected_pause;
+
+fn format_supported() -> (u16, String) {
+    (200, json!({"supported":true}).to_string())
+}
+fn is_read_request(request: &str) -> bool {
+    request.starts_with("GET ") || request.starts_with("POST /v1/checkpoints/check-format ")
+}
 
 const BOOT: &str = "7f0f9472-3741-48c6-899b-92817f81bedc";
 fn execution() -> String {
@@ -44,6 +53,16 @@ fn fixture(root: &Path, endpoint: &str) -> Plan {
     )
     .unwrap();
     fs::write(root.join("boot-id"), BOOT).unwrap();
+    fs::write(
+        root.join("requirements.json"),
+        json!({
+            "name":"dev", "created_at":42, "pid":17, "pid_start_time":12345,
+            "architecture":"arm64", "engine_version":"1.35.0", "format_version":4,
+            "device_profile":"smolvm-image-archive-v1", "cpus":1, "memory_mib":512
+        })
+        .to_string(),
+    )
+    .unwrap();
     let executable = root.join("smol");
     fs::write(
         &executable,
@@ -52,7 +71,16 @@ base=$(dirname "$0")
 case "$*" in *--help*) echo --json; exit 0;; esac
 printf '%s\n' "$2" >> "$base/commands"
 case "$2" in
+ls)
+    [ "$*" = 'machine ls --local --json --watch --name dev' ] || exit 83
+    sequence=0
+    while :; do
+        sequence=$((sequence + 1))
+        printf '{"version":1,"name":"dev","sequence":%s,"snapshot":{"machine":%s}}\n' "$sequence" "$(cat "$base/status.json")"
+        sleep 0.05
+    done;;
 status) cat "$base/status.json";;
+checkpoint-requirements) cat "$base/requirements.json";;
 exec)
     [ ! -f "$base/fail-recovery-exec" ] || exit 7
     cat "$base/boot-id"
@@ -186,7 +214,11 @@ fn journal(root: &Path) -> Record {
 #[test]
 fn rejected_checkpoint_keeps_ordinary_source_running_without_allocating_cloud_resources() {
     let root = tempfile::tempdir().unwrap();
-    let (url, requests, join) = server(vec![(200, identity("t-team")), (200, "[]".into())]);
+    let (url, requests, join) = server(vec![
+        (200, identity("t-team")),
+        format_supported(),
+        (200, "[]".into()),
+    ]);
     let plan = fixture(root.path(), &url);
     assert!(!plan.source.branchable);
     fs::write(root.path().join("reject-pause"), b"").unwrap();
@@ -217,8 +249,8 @@ fn rejected_checkpoint_keeps_ordinary_source_running_without_allocating_cloud_re
     );
     join.join().unwrap();
     let rows: Vec<_> = requests.try_iter().collect();
-    assert_eq!(rows.len(), 2);
-    assert!(rows.iter().all(|request| request.starts_with("GET ")));
+    assert_eq!(rows.len(), 3);
+    assert!(rows.iter().all(|request| is_read_request(request)));
     let commands = fs::read_to_string(root.path().join("commands")).unwrap();
     assert!(commands.lines().any(|command| command == "pause"));
     assert!(!commands.lines().any(|command| command == "resume"));
@@ -230,6 +262,7 @@ fn reviewed_move_scopes_requests_and_records_ids_before_upload_and_start() {
     let (objects, object_requests, object_join) = server(vec![(200, String::new())]);
     let (url, requests, join) = server(vec![
         (200, identity("t-team")),
+        format_supported(),
         (200, "[]".into()),
         (201, upload(&objects)),
         (200, checkpoint().to_string()),
@@ -285,13 +318,13 @@ fn reviewed_move_scopes_requests_and_records_ids_before_upload_and_start() {
     join.join().unwrap();
     object_join.join().unwrap();
     let rows: Vec<_> = requests.try_iter().collect();
-    assert_eq!(rows.len(), 8);
+    assert_eq!(rows.len(), 9);
     requests_scoped(&rows);
-    assert!(rows[4].contains("\"mode\":\"blocked\""));
-    assert!(rows[4].contains("\"idleAction\":\"pause\""));
+    assert!(rows[5].contains("\"mode\":\"blocked\""));
+    assert!(rows[5].contains("\"idleAction\":\"pause\""));
     let key = record.restore_request_id.as_deref().unwrap();
-    assert!(rows[4].contains(&format!("\"requestId\":\"{key}\"")));
-    assert!(rows[5].starts_with(&format!(
+    assert!(rows[5].contains(&format!("\"requestId\":\"{key}\"")));
+    assert!(rows[6].starts_with(&format!(
         "POST /v1/checkpoints/ckpt-owned/restores/{key}/start "
     )));
     let r = object_requests.recv().unwrap().to_lowercase();
@@ -328,6 +361,7 @@ fn another_pause_generation_leaves_cloud_copy_stopped() {
     let (objects, _, object_join) = server(vec![(200, String::new())]);
     let (url, requests, join) = server(vec![
         (200, identity("t-team")),
+        format_supported(),
         (200, "[]".into()),
         (201, upload(&objects)),
         (200, checkpoint().to_string()),
@@ -367,7 +401,7 @@ fn another_pause_generation_leaves_cloud_copy_stopped() {
     );
     join.join().unwrap();
     object_join.join().unwrap();
-    assert_eq!(requests.try_iter().count(), 5);
+    assert_eq!(requests.try_iter().count(), 6);
 }
 
 #[test]
@@ -375,6 +409,7 @@ fn upload_waits_for_durable_ownership_and_failure_keeps_known_id() {
     let root = tempfile::tempdir().unwrap();
     let (url, requests, join) = server(vec![
         (200, identity("t-team")),
+        format_supported(),
         (200, "[]".into()),
         (201, upload("http://127.0.0.1:9")),
     ]);
@@ -399,7 +434,7 @@ fn upload_waits_for_durable_ownership_and_failure_keeps_known_id() {
     assert_eq!(record.checkpoint_id.as_deref(), Some("ckpt-owned"));
     assert!(record.machine_id.is_none());
     join.join().unwrap();
-    assert_eq!(requests.try_iter().count(), 3);
+    assert_eq!(requests.try_iter().count(), 4);
 }
 
 #[test]
@@ -408,6 +443,7 @@ fn start_failure_preserves_both_resources_and_never_resumes_local_automatically(
     let (objects, _, object_join) = server(vec![(200, String::new())]);
     let (url, requests, join) = server(vec![
         (200, identity("t-team")),
+        format_supported(),
         (200, "[]".into()),
         (201, upload(&objects)),
         (200, checkpoint().to_string()),
@@ -435,7 +471,7 @@ fn start_failure_preserves_both_resources_and_never_resumes_local_automatically(
     join.join().unwrap();
     object_join.join().unwrap();
     let rows: Vec<_> = requests.try_iter().collect();
-    assert_eq!(rows.len(), 6);
+    assert_eq!(rows.len(), 7);
     requests_scoped(&rows);
 }
 
@@ -599,10 +635,118 @@ mod ports;
 mod recovery;
 
 #[test]
+fn upload_progress_can_stop_in_flight_without_completing_the_cloud_move() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::TcpListener;
+
+    const SIZE: u64 = 2 * 1_048_576;
+    let root = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let object_url = format!("http://{}/part", listener.local_addr().unwrap());
+    let object_join = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+                {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => panic!("upload never connected: {e}"),
+            }
+        };
+        // BSD sockets inherit O_NONBLOCK from the listener; this fixture uses
+        // blocking reads with a deadline after the bounded accept loop.
+        socket.set_nonblocking(false).unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut input = BufReader::new(socket);
+        let mut headers = String::new();
+        loop {
+            let mut line = String::new();
+            assert!(input.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+            headers.push_str(&line);
+        }
+        assert!(headers.starts_with("PUT /part "));
+        assert!(
+            headers
+                .to_lowercase()
+                .contains(&format!("content-length: {SIZE}"))
+        );
+        assert_eq!(
+            std::io::copy(&mut input.by_ref().take(SIZE), &mut std::io::sink()).unwrap(),
+            SIZE
+        );
+        // Keep the response pending. Cancellation must close this in-flight
+        // upload even when all bytes have been handed to the transport.
+        assert_eq!(input.read(&mut [0; 1]).unwrap(), 0);
+    });
+    let mut allocation: Value = serde_json::from_str(&upload("unused")).unwrap();
+    allocation["checkpoint"]["sizeBytes"] = json!(SIZE);
+    allocation["partSizeBytes"] = json!(SIZE);
+    allocation["uploadUrls"] = json!([object_url]);
+    let (url, requests, join) = server(vec![
+        (200, identity("t-team")),
+        format_supported(),
+        (200, "[]".into()),
+        (201, allocation.to_string()),
+    ]);
+    let plan = fixture(root.path(), &url);
+    fs::write(
+        root.path().join("saved.checkpoint"),
+        vec![b'x'; SIZE as usize],
+    )
+    .unwrap();
+    let mut b = backend(&url);
+    b.transfer_root = root.path().join("journal");
+    let saved = b.transfer_root.clone();
+    let token = smol_cloud::blocking::StreamCancel::new();
+    let mut observed = Vec::new();
+    let record = finished(
+        b.move_machine_cancellable(
+            plan,
+            &mut |_| {},
+            &mut |bytes, total| {
+                assert_eq!(total, SIZE);
+                assert!(bytes <= total);
+                let durable = journal(&saved);
+                assert_eq!(durable.stage, "Uploading saved execution");
+                assert!(!durable.complete);
+                assert_eq!(durable.checkpoint_id.as_deref(), Some("ckpt-owned"));
+                observed.push((bytes, total));
+                if bytes == total {
+                    token.cancel();
+                }
+            },
+            &token,
+        )
+        .unwrap(),
+    );
+    assert_eq!(observed.last(), Some(&(SIZE, SIZE)));
+    assert!(record.stopped && !record.complete && record.error.is_none());
+    assert!(record.machine_id.is_none());
+    transfer::ensure_paused(&record.plan, record.checkpoint_file.as_deref().unwrap()).unwrap();
+    join.join().unwrap();
+    object_join.join().unwrap();
+    assert_eq!(
+        requests.try_iter().count(),
+        4,
+        "no cloud completion or restore may follow cancellation"
+    );
+}
+
+#[test]
 fn stopping_upload_retains_owned_checkpoint_without_completing_or_resuming() {
     let root = tempfile::tempdir().unwrap();
     let (url, requests, join) = server(vec![
         (200, identity("t-team")),
+        format_supported(),
         (200, "[]".into()),
         (201, upload("http://127.0.0.1:9")),
     ]);
@@ -618,6 +762,7 @@ fn stopping_upload_retains_owned_checkpoint_without_completing_or_resuming() {
                     token.cancel();
                 }
             },
+            &mut |_, _| {},
             &token,
         )
         .unwrap(),
@@ -631,7 +776,7 @@ fn stopping_upload_retains_owned_checkpoint_without_completing_or_resuming() {
     transfer::ensure_paused(&record.plan, record.checkpoint_file.as_ref().unwrap()).unwrap();
     join.join().unwrap();
     let rows: Vec<_> = requests.try_iter().collect();
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 4);
     requests_scoped(&rows);
     assert!(
         !fs::read_to_string(root.path().join("commands"))
@@ -655,6 +800,7 @@ fn missing_exec_permission_or_invalid_local_identity_refuses_before_pause() {
             },
         )];
         if scoped {
+            responses.push(format_supported());
             responses.push((200, "[]".into()));
         }
         let (url, requests, join) = server(responses);
@@ -675,7 +821,7 @@ fn missing_exec_permission_or_invalid_local_identity_refuses_before_pause() {
         assert!(!commands.contains("pause"));
         assert!(!commands.contains("resume"));
         join.join().unwrap();
-        assert!(requests.try_iter().all(|r| r.starts_with("GET ")));
+        assert!(requests.try_iter().all(|r| is_read_request(&r)));
     }
 }
 
@@ -686,6 +832,7 @@ fn ignored_or_unsupported_idle_pause_preserves_owned_machine_without_starting() 
         let (objects, _, object_join) = server(vec![(200, String::new())]);
         let (url, requests, join) = server(vec![
             (200, identity("t-team")),
+            format_supported(),
             (200, "[]".into()),
             (201, upload(&objects)),
             (200, checkpoint().to_string()),
@@ -713,8 +860,8 @@ fn ignored_or_unsupported_idle_pause_preserves_owned_machine_without_starting() 
         join.join().unwrap();
         object_join.join().unwrap();
         let rows: Vec<_> = requests.try_iter().collect();
-        assert_eq!(rows.len(), 5);
-        assert!(rows[4].contains("\"idleAction\":\"pause\""));
+        assert_eq!(rows.len(), 6);
+        assert!(rows[5].contains("\"idleAction\":\"pause\""));
         assert!(
             !rows
                 .iter()
@@ -726,7 +873,11 @@ fn ignored_or_unsupported_idle_pause_preserves_owned_machine_without_starting() 
 #[test]
 fn transfer_start_notification_is_durable_and_can_stop_before_pausing() {
     let root = tempfile::tempdir().unwrap();
-    let (url, requests, join) = server(vec![(200, identity("t-team")), (200, "[]".into())]);
+    let (url, requests, join) = server(vec![
+        (200, identity("t-team")),
+        format_supported(),
+        (200, "[]".into()),
+    ]);
     let plan = fixture(root.path(), &url);
     let mut b = backend(&url);
     b.transfer_root = root.path().join("journal");
@@ -747,7 +898,7 @@ fn transfer_start_notification_is_durable_and_can_stop_before_pausing() {
         cancel.cancel();
     }));
     let record = finished(
-        b.move_machine_cancellable(plan, &mut |_| {}, &token)
+        b.move_machine_cancellable(plan, &mut |_| {}, &mut |_, _| {}, &token)
             .unwrap(),
     );
     assert_eq!(
@@ -760,5 +911,5 @@ fn transfer_start_notification_is_durable_and_can_stop_before_pausing() {
     let commands = fs::read_to_string(root.path().join("commands")).unwrap();
     assert!(!commands.lines().any(|line| line == "pause"));
     join.join().unwrap();
-    assert_eq!(requests.try_iter().count(), 2);
+    assert_eq!(requests.try_iter().count(), 3);
 }

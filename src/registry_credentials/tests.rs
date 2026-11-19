@@ -641,6 +641,19 @@ fn verify_real_docker_uses_migrated_signin(bundle: &Path, config: &Path, registr
 }
 
 #[cfg(target_os = "linux")]
+fn posix_fixture() -> (Fixture, tempfile::TempDir) {
+    // Overlay and shared filesystems can reject ACLs even when the kernel
+    // supports them; exercise real access rules on tmpfs without moving the
+    // executable helper onto its noexec mount.
+    let root = tempfile::tempdir_in("/dev/shm").unwrap();
+    let mut fixture = Fixture::new();
+    let config = root.path().join("config.json");
+    fs::copy(&fixture.config, &config).unwrap();
+    fixture.config = config;
+    (fixture, root)
+}
+
+#[cfg(target_os = "linux")]
 fn set_posix_rules(path: &Path, attribute: &std::ffi::CStr) -> Vec<u8> {
     use std::os::unix::ffi::OsStrExt;
     let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
@@ -666,7 +679,9 @@ fn set_posix_rules(path: &Path, attribute: &std::ffi::CStr) -> Vec<u8> {
                 0,
             )
         },
-        0
+        0,
+        "setting fixture ACL: {}",
+        std::io::Error::last_os_error()
     );
     acl
 }
@@ -699,7 +714,7 @@ fn posix_rules(path: &Path) -> Option<Vec<u8>> {
 #[cfg(target_os = "linux")]
 #[test]
 fn reviewed_config_preserves_custom_posix_access_rules() {
-    let f = Fixture::new();
+    let (f, _acl_root) = posix_fixture();
     let acl = set_posix_rules(&f.config, c"system.posix_acl_access");
     f.apply(&f.plan()).unwrap();
     assert_eq!(
@@ -712,7 +727,7 @@ fn reviewed_config_preserves_custom_posix_access_rules() {
 #[cfg(target_os = "linux")]
 #[test]
 fn directory_default_acl_does_not_change_config_access() {
-    let f = Fixture::new();
+    let (f, _acl_root) = posix_fixture();
     assert_eq!(posix_rules(&f.config), None);
     set_posix_rules(f.config.parent().unwrap(), c"system.posix_acl_default");
     f.apply(&f.plan()).unwrap();
@@ -726,7 +741,7 @@ fn directory_default_acl_does_not_change_config_access() {
 #[cfg(target_os = "linux")]
 #[test]
 fn concurrent_acl_edit_is_preserved() {
-    let f = Fixture::new();
+    let (f, _acl_root) = posix_fixture();
     let config = Config::read(&f.config).unwrap();
     let original = fs::read(&f.config).unwrap();
     let acl = set_posix_rules(&f.config, c"system.posix_acl_access");

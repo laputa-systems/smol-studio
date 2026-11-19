@@ -28,6 +28,7 @@ fn move_preserves_guest_ports_and_records_a_browser_url_after_readiness() {
     let (objects, _, object_join) = server(vec![(200, String::new())]);
     let (url, requests, join) = server(vec![
         (200, identity("t-team")),
+        format_supported(),
         (200, "[]".into()),
         (201, upload(&objects)),
         (200, checkpoint().to_string()),
@@ -82,14 +83,14 @@ fn move_preserves_guest_ports_and_records_a_browser_url_after_readiness() {
     object_join.join().unwrap();
     let rows: Vec<_> = requests.try_iter().collect();
     requests_scoped(&rows);
-    assert!(rows[6].starts_with("PUT /v1/machines/mach-owned/ports "));
+    assert!(rows[7].starts_with("PUT /v1/machines/mach-owned/ports "));
     assert_eq!(
-        serde_json::from_str::<Value>(rows[6].split("\r\n\r\n").nth(1).unwrap()).unwrap(),
+        serde_json::from_str::<Value>(rows[7].split("\r\n\r\n").nth(1).unwrap()).unwrap(),
         json!({"ports":[{"port":8080}]})
     );
-    assert!(rows[7].starts_with("POST /v1/checkpoints/ckpt-owned/restores/"));
+    assert!(rows[8].starts_with("POST /v1/checkpoints/ckpt-owned/restores/"));
     assert!(
-        rows[7]
+        rows[8]
             .split("\r\n")
             .next()
             .unwrap()
@@ -103,6 +104,7 @@ fn failed_port_publication_retains_ownership_without_starting() {
     let (objects, _, object_join) = server(vec![(200, String::new())]);
     let (url, requests, join) = server(vec![
         (200, identity("t-team")),
+        format_supported(),
         (200, "[]".into()),
         (201, upload(&objects)),
         (200, checkpoint().to_string()),

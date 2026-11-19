@@ -61,6 +61,7 @@ impl Membership {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
+    pub endpoint: String,
     pub identity: Option<Identity>,
     pub memberships: Vec<Membership>,
     pub machines: Vec<Machine>,
@@ -90,6 +91,7 @@ pub enum Action {
     InspectMove(String),
     ContinueMove(String),
     KeepMoveLocal(String),
+    RecoverLocalBackup(String),
     ListMoves(usize),
     LoadMove(String),
     RemoveMoveUpload(String),
@@ -131,6 +133,7 @@ impl Action {
                 | Self::Move(_)
                 | Self::ContinueMove(_)
                 | Self::KeepMoveLocal(_)
+                | Self::RecoverLocalBackup(_)
                 | Self::RemoveMoveUpload(_)
                 | Self::Machine {
                     action: MachineAction::Start
@@ -169,6 +172,10 @@ pub enum Event {
     ReturnLoaded(Box<crate::machine_return::Record>),
     MovePrepared(Box<crate::machine_transfer::Plan>),
     MoveProgress(String),
+    MoveUploadProgress {
+        bytes: u64,
+        total: u64,
+    },
     MoveFinished(Box<crate::machine_transfer::Record>),
     MoveInspected(Box<crate::machine_transfer::Recovery>),
     MovesListed(crate::machine_transfer::History),
@@ -614,6 +621,7 @@ impl Backend {
             );
         }
         let mut snapshot = Snapshot {
+            endpoint: self.endpoint.clone(),
             identity: Some(identity.clone()),
             ..Default::default()
         };
@@ -671,6 +679,7 @@ impl Backend {
             } => self.prepare_move(runtime, name, tenant),
             Action::InspectMove(id) => self.inspect_move(&id),
             Action::KeepMoveLocal(id) => self.keep_move_local(&id),
+            Action::RecoverLocalBackup(id) => self.recover_local_backup(&id),
             Action::RemoveMoveUpload(id) => self.remove_move_upload(&id),
             Action::ListMoves(offset) => {
                 crate::machine_transfer::history_in(&self.transfer_root, offset)
@@ -793,6 +802,9 @@ impl Backend {
                 })
             }
             Action::Machine { tenant, id, action } => {
+                if matches!(action, MachineAction::Start | MachineAction::Resume) {
+                    self.check_retained_cloud_start(tenant.as_deref(), &id)?;
+                }
                 self.select_app_account(tenant.as_deref())?;
                 if matches!(action, MachineAction::Stop | MachineAction::Delete) {
                     self.apps.suspend_cloud_machine(&self.endpoint, &id)?;
@@ -1012,6 +1024,10 @@ impl CloudWorker {
                                 let _ = responses.send(Event::MoveProgress(stage));
                                 wake();
                             },
+                            &mut |bytes, total| {
+                                let _ = responses.send(Event::MoveUploadProgress { bytes, total });
+                                wake();
+                            },
                             &cancel,
                         )
                         .map(Some),
@@ -1075,6 +1091,9 @@ impl CloudWorker {
     ) -> Result<crate::app_routes::LocalHold> {
         self.apps.hold_local(runtime, name)
     }
+    pub fn named_apps(&self) -> crate::app_gateway::machines::Feed {
+        self.apps.named_apps()
+    }
     pub fn set_local_runtime(&self, runtime: crate::runtime::Runtime) -> Result<()> {
         self.apps.set_local_runtime(runtime)
     }
@@ -1100,7 +1119,8 @@ impl CloudWorker {
     pub fn transfer_can_stop(&self) -> bool {
         self.transfer_cancel.lock().unwrap().is_some()
     }
-    /// Stop this upload only; future operations receive a fresh token.
+    /// Stop this transfer's cancellable network operation, including preflight;
+    /// future operations receive a fresh token.
     pub fn stop_transfer_upload(&self) {
         if let Some(token) = self.transfer_cancel.lock().unwrap().as_ref() {
             token.cancel();

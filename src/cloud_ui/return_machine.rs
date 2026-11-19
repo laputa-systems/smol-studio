@@ -40,8 +40,13 @@ impl CloudView {
                         ui.label("The machine passed execution checks here. Keep the cloud copy paused while working locally.");
                         if !record.plan.ports.is_empty() {
                             ui.add_space(8.0);
-                            let endpoints = record.plan.ports.iter().map(smol_studio::app_access::Endpoint::machine).collect::<Vec<_>>();
-                            crate::app_access_ui::show(ui, "This computer", true, &endpoints, "No published app ports.");
+                            let requests = record.plan.ports.iter().map(|port| smol_studio::app_routes::Request::Local {
+                                runtime: record.plan.runtime.clone(),
+                                name: record.plan.local_name.clone(),
+                                pid: record.local_pid,
+                                guest: port.guest,
+                            }).collect();
+                            self.transfer_app_access(ui, requests, true);
                         }
                     } else {
                         ui.label(format!("Last saved step: {}", record.phase.label()));
@@ -69,7 +74,7 @@ impl CloudView {
                                 });
                             }
                         });
-                        ui.label(RichText::new("Cloud app URLs become unavailable while the source is paused. Use the local app addresses after the move.").size(12.0).color(design::palette(ui).muted));
+                        ui.label(RichText::new("Saved Studio app URLs reconnect here after the move. Connections briefly interrupt during transfer; direct cloud URLs stop while the cloud copy is paused.").size(12.0).color(design::palette(ui).muted));
                         if let Err(error) = plan.validate() { design::notice(ui, &error); }
                     }
                 }

@@ -2,7 +2,7 @@
 //! commands/results; OS prompts and helper operations run on one owned worker.
 #[cfg(any(target_os = "macos", test))]
 use super::engine::Client;
-use super::{proxy::Gateway, session::Session};
+use super::{machines, proxy::Gateway, session::Session};
 #[cfg(any(target_os = "macos", test))]
 mod identity;
 #[cfg(any(target_os = "macos", test))]
@@ -58,6 +58,7 @@ impl From<String> for Problem {
 pub(crate) struct Running {
     pub _gateway: Gateway,
     pub session: Session,
+    pub machines: machines::Session,
 }
 #[cfg(any(target_os = "macos", test))]
 pub(crate) type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -66,7 +67,8 @@ pub(crate) trait Platform: Send + 'static {
     fn retry_credentials(&mut self) {}
     fn start(
         &mut self,
-        client: Client,
+        client: Option<Client>,
+        machines: machines::Feed,
         cancel: &AtomicBool,
         authorize: bool,
         wake: Wake,
@@ -75,7 +77,7 @@ pub(crate) trait Platform: Send + 'static {
 }
 struct Command {
     revision: u64,
-    socket: PathBuf,
+    socket: Option<PathBuf>,
     setup: bool,
     retry_credentials: bool,
     cancel: Arc<AtomicBool>,
@@ -100,11 +102,22 @@ pub struct Controller {
 }
 impl Controller {
     #[cfg(target_os = "macos")]
-    pub fn native(wake: impl Fn() + Send + Sync + 'static) -> std::io::Result<Self> {
-        Self::with_platform(macos::Platform::new(), Arc::new(wake))
+    pub fn native(
+        machines: machines::Feed,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> std::io::Result<Self> {
+        Self::with_machine_apps(macos::Platform::new(), machines, Arc::new(wake))
+    }
+    #[cfg(test)]
+    pub(crate) fn with_platform(platform: impl Platform, wake: Wake) -> std::io::Result<Self> {
+        Self::with_machine_apps(platform, machines::Feed::default(), wake)
     }
     #[cfg(any(target_os = "macos", test))]
-    pub(crate) fn with_platform(mut platform: impl Platform, wake: Wake) -> std::io::Result<Self> {
+    fn with_machine_apps(
+        mut platform: impl Platform,
+        machines: machines::Feed,
+        wake: Wake,
+    ) -> std::io::Result<Self> {
         let shared = Arc::new(Shared {
             state: Mutex::new(Mailbox {
                 command: None,
@@ -138,11 +151,15 @@ impl Controller {
                     let result = if command.setup {
                         platform.setup(&command.cancel).map(|()| None)
                     } else {
-                        Client::new(command.socket)
+                        command
+                            .socket
+                            .map(Client::new)
+                            .transpose()
                             .map_err(|e| Problem::Failure(e.to_string()))
                             .and_then(|client| {
                                 platform.start(
                                     client,
+                                    machines.clone(),
                                     &command.cancel,
                                     command.retry_credentials,
                                     wake.clone(),
@@ -181,14 +198,25 @@ impl Controller {
             .and_then(|s| s.strip_prefix("unix://"))
             .map(PathBuf::from)
             .filter(|p| p.is_absolute());
-        if self.target == socket {
+        if self.target == socket && self.phase != Phase::Waiting {
             return;
         }
-        self.cancel.store(true, Ordering::Release);
-        self.running = None;
         self.target = socket;
+        if let Some(running) = &self.running {
+            running.session.select(
+                self.target
+                    .clone()
+                    .and_then(|socket| Client::new(socket).ok()),
+            );
+            return;
+        }
+        // Trust setup belongs to Studio, not to a selected container engine.
+        if self.setting_up() || self.phase == Phase::RestartRequired {
+            return;
+        }
         self.request(false, false);
     }
+
     pub fn retry(&mut self) {
         self.request(false, true);
     }
@@ -202,18 +230,14 @@ impl Controller {
         let mut state = self.shared.state.lock().unwrap();
         state.revision = state.revision.wrapping_add(1);
         let old = state.result.take();
-        state.command = self.target.clone().map(|socket| Command {
+        state.command = Some(Command {
             revision: state.revision,
-            socket,
+            socket: self.target.clone(),
             setup,
             retry_credentials,
             cancel: self.cancel.clone(),
         });
-        self.phase = if state.command.is_some() {
-            Phase::Starting
-        } else {
-            Phase::Waiting
-        };
+        self.phase = Phase::Starting;
         self.shared.changed.notify_one();
         drop(state);
         drop(old);
@@ -240,6 +264,11 @@ impl Controller {
     pub fn setting_up(&self) -> bool {
         let state = self.shared.state.lock().unwrap();
         state.setting_up || state.command.as_ref().is_some_and(|c| c.setup)
+    }
+    pub fn machine_apps(&self) -> Option<machines::State> {
+        self.running
+            .as_ref()
+            .map(|running| running.machines.state())
     }
     pub fn session(&self) -> Option<super::session::State> {
         self.running.as_ref().map(|r| r.session.state())
@@ -274,6 +303,7 @@ impl Controller {
     pub fn refresh(&self) {
         if let Some(running) = &self.running {
             running.session.refresh();
+            running.machines.refresh();
         }
     }
 }

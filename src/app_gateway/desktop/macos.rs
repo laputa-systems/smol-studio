@@ -199,7 +199,8 @@ impl super::Platform for Platform {
     }
     fn start(
         &mut self,
-        client: Client,
+        client: Option<Client>,
+        machines: crate::app_gateway::machines::Feed,
         cancel: &AtomicBool,
         authorize: bool,
         wake: Wake,
@@ -232,12 +233,13 @@ impl super::Platform for Platform {
             .collect::<io::Result<Vec<_>>>()
             .map_err(|e| e.to_string())?;
         let signer = self.identity.current().signer.clone();
-        let (gateway, session) =
-            Gateway::start_local_with_signer(listeners, client, signer, move || wake())
+        let (gateway, session, machines) =
+            Gateway::start_with_machines(listeners, client, signer, machines, move || wake())
                 .map_err(|e| e.to_string())?;
         Ok(Running {
             _gateway: gateway,
             session,
+            machines,
         })
     }
     fn setup(&mut self, cancel: &AtomicBool) -> Result<(), Problem> {

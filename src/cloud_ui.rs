@@ -157,6 +157,7 @@ impl CloudView {
                 | Action::InspectMove(_)
                 | Action::ContinueMove(_)
                 | Action::KeepMoveLocal(_)
+                | Action::RecoverLocalBackup(_)
                 | Action::ListMoves(_)
                 | Action::LoadMove(_)
                 | Action::RemoveMoveUpload(_)
@@ -170,7 +171,10 @@ impl CloudView {
         );
         let recovering = matches!(
             action,
-            Action::InspectMove(_) | Action::ContinueMove(_) | Action::KeepMoveLocal(_)
+            Action::InspectMove(_)
+                | Action::ContinueMove(_)
+                | Action::KeepMoveLocal(_)
+                | Action::RecoverLocalBackup(_)
         );
         let creating = matches!(action, Action::Create { .. });
         let loading_logs = matches!(
@@ -246,6 +250,12 @@ impl CloudView {
             if let Event::MoveProgress(stage) = event {
                 self.transfer_progress(&stage);
                 self.transfer.stage = stage;
+                self.transfer.upload_progress = None;
+                continue;
+            }
+            if let Event::MoveUploadProgress { bytes, total } = event {
+                self.transfer.upload_progress = Some((bytes, total));
+                self.transfer_upload_progress(bytes, total);
                 continue;
             }
             self.observe_transfer_event(&event);
@@ -253,6 +263,9 @@ impl CloudView {
             let opening_app = self.opening_app.take();
             let mutated = self.mutation;
             let transferring = std::mem::take(&mut self.transfer.busy);
+            if transferring {
+                self.transfer.stop_requested = false;
+            }
             let creating = std::mem::take(&mut self.creating);
             self.pending = false;
             self.loading_logs = false;
@@ -282,6 +295,7 @@ impl CloudView {
                 Event::TransferStarted { .. }
                 | Event::ReturnProgress(_)
                 | Event::MoveProgress(_)
+                | Event::MoveUploadProgress { .. }
                 | Event::CloudApps(_)
                 | Event::LocalApps { .. } => {
                     unreachable!()
@@ -315,6 +329,7 @@ impl CloudView {
                     self.transfer.stage.clear();
                 }
                 Event::MoveLoaded(record) => {
+                    self.transfer.confirm_backup = false;
                     self.transfer.record = Some(*record);
                     self.transfer.plan = None;
                     self.transfer.recovery = None;
@@ -323,6 +338,7 @@ impl CloudView {
                     self.transfer.stage.clear();
                 }
                 Event::MoveInspected(recovery) => {
+                    self.transfer.confirm_backup = false;
                     self.transfer.record = Some(recovery.record.clone());
                     self.transfer.recovery = Some(*recovery);
                     self.transfer.stage.clear();
@@ -331,6 +347,7 @@ impl CloudView {
                     self.local_changed = true;
                     self.transfer.stop_requested = false;
                     self.transfer.confirm_remove = false;
+                    self.transfer.confirm_backup = false;
                     self.transfer.recovery = None;
                     if record.complete
                         && self
@@ -442,7 +459,11 @@ impl CloudView {
                     }
                     self.error = Some(e);
                     self.device = None;
-                    self.valid = false;
+                    // A local transfer refusal or cancellation does not revoke
+                    // account access; every retry checks that access again.
+                    if !transferring && !returning {
+                        self.valid = false;
+                    }
                     if creating {
                         self.refresh();
                     }
@@ -621,7 +642,12 @@ impl CloudView {
             design::notice(ui, warning);
         }
     }
-    pub fn details(&mut self, ui: &mut egui::Ui, runtime: &smol_studio::runtime::Runtime) {
+    pub fn details(
+        &mut self,
+        ui: &mut egui::Ui,
+        runtime: &smol_studio::runtime::Runtime,
+        addresses: &mut crate::local_apps_ui::View,
+    ) {
         let ctx = ui.ctx().clone();
         let Some(identity) = self.snapshot.identity.clone() else {
             return;
@@ -800,6 +826,7 @@ impl CloudView {
                             && machine.is_ready()
                             && identity.allows("machine:exec"),
                         requests,
+                        addresses,
                     );
                     if let Some(endpoint) = machine
                         .url

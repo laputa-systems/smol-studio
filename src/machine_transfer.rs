@@ -1,5 +1,6 @@
 //! Local-to-cloud transfer identity and durable, credential-free progress.
 mod history;
+pub(crate) mod retained;
 pub(crate) use history::history_in;
 pub use history::{History, HistoryEntry, TransferRecord};
 
@@ -30,6 +31,64 @@ pub struct Source {
     pub image: Option<String>,
     #[serde(default)]
     pub port_mappings: Vec<crate::model::MachinePort>,
+}
+
+/// Read-only engine observation, including the host process incarnation.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct CheckpointRequirements {
+    name: String,
+    created_at: u64,
+    pid: Option<u32>,
+    pid_start_time: Option<u64>,
+    architecture: String,
+    engine_version: String,
+    format_version: u32,
+    device_profile: String,
+    cpus: u16,
+    memory_mib: u64,
+}
+
+impl CheckpointRequirements {
+    pub fn cloud(&self) -> smol_cloud::types::CheckpointRequirements {
+        smol_cloud::types::CheckpointRequirements {
+            architecture: self.architecture.clone(),
+            engine_version: self.engine_version.clone(),
+            format_version: self.format_version,
+            device_profile: self.device_profile.clone(),
+        }
+    }
+}
+
+pub fn checkpoint_requirements(
+    runtime: &Runtime,
+    source: &Source,
+) -> Result<CheckpointRequirements> {
+    let bytes = capture(
+        &mut runtime.command_args([
+            "machine", "checkpoint-requirements", "--local", "--name", &source.name,
+        ].into_iter().map(Into::into).collect())?,
+        Duration::from_secs(10),
+        64 * 1024,
+        &AtomicBool::new(false),
+    ).map_err(|error| format!("Cannot check whether this environment can move to Cloud. Update the bundled Smol runtime if needed. Local work is still running.\n{error}"))?;
+    let requirements: CheckpointRequirements = serde_json::from_slice(&bytes).map_err(
+        |_| "The runtime did not return checkpoint requirements. Local work is still running.",
+    )?;
+    if requirements.name != source.name
+        || requirements.created_at != source.created_at
+        || requirements.pid != source.pid
+        || requirements.pid.is_none_or(|pid| pid == 0)
+        || requirements.pid_start_time.is_none_or(|start| start == 0)
+        || requirements.cpus != source.cpus
+        || requirements.memory_mib != source.memory_mib
+        || requirements.format_version == 0
+        || !matches!(requirements.architecture.as_str(), "arm64" | "amd64")
+        || requirements.engine_version.is_empty()
+        || requirements.device_profile.is_empty()
+    {
+        return Err("The local environment changed or its checkpoint requirements could not be verified. Review the move again; local work has not been paused.".into());
+    }
+    Ok(requirements)
 }
 impl Source {
     pub fn cloud_ports(&self) -> Result<Vec<u16>> {
@@ -82,6 +141,10 @@ pub struct Record {
     /// this record in cloud, even when a resume reply or app update is lost.
     #[serde(default)]
     pub kept_local: bool,
+    /// The completed destination was verified absent before explicitly
+    /// recovering the earlier local checkpoint; historical cloud IDs remain.
+    #[serde(default)]
+    pub recovered_local_backup: bool,
     #[serde(default)]
     pub ports_configured: bool,
     #[serde(default)]
@@ -103,6 +166,7 @@ impl Record {
             stopped: false,
             upload_removed: false,
             kept_local: false,
+            recovered_local_backup: false,
             ports_configured: false,
             app_url: None,
             error: None,
@@ -123,7 +187,7 @@ impl Record {
 
     pub fn can_keep_local(&self) -> bool {
         !self.complete
-            && self.machine_id.is_none()
+            && (self.machine_id.is_none() || self.recovered_local_backup && self.kept_local)
             && (self.kept_local
                 || matches!(
                     self.stage.as_str(),
@@ -133,6 +197,14 @@ impl Record {
                         | "Uploading saved execution"
                         | "Validating cloud checkpoint"
                 ))
+    }
+
+    pub fn has_local_backup(&self) -> bool {
+        (self.complete || self.recovered_local_backup && self.kept_local)
+            && self.machine_id.is_some()
+            && self.restore_request_id.is_some()
+            && self.boot_id.is_some()
+            && self.checkpoint_file.is_some()
     }
 
     pub fn can_remove_upload(&self) -> bool {
@@ -163,6 +235,7 @@ pub struct Recovery {
     pub cloud: String,
     pub checkpoint: String,
     pub continuation: Option<Continuation>,
+    pub can_recover_local_backup: bool,
     pub detail: String,
 }
 

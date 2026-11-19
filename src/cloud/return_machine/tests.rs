@@ -12,13 +12,123 @@ use std::{
     },
 };
 
+const ARCH: &str = if cfg!(target_arch = "aarch64") {
+    "arm64"
+} else {
+    "amd64"
+};
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod native;
+
+#[test]
+fn ordinary_start_and_resume_cannot_revive_a_returned_cloud_copy() {
+    let server = Server::new();
+    let root = tempfile::tempdir().unwrap();
+    let mut backend = backend(&server.url);
+    let mut record = Record::new(plan(root.path(), &server.url));
+    record.phase = Phase::Complete;
+    let journal = Journal::create(&backend.transfer_root, &mut record).unwrap();
+    for phase in [
+        Phase::Complete,
+        Phase::Starting,
+        Phase::Downloading,
+        Phase::Pausing,
+    ] {
+        record.phase = phase;
+        journal.save(&record).unwrap();
+        for action in [MachineAction::Resume, MachineAction::Start] {
+            let error = backend
+                .act(Action::Machine {
+                    tenant: Some("team".into()),
+                    id: "mach-work".into(),
+                    action,
+                })
+                .err()
+                .expect("retained cloud copy was started");
+            assert!(error.contains(&record.id), "{error}");
+        }
+    }
+    let repeated = backend
+        .prepare_return(
+            record.plan.runtime.clone(),
+            "mach-work".into(),
+            Some("team".into()),
+        )
+        .err()
+        .unwrap();
+    assert!(repeated.contains(&record.id));
+    let repeated = backend
+        .return_machine(
+            record.plan.clone(),
+            &mut |_| panic!("no second return may start"),
+            &smol_cloud::blocking::StreamCancel::new(),
+        )
+        .err()
+        .unwrap();
+    assert!(repeated.contains(&record.id));
+    assert_eq!(server.count("POST "), 0);
+    assert_eq!(server.count("GET /v1/me "), 10);
+    assert_eq!(server.count("GET /v1/machines/mach-work "), 10);
+    assert!(
+        backend
+            .check_retained_cloud_start(Some("other-team"), "mach-work")
+            .is_ok()
+    );
+    assert!(
+        backend
+            .check_retained_cloud_start(Some("team"), "other-machine")
+            .is_ok()
+    );
+    record.phase = Phase::Reviewed;
+    journal.save(&record).unwrap();
+    assert!(
+        backend
+            .check_retained_cloud_start(Some("team"), "mach-work")
+            .is_ok()
+    );
+}
+
+#[test]
+fn retained_cloud_checks_resolve_default_account_and_distinguish_replacement() {
+    let server = Server::new();
+    let root = tempfile::tempdir().unwrap();
+    let mut backend = backend(&server.url);
+    let mut record = Record::new(plan(root.path(), &server.url));
+    record.phase = Phase::Complete;
+    let journal = Journal::create(&backend.transfer_root, &mut record).unwrap();
+    assert!(
+        backend
+            .check_retained_cloud_start(None, "mach-work")
+            .unwrap_err()
+            .contains(&record.id)
+    );
+    record.plan.account = "other-team".into();
+    journal.save(&record).unwrap();
+    assert!(
+        backend
+            .check_retained_cloud_start(None, "mach-work")
+            .is_ok()
+    );
+    assert_eq!(server.count("GET /v1/machines/mach-work "), 1);
+    record.plan.account = "team".into();
+    record.plan.source.created_at = "older-machine".into();
+    journal.save(&record).unwrap();
+    assert!(
+        backend
+            .check_retained_cloud_start(Some("team"), "mach-work")
+            .is_ok()
+    );
+    assert_eq!(server.count("POST "), 0);
+}
+
 fn machine() -> Value {
-    json!({"id":"mach-work","name":"work","createdAt":"original","arch":"amd64","state":"started",
+    json!({"id":"mach-work","name":"work","createdAt":"original","arch":ARCH,"state":"started",
         "resources":{"cpus":1,"memoryMb":512},"ports":[{"port":8080}],"env":{"SECRET":"never-save"},"labels":{}})
 }
 fn saved(id: &str, wake: bool) -> Value {
     json!({"machineId":"mach-work","state":"paused","wakeOnRequest":wake,"checkpoint":{
-        "id":id,"machineId":"mach-work","status":"available","sizeBytes":4,"createdAt":"capture","arch":"amd64","downloadUrl":"https://unused.invalid/?secret=do-not-store"
+        "id":id,"machineId":"mach-work","status":"available","sizeBytes":4,"createdAt":"capture","arch":ARCH,"downloadUrl":"https://unused.invalid/?secret=do-not-store"
     }})
 }
 struct Server {
@@ -34,6 +144,9 @@ impl Server {
         Self::with_download(b"data".to_vec())
     }
     fn with_download(download: Vec<u8>) -> Self {
+        Self::with_machine(download, machine())
+    }
+    fn with_machine(download: Vec<u8>, machine: Value) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -84,8 +197,11 @@ impl Server {
                         json!({"subject":"test","tenantId":"team","tenantName":"Team","tenantStatus":"active","scopes":["machine:read","machine:create"]}).to_string()
                     } else if line.starts_with("GET /v1/machines/mach-work/pause ") {
                         state.lock().unwrap().to_string()
-                    } else if line.starts_with("GET /v1/machines/mach-work ") {
-                        machine().to_string()
+                    } else if line.starts_with("GET /v1/machines/mach-work ")
+                        || line.starts_with("POST /v1/machines/mach-work/resume ")
+                        || line.starts_with("POST /v1/machines/mach-work/start?")
+                    {
+                        machine.to_string()
                     } else if line.starts_with("POST /v1/machines/mach-work/pause ") {
                         "{}".into()
                     } else if line.contains("/download ") {
@@ -130,6 +246,9 @@ impl Drop for Server {
     }
 }
 fn plan(root: &Path, endpoint: &str) -> Plan {
+    let port = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = port.local_addr().unwrap().port();
+    fs::write(root.join("host-port"), host.to_string()).unwrap();
     let executable = root.join("smol");
     fs::write(&executable, r#"#!/bin/sh
 base=$(dirname "$0")
@@ -153,7 +272,7 @@ start)
   ;;
 status)
   [ -f "$base/owner" ] || exit 4
-  printf '{"name":"work-local","created_at":42,"pid":123,"state":"%s","labels":{"smol.studio.transfer":"%s"},"port_mappings":[{"host":18080,"guest":8080,"protocol":"tcp"}]}' "$(cat "$base/state")" "$(cat "$base/owner")"
+  printf '{"name":"work-local","created_at":42,"pid":123,"state":"%s","labels":{"smol.studio.transfer":"%s"},"port_mappings":[{"host":%s,"guest":8080,"protocol":"tcp"}]}' "$(cat "$base/state")" "$(cat "$base/owner")" "$(cat "$base/host-port")"
   ;;
 exec)
   n=100
@@ -177,7 +296,7 @@ esac
         endpoint: endpoint.into(),
         local_name: "work-local".into(),
         ports: vec![crate::model::MachinePort {
-            host: 18080,
+            host,
             guest: 8080,
             protocol: "tcp".into(),
         }],
@@ -195,6 +314,120 @@ fn commands(root: &Path, command: &str) -> usize {
         .lines()
         .filter(|s| *s == command)
         .count()
+}
+
+#[test]
+fn occupied_local_port_is_rejected_before_pausing_cloud_execution() {
+    let server = Server::new();
+    let root = tempfile::tempdir().unwrap();
+    let mut backend = backend(&server.url);
+    backend.transfer_root = root.path().join("transfers");
+    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut plan = plan(root.path(), &server.url);
+    plan.ports[0].host = occupied.local_addr().unwrap().port();
+    let result = backend.return_machine(
+        plan,
+        &mut |_| {},
+        &smol_cloud::blocking::StreamCancel::new(),
+    );
+    assert_eq!(server.count("POST /v1/machines/mach-work/pause "), 0);
+    assert!(result.err().unwrap().contains("port"));
+    assert!(!backend.transfer_root.exists());
+    assert_eq!(commands(root.path(), "create"), 0);
+}
+
+#[test]
+fn review_selects_a_free_local_port_without_changing_the_cloud_app_port() {
+    let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+    let guest = occupied.local_addr().unwrap().port();
+    let mut source = machine();
+    source["ports"] = json!([{"port":guest}]);
+    let server = Server::with_machine(b"data".to_vec(), source);
+    let root = tempfile::tempdir().unwrap();
+    let fixture = plan(root.path(), &server.url);
+    let mut backend = backend(&server.url);
+    backend.transfer_root = root.path().join("transfers");
+    let Event::ReturnPrepared(plan) = backend
+        .prepare_return(fixture.runtime, "mach-work".into(), Some("team".into()))
+        .unwrap()
+    else {
+        panic!("return review");
+    };
+    assert_eq!(plan.ports[0].guest, guest);
+    assert_ne!(plan.ports[0].host, guest);
+    returning::ports::check(&plan.ports).unwrap();
+    assert_eq!(server.count("POST "), 0);
+    assert!(!backend.transfer_root.exists());
+}
+
+#[test]
+fn a_port_claimed_during_transfer_can_be_retried_without_repausing_or_reimporting() {
+    for blocked_phase in [Phase::Downloaded, Phase::Imported] {
+        let server = Server::new();
+        let root = tempfile::tempdir().unwrap();
+        let mut backend = backend(&server.url);
+        backend.transfer_root = root.path().join("transfers");
+        let plan = plan(root.path(), &server.url);
+        let host = plan.ports[0].host;
+        let mut occupied = None;
+        let first = record(
+            backend
+                .return_machine(
+                    plan,
+                    &mut |stage| {
+                        if stage == blocked_phase.label() {
+                            occupied = Some(TcpListener::bind(("127.0.0.1", host)).unwrap());
+                        }
+                    },
+                    &smol_cloud::blocking::StreamCancel::new(),
+                )
+                .unwrap(),
+        );
+        assert_eq!(first.phase, blocked_phase);
+        assert!(first.error.as_deref().unwrap().contains(&host.to_string()));
+        assert_eq!(
+            commands(root.path(), "create"),
+            usize::from(blocked_phase == Phase::Imported)
+        );
+        assert_eq!(commands(root.path(), "start"), 0);
+        drop(occupied);
+        let resumed = record(
+            backend
+                .continue_return(
+                    &first.id,
+                    &mut |_| {},
+                    &smol_cloud::blocking::StreamCancel::new(),
+                )
+                .unwrap(),
+        );
+        assert_eq!(resumed.phase, Phase::Complete, "{:?}", resumed.error);
+        assert!(resumed.error.is_none());
+        assert_eq!(server.count("POST /v1/machines/mach-work/pause "), 1);
+        assert_eq!(commands(root.path(), "create"), 1);
+        assert_eq!(commands(root.path(), "start"), 1);
+    }
+}
+
+#[test]
+fn mismatched_execution_architecture_is_rejected_before_cloud_pause_or_local_commands() {
+    let server = Server::new();
+    let root = tempfile::tempdir().unwrap();
+    let mut backend = backend(&server.url);
+    backend.transfer_root = root.path().join("transfers");
+    let mut plan = plan(root.path(), &server.url);
+    plan.source.arch = if ARCH == "arm64" { "amd64" } else { "arm64" }.into();
+    let error = backend
+        .return_machine(
+            plan,
+            &mut |_| {},
+            &smol_cloud::blocking::StreamCancel::new(),
+        )
+        .err()
+        .unwrap();
+    assert!(error.contains("same architecture"), "{error}");
+    assert!(server.requests.lock().unwrap().is_empty());
+    assert!(!backend.transfer_root.exists());
+    assert!(!root.path().join("commands").exists());
 }
 
 #[test]
@@ -400,6 +633,7 @@ fn changed_local_ownership_blocks_recovery() {
 }
 
 #[test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[ignore = "downloads the saved cloud fixture from a test API, imports it with the real CLI and boots an owned VM; needs SMOL_STUDIO_RETURN_CHECKPOINT, SMOL_STUDIO_SETTINGS_CLI and SMOL_STUDIO_RETURN_PORT"]
 fn live_return_worker_downloads_imports_and_verifies_saved_execution() {
     let artifact = std::env::var_os("SMOL_STUDIO_RETURN_CHECKPOINT").expect("saved artifact");
@@ -535,7 +769,7 @@ fn review_checks_pause_capability_without_mutating_either_machine() {
     let Event::ReturnPrepared(review) = event else {
         panic!("wrong event")
     };
-    assert_eq!(review.source.arch, "amd64");
+    assert_eq!(review.source.arch, ARCH);
     assert_eq!(review.ports[0].guest, 8080);
     assert!(!backend.transfer_root.exists());
     assert_eq!(server.count("POST "), 0);

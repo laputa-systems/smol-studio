@@ -10,10 +10,13 @@ use std::{
 };
 use tokio::sync::watch;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub enum Target {
     /// Only already verified local engine endpoints may be registered.
     Loopback(SocketAddr),
+    /// The SDK owns local/cloud transport; the gateway retains HTTP identity
+    /// and serves every workload on its existing async runtime.
+    Machine(Arc<super::machines::Destination>),
     #[cfg(unix)]
     Container {
         socket: std::path::PathBuf,
@@ -22,6 +25,32 @@ pub enum Target {
         port: u16,
     },
 }
+
+impl PartialEq for Target {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Loopback(a), Self::Loopback(b)) => a == b,
+            (Self::Machine(a), Self::Machine(b)) => Arc::ptr_eq(a, b),
+            #[cfg(unix)]
+            (
+                Self::Container {
+                    socket: a,
+                    id: ai,
+                    started_at: ag,
+                    port: ap,
+                },
+                Self::Container {
+                    socket: b,
+                    id: bi,
+                    started_at: bg,
+                    port: bp,
+                },
+            ) => a == b && ai == bi && ag == bg && ap == bp,
+            _ => false,
+        }
+    }
+}
+impl Eq for Target {}
 
 pub struct Registration {
     pub name: AppName,
@@ -43,10 +72,38 @@ impl Route {
     pub fn cancellation(&self) -> watch::Receiver<bool> {
         self.revoked.subscribe()
     }
+    pub fn disconnected(&self) -> impl Future<Output = ()> + Send + 'static {
+        let revoked = self.cancellation();
+        let machine = match &self.target {
+            Target::Machine(destination) => Some(destination.disconnected()),
+            _ => None,
+        };
+        async move {
+            match machine {
+                Some(machine) => tokio::select! {
+                    _ = cancelled(revoked) => {},
+                    _ = machine => {},
+                },
+                None => cancelled(revoked).await,
+            }
+        }
+    }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+enum Source {
+    #[default]
+    Containers,
+    Machines,
+}
+
+type Registry = HashMap<(Source, AppName), Arc<Route>>;
+
 #[derive(Default, Clone)]
-pub struct Routes(Arc<RwLock<HashMap<AppName, Arc<Route>>>>);
+pub struct Routes {
+    registry: Arc<RwLock<Registry>>,
+    source: Source,
+}
 
 #[derive(Debug)]
 struct Fixed(Arc<CertifiedKey>);
@@ -57,6 +114,15 @@ impl rustls::server::ResolvesServerCert for Fixed {
 }
 
 impl Routes {
+    /// Machine routing shares the same listeners, but its lifecycle is
+    /// independent of container discovery and the selected Docker endpoint.
+    pub fn machines(&self) -> Self {
+        Self {
+            registry: self.registry.clone(),
+            source: Source::Machines,
+        }
+    }
+
     /// Publish a complete verified snapshot atomically. Errors preserve the old
     /// snapshot; a failed inventory must explicitly call `clear` instead.
     pub fn replace(&self, registrations: Vec<Registration>) -> io::Result<()> {
@@ -74,6 +140,7 @@ impl Routes {
             } = registration;
             let valid_target = match &target {
                 Target::Loopback(addr) => addr.ip().is_loopback() && addr.port() != 0,
+                Target::Machine(destination) => destination.live(),
                 #[cfg(unix)]
                 Target::Container {
                     socket,
@@ -118,8 +185,25 @@ impl Routes {
                 }),
             );
         }
-        let mut current = self.0.write().map_err(|_| invalid())?;
-        for (name, old) in current.iter() {
+        let mut current = self.registry.write().map_err(|_| invalid())?;
+        // Reject the entire update before revoking any live connections. A
+        // source cannot replace an address already owned by another source.
+        if current
+            .keys()
+            .any(|(source, name)| *source != self.source && next.contains_key(name))
+            || current
+                .keys()
+                .filter(|(source, _)| *source != self.source)
+                .count()
+                + next.len()
+                > 512
+        {
+            return Err(invalid());
+        }
+        for ((source, name), old) in current.iter() {
+            if *source != self.source {
+                continue;
+            }
             if let Some(new) = next.get_mut(name)
                 && old.owner == new.owner
                 && old.target == new.target
@@ -130,23 +214,31 @@ impl Routes {
                 old.revoked.send_replace(true);
             }
         }
-        *current = next;
+        current.retain(|(source, _), _| *source != self.source);
+        current.extend(
+            next.into_iter()
+                .map(|(name, route)| ((self.source, name), route)),
+        );
         Ok(())
     }
     pub fn clear(&self) {
-        if let Ok(mut current) = self.0.write() {
-            for route in current.values() {
-                route.revoked.send_replace(true);
-            }
-            current.clear();
+        if let Ok(mut current) = self.registry.write() {
+            current.retain(|(source, _), route| {
+                if *source == self.source {
+                    route.revoked.send_replace(true);
+                    false
+                } else {
+                    true
+                }
+            });
         }
     }
     #[cfg(unix)]
     pub(super) fn withdraw_container(&self, id: &str) {
-        if let Ok(mut current) = self.0.write() {
-            current.retain(|_, route| {
-                let remove =
-                    matches!(&route.target, Target::Container { id: owner, .. } if owner == id);
+        if let Ok(mut current) = self.registry.write() {
+            current.retain(|(source, _), route| {
+                let remove = *source == self.source
+                    && matches!(&route.target, Target::Container { id: owner, .. } if owner == id);
                 if remove {
                     route.revoked.send_replace(true);
                 }
@@ -155,8 +247,14 @@ impl Routes {
         }
     }
     pub(crate) fn get(&self, name: &AppName) -> Option<Arc<Route>> {
-        let route = self.0.read().ok()?.get(name)?.clone();
-        (route.expires_unix > time::OffsetDateTime::now_utc().unix_timestamp()).then_some(route)
+        let current = self.registry.read().ok()?;
+        let route = current
+            .get(&(Source::Containers, name.clone()))
+            .or_else(|| current.get(&(Source::Machines, name.clone())))?
+            .clone();
+        (route.expires_unix > time::OffsetDateTime::now_utc().unix_timestamp()
+            && !matches!(&route.target, Target::Machine(destination) if !destination.live()))
+        .then_some(route)
     }
 }
 fn invalid() -> io::Error {

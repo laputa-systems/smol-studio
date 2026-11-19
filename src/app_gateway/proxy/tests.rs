@@ -7,8 +7,86 @@ use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zeroize::Zeroizing;
 
-#[derive(Default)]
-struct Memory(Mutex<Option<Zeroizing<Vec<u8>>>>);
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn named_https_uses_the_sdk_cloud_transport_without_changing_the_app_host() {
+    use futures_util::{SinkExt, StreamExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+        let mut request = Vec::new();
+        while let Some(message) = socket.next().await {
+            if let tokio_tungstenite::tungstenite::Message::Binary(data) = message.unwrap() {
+                request.extend_from_slice(&data);
+                if request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                    break;
+                }
+            }
+        }
+        let request = String::from_utf8(request).unwrap().to_ascii_lowercase();
+        assert!(request.contains(&format!("host: {NAME}\r\n")));
+        assert!(request.contains("x-forwarded-proto: https\r\n"));
+        socket
+            .send(tokio_tungstenite::tungstenite::Message::Binary(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\ncloud"
+                    .to_vec()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        let _ = socket.next().await;
+    });
+    let target = tokio::task::spawn_blocking(move || {
+        let client = smol_cloud::blocking::Client::new(smol_cloud::Credentials::new(
+            format!("http://{address}"),
+            "owned-gateway-test-token",
+        ))
+        .unwrap()
+        .with_tenant("owned-account")
+        .unwrap();
+        smolmachines::TunnelTarget::cloud(&client, "owned-machine", 8080).unwrap()
+    })
+    .await
+    .unwrap();
+    let (destination, lease) = crate::app_gateway::machines::Destination::new(target);
+    let (fixture, container, mut machines, feed) = Fixture::machines(destination);
+    timeout(Duration::from_secs(2), async {
+        while machines.state().apps.is_empty() {
+            assert!(machines.changed().await);
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        feed.ready_url("http://saved.localhost:1234/"),
+        Some(format!("https://{NAME}/"))
+    );
+    // A broken or absent local container engine must not interrupt cloud apps.
+    let private = tempfile::tempdir().unwrap();
+    container.select(Some(
+        crate::app_gateway::engine::Client::new(private.path().join("missing.sock")).unwrap(),
+    ));
+    let (mut client, driver) = fixture.client(true).await;
+    assert_eq!(
+        bytes(send(&mut client, request("/", "")).await).await,
+        "cloud"
+    );
+    drop(lease);
+    assert!(feed.ready_url("http://saved.localhost:1234/").is_none());
+    // Retain the browser connection so only lease revocation can close the
+    // upstream. Closing the test client first would hide a cancellation bug.
+    timeout(Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap();
+    drop(client);
+    drop(driver);
+}
+
+#[derive(Clone, Default)]
+struct Memory(Arc<Mutex<Option<Zeroizing<Vec<u8>>>>>);
 impl SecretStore for Memory {
     fn load(&self) -> Result<Option<Zeroizing<Vec<u8>>>, Error> {
         Ok(self.0.lock().unwrap().clone())
@@ -28,6 +106,75 @@ struct Fixture {
     https: std::net::SocketAddr,
 }
 impl Fixture {
+    #[cfg(unix)]
+    fn machines(
+        destination: Arc<crate::app_gateway::machines::Destination>,
+    ) -> (
+        Self,
+        crate::app_gateway::session::Session,
+        crate::app_gateway::machines::Session,
+        crate::app_gateway::machines::Feed,
+    ) {
+        use crate::app_gateway::machines::{App, Feed};
+        let feed = Feed::default();
+        feed.publish(vec![App {
+            name: AppName::parse(NAME).unwrap(),
+            resource: crate::app_routes::Resource::Cloud {
+                endpoint: "https://owned.test".into(),
+                account: "owned".into(),
+                id: "machine".into(),
+            },
+            guest: 8080,
+            destination,
+            legacy_url: "http://saved.localhost:1234/".into(),
+        }]);
+        let (fixture, container, machines) = Self::machine_feed(feed.clone());
+        (fixture, container, machines, feed)
+    }
+    #[cfg(unix)]
+    fn machine_feed(
+        feed: crate::app_gateway::machines::Feed,
+    ) -> (
+        Self,
+        crate::app_gateway::session::Session,
+        crate::app_gateway::machines::Session,
+    ) {
+        use crate::app_gateway::certificates::Signer;
+        let store = Memory::default();
+        let authority = Authority::open(store.clone()).unwrap();
+        let plain = TcpListener::bind("127.0.0.1:0").unwrap();
+        let secure = TcpListener::bind("127.0.0.1:0").unwrap();
+        let http = plain.local_addr().unwrap();
+        let https = secure.local_addr().unwrap();
+        let (gateway, container, machines) = Gateway::start_with_machines(
+            vec![
+                Listener {
+                    socket: plain,
+                    tls: false,
+                },
+                Listener {
+                    socket: secure,
+                    tls: true,
+                },
+            ],
+            None,
+            Signer::new(Authority::open(store).unwrap()).unwrap(),
+            feed.clone(),
+            || {},
+        )
+        .unwrap();
+        (
+            Self {
+                authority,
+                routes: Routes::default(),
+                gateway: Some(gateway),
+                http,
+                https,
+            },
+            container,
+            machines,
+        )
+    }
     fn new(target: Target) -> Self {
         let authority = Authority::open(Memory::default()).unwrap();
         let routes = Routes::default();
@@ -99,8 +246,15 @@ impl Fixture {
         &self,
         tls: bool,
     ) -> (hyper::client::conn::http1::SendRequest<Full<Bytes>>, Driver) {
+        self.client_named(tls, NAME).await
+    }
+    async fn client_named(
+        &self,
+        tls: bool,
+        name: &str,
+    ) -> (hyper::client::conn::http1::SendRequest<Full<Bytes>>, Driver) {
         let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(
-            self.stream(tls, NAME).await.unwrap(),
+            self.stream(tls, name).await.unwrap(),
         ))
         .await
         .unwrap();
@@ -109,6 +263,114 @@ impl Fixture {
         }));
         (sender, driver)
     }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn independent_sources_preserve_https_connections_and_revoke_only_their_own_workloads() {
+    const MACHINE: &str = "worker-8080.machine.smol.localhost";
+    let (address, _backend, _) = backend().await;
+    let fixture = Fixture::new(Target::Loopback(address));
+    let machines = fixture.routes.machines();
+    let name = AppName::parse(MACHINE).unwrap();
+    let certificate = fixture.authority.issue(&name).unwrap();
+    let registration = |owner: &str| Registration {
+        name: name.clone(),
+        certificate: certificate.clone(),
+        owner: owner.into(),
+        target: Target::Loopback(address),
+    };
+    machines
+        .replace(vec![registration("local:worker:1")])
+        .unwrap();
+    let machine_request = || {
+        Request::builder()
+            .uri("/echo")
+            .header(header::HOST, MACHINE)
+            .body(Full::new(Bytes::from_static(b"machine")))
+            .unwrap()
+    };
+    let (mut machine, _machine_driver) = fixture.client_named(true, MACHINE).await;
+    let (mut container, _container_driver) = fixture.client(true).await;
+    assert_eq!(
+        bytes(send(&mut machine, machine_request()).await).await,
+        "machine"
+    );
+    assert_eq!(
+        bytes(send(&mut container, request("/echo", "container")).await).await,
+        "container"
+    );
+
+    // A machine transfer revokes its old connection without touching Docker.
+    machines
+        .replace(vec![registration("cloud:account:worker:1")])
+        .unwrap();
+    let old = timeout(
+        Duration::from_secs(2),
+        machine.send_request(machine_request()),
+    )
+    .await
+    .unwrap();
+    assert!(old.is_err() || old.unwrap().status() == StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        bytes(send(&mut container, request("/echo", "still local")).await).await,
+        "still local"
+    );
+    let (mut moved, _moved_driver) = fixture.client_named(true, MACHINE).await;
+    assert_eq!(
+        bytes(send(&mut moved, machine_request()).await).await,
+        "machine"
+    );
+
+    // Losing the Docker endpoint must leave the cloud app's existing TLS
+    // connection usable; no reconnect or certificate request is required.
+    fixture.routes.clear();
+    assert_eq!(
+        bytes(send(&mut moved, machine_request()).await).await,
+        "machine"
+    );
+    let old = timeout(
+        Duration::from_secs(2),
+        container.send_request(request("/", "")),
+    )
+    .await
+    .unwrap();
+    assert!(old.is_err() || old.unwrap().status() == StatusCode::SERVICE_UNAVAILABLE);
+    machines.clear();
+    let old = timeout(
+        Duration::from_secs(2),
+        moved.send_request(machine_request()),
+    )
+    .await
+    .unwrap();
+    assert!(old.is_err() || old.unwrap().status() == StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_source_cannot_take_another_sources_address_or_revoke_it_with_a_failed_update() {
+    let (address, _backend, _) = backend().await;
+    let fixture = Fixture::new(Target::Loopback(address));
+    let machines = fixture.routes.machines();
+    let name = AppName::parse(NAME).unwrap();
+    let (mut container, _driver) = fixture.client(true).await;
+    assert_eq!(
+        bytes(send(&mut container, request("/echo", "before")).await).await,
+        "before"
+    );
+    assert!(
+        machines
+            .replace(vec![Registration {
+                certificate: fixture.authority.issue(&name).unwrap(),
+                name,
+                owner: "cloud:attempted-collision".into(),
+                target: Target::Loopback(address),
+            }])
+            .is_err()
+    );
+    machines.clear();
+    assert_eq!(
+        bytes(send(&mut container, request("/echo", "after")).await).await,
+        "after"
+    );
 }
 
 fn request(path: &str, bytes: impl Into<Bytes>) -> Request<Full<Bytes>> {
@@ -549,4 +811,184 @@ async fn ambiguous_hosts_and_oversized_headers_are_rejected_before_connecting_up
         assert!(String::from_utf8_lossy(&reply).starts_with(&format!("HTTP/1.1 {status}")));
     }
     assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 0);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread")]
+async fn one_https_address_serves_local_cloud_and_returned_apps_with_transfer_holds() {
+    use crate::app_routes::{Resource, Shared};
+    use futures_util::{SinkExt, StreamExt};
+    let private = tempfile::tempdir().unwrap();
+    let path = private.path().join("app-routes.json");
+    let shared = Shared::default();
+    let local = Resource::Local {
+        state_dir: None,
+        name: "web".into(),
+        created_at: 1,
+    };
+    let (local_address, _local_backend, _) = backend().await;
+    let legacy = shared
+        .load(path.clone())
+        .unwrap()
+        .local(&local, 8080, local_address.port(), 1)
+        .unwrap();
+    let feed = shared.named_apps();
+    let named = feed.subscribe().borrow()[0].name.clone();
+    let url = format!("https://{}/", named.as_str());
+    let (fixture, _containers, mut machines) = Fixture::machine_feed(feed.clone());
+    async fn ready(session: &mut crate::app_gateway::machines::Session, resource: &Resource) {
+        timeout(Duration::from_secs(2), async {
+            while !session
+                .state()
+                .apps
+                .iter()
+                .any(|app| &app.resource == resource)
+            {
+                assert!(session.changed().await);
+            }
+        })
+        .await
+        .unwrap();
+    }
+    let request = |message: &'static str| {
+        Request::builder()
+            .uri("/echo")
+            .header(header::HOST, named.as_str())
+            .body(Full::new(Bytes::from_static(message.as_bytes())))
+            .unwrap()
+    };
+    ready(&mut machines, &local).await;
+    let (mut browser, _driver) = fixture.client_named(true, named.as_str()).await;
+    assert_eq!(
+        bytes(send(&mut browser, request("local")).await).await,
+        "local"
+    );
+    assert_eq!(feed.ready_url(&legacy), Some(url.clone()));
+    shared
+        .load(path.clone())
+        .unwrap()
+        .hold(&local, "move")
+        .unwrap();
+    assert!(feed.ready_url(&legacy).is_none());
+    assert!(
+        timeout(
+            Duration::from_secs(2),
+            browser.send_request(request("held"))
+        )
+        .await
+        .unwrap()
+        .is_err()
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let expected_host = named.as_str().to_string();
+    let cloud_server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+        let mut request = Vec::new();
+        while let Some(message) = socket.next().await {
+            if let tokio_tungstenite::tungstenite::Message::Binary(bytes) = message.unwrap() {
+                request.extend_from_slice(&bytes);
+                if request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                    break;
+                }
+            }
+        }
+        assert!(
+            String::from_utf8_lossy(&request)
+                .to_ascii_lowercase()
+                .contains(&format!("host: {expected_host}\r\n"))
+        );
+        socket
+            .send(tokio_tungstenite::tungstenite::Message::Binary(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\ncloud"
+                    .to_vec()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        while let Some(message) = socket.next().await {
+            if message.is_err()
+                || matches!(
+                    message.unwrap(),
+                    tokio_tungstenite::tungstenite::Message::Close(_)
+                )
+            {
+                break;
+            }
+        }
+    });
+    let cloud = Resource::Cloud {
+        endpoint: endpoint.clone(),
+        account: "account".into(),
+        id: "machine".into(),
+    };
+    shared
+        .load(path.clone())
+        .unwrap()
+        .hand_off(&local, &cloud, "move")
+        .unwrap();
+    let (worker, cloud_resource, cloud_path) = (shared.clone(), cloud.clone(), path.clone());
+    let cloud_legacy = tokio::task::spawn_blocking(move || {
+        let client = smol_cloud::blocking::Client::new(smol_cloud::Credentials::new(
+            endpoint,
+            "owned-test-token",
+        ))
+        .unwrap()
+        .with_tenant("account")
+        .unwrap();
+        worker
+            .load(cloud_path)
+            .unwrap()
+            .cloud(&cloud_resource, 8080, &client)
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(cloud_legacy, legacy);
+    ready(&mut machines, &cloud).await;
+    assert_eq!(feed.ready_url(&legacy), Some(url.clone()));
+    let (mut cloud_browser, _cloud_driver) = fixture.client_named(true, named.as_str()).await;
+    assert_eq!(
+        bytes(send(&mut cloud_browser, request("cloud")).await).await,
+        "cloud"
+    );
+    shared
+        .load(path.clone())
+        .unwrap()
+        .hold(&cloud, "return")
+        .unwrap();
+    assert!(feed.ready_url(&legacy).is_none());
+    // The cloud connection remains owned by the browser; only the transfer hold
+    // can terminate the upstream while the returned machine is verified.
+    timeout(Duration::from_secs(2), cloud_server)
+        .await
+        .unwrap()
+        .unwrap();
+    let returned = Resource::Local {
+        state_dir: None,
+        name: "returned-web".into(),
+        created_at: 2,
+    };
+    shared
+        .load(path.clone())
+        .unwrap()
+        .hand_off(&cloud, &returned, "return")
+        .unwrap();
+    assert_eq!(
+        shared
+            .load(path)
+            .unwrap()
+            .local(&returned, 8080, local_address.port(), 2)
+            .unwrap(),
+        legacy
+    );
+    ready(&mut machines, &returned).await;
+    let (mut returned_browser, _returned_driver) = fixture.client_named(true, named.as_str()).await;
+    assert_eq!(
+        bytes(send(&mut returned_browser, request("returned")).await).await,
+        "returned"
+    );
+    assert_eq!(feed.ready_url(&legacy), Some(url));
 }

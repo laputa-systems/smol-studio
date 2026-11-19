@@ -1,4 +1,5 @@
 //! Durable state for moving saved cloud execution onto this computer.
+pub(crate) mod ports;
 use crate::{
     model::MachinePort,
     model::Operation,
@@ -97,10 +98,22 @@ pub struct Plan {
 impl Plan {
     pub fn validate(&self) -> Result<()> {
         crate::machine_transfer::validate_name(&self.local_name)?;
-        // VM execution cannot cross host architectures. Native Mac restore still
-        // needs its runtime implementation; do not pause a source we cannot run.
-        if !cfg!(all(target_os = "linux", target_arch = "x86_64")) || self.source.arch != "amd64" {
-            return Err("Returning saved cloud execution currently requires an x86-64 Linux computer and an amd64 machine.".into());
+        // Saved execution must match the native host; instruction emulation
+        // cannot translate a running VM's registers and device state.
+        let native_arch = match (std::env::consts::OS, std::env::consts::ARCH) {
+            ("linux", "x86_64") => "amd64",
+            ("macos", "aarch64") => "arm64",
+            _ => {
+                return Err(
+                    "Returning saved cloud execution is not yet supported on this computer.".into(),
+                );
+            }
+        };
+        if self.source.arch != native_arch {
+            return Err(format!(
+                "This computer can restore {native_arch} execution, but the cloud machine is {}. Saved execution requires a computer with the same architecture.",
+                self.source.arch
+            ));
         }
         let mut guests = self.ports.iter().map(|p| p.guest).collect::<Vec<_>>();
         let mut expected = self.source.ports.clone();

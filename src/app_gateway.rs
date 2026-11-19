@@ -9,6 +9,7 @@ pub mod desktop;
 pub mod discovery;
 #[cfg(unix)]
 pub mod engine;
+pub mod machines;
 pub mod proxy;
 pub mod routes;
 #[cfg(unix)]

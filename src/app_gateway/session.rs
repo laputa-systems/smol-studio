@@ -22,8 +22,18 @@ pub struct Session {
     state: watch::Receiver<State>,
     refresh: Arc<Notify>,
     credential_retry: CredentialRetry,
+    selection: watch::Sender<Option<Client>>,
 }
 impl Session {
+    pub fn select(&self, client: Option<Client>) {
+        self.selection.send_if_modified(|selected| {
+            if selected.as_ref().map(Client::socket) == client.as_ref().map(Client::socket) {
+                return false;
+            }
+            *selected = client;
+            true
+        });
+    }
     pub fn state(&self) -> State {
         self.state.borrow().clone()
     }
@@ -36,50 +46,81 @@ impl Session {
     }
 }
 
+#[cfg(test)]
 pub(super) fn create(
     client: Client,
     signer: Signer,
     routes: Routes,
     wake: impl Fn() + Send + Sync + 'static,
 ) -> (Session, impl Future<Output = ()> + Send + 'static) {
+    create_dynamic(Some(client), signer, routes, wake)
+}
+
+pub(super) fn create_dynamic(
+    client: Option<Client>,
+    signer: Signer,
+    routes: Routes,
+    wake: impl Fn() + Send + Sync + 'static,
+) -> (Session, impl Future<Output = ()> + Send + 'static) {
     let (state, receiver) = watch::channel(State::default());
+    let (selection, mut selected) = watch::channel(client);
     let refresh = Arc::new(Notify::new());
     let session = Session {
         state: receiver,
         refresh: refresh.clone(),
         credential_retry: signer.credential_retry(),
+        selection: selection.clone(),
     };
     let worker = async move {
+        // Observers may be dropped while the desktop still owns the gateway.
+        let _selection = selection;
         let mut catalog = Catalog::new(signer, routes.clone());
-        let mut backoff = Duration::from_secs(1);
         loop {
-            let result = match client.events().await {
-                Ok(mut events) => {
-                    connected(
-                        &client,
-                        &mut events,
-                        &mut catalog,
-                        &routes,
-                        &state,
-                        &refresh,
-                        &wake,
-                        &mut backoff,
-                    )
-                    .await
+            let client = selected.borrow_and_update().clone();
+            let discovery = async {
+                let Some(client) = client else {
+                    std::future::pending::<()>().await;
+                    return;
+                };
+                let mut backoff = Duration::from_secs(1);
+                loop {
+                    let result = match client.events().await {
+                        Ok(mut events) => {
+                            connected(
+                                &client,
+                                &mut events,
+                                &mut catalog,
+                                &routes,
+                                &state,
+                                &refresh,
+                                &wake,
+                                &mut backoff,
+                            )
+                            .await
+                        }
+                        Err(error) => Err(error),
+                    };
+                    catalog.clear();
+                    state.send_replace(State {
+                        problem: result.err().map(|e| e.to_string()),
+                        ..State::default()
+                    });
+                    wake();
+                    tokio::select! {
+                        _ = tokio::time::sleep(backoff) => {},
+                        _ = refresh.notified() => {},
+                    }
+                    backoff = (backoff * 2).min(Duration::from_secs(30));
                 }
-                Err(error) => Err(error),
             };
-            catalog.clear();
-            state.send_replace(State {
-                problem: result.err().map(|e| e.to_string()),
-                ..State::default()
-            });
-            wake();
             tokio::select! {
-                _ = tokio::time::sleep(backoff) => {},
-                _ = refresh.notified() => {},
+                biased;
+                _ = selected.changed() => {},
+                _ = discovery => {},
             }
-            backoff = (backoff * 2).min(Duration::from_secs(30));
+            catalog.clear();
+            state.send_replace(State::default());
+            wake();
         }
     };
     (session, worker)

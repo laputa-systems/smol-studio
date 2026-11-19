@@ -7,6 +7,9 @@ impl Backend {
         // Only the durable pre-restore stages prove that cloud execution was
         // never requested. A missing machine ID alone is not that proof.
         let (journal, mut record) = Journal::load(self.transfer_root.clone(), id)?;
+        if record.recovered_local_backup {
+            return self.recover_local_backup(id);
+        }
         if !record.can_keep_local() {
             return Err(
                 "A cloud restore may already exist. Inspect both copies before resuming locally."
@@ -30,11 +33,18 @@ impl Backend {
         Ok(Event::MoveFinished(Box::new(record)))
     }
 
-    fn keep_local_stages(&mut self, journal: &Journal, record: &mut Record) -> Result<()> {
-        let _hold = self
+    pub(super) fn keep_local_stages(
+        &mut self,
+        journal: &Journal,
+        record: &mut Record,
+    ) -> Result<()> {
+        let hold = self
             .apps
             .hold_local(&record.plan.runtime, &record.plan.source.name)?;
         self.hold_move_apps(record)?;
+        if record.recovered_local_backup {
+            self.hold_backup_apps(record)?;
+        }
         let running = local_state(record)?;
         record.kept_local = true;
         record.stopped = true;
@@ -62,7 +72,15 @@ impl Backend {
             &record.plan.source.name,
             record.plan.source.created_at,
         )?;
+        if record.recovered_local_backup {
+            super::local_backup::verify_backup_execution(record)?;
+            self.finish_backup_apps(record, &source)?;
+        }
         self.apps()?.release(&source, &record.id)?;
+        drop(hold);
+        if record.recovered_local_backup {
+            self.activate_backup_apps(record, &source)?;
+        }
         record.stage = "Running locally".into();
         journal.save(record)
     }

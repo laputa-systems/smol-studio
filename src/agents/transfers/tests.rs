@@ -95,6 +95,37 @@ fn agent_history_does_not_export_runtime_paths_or_checkpoint_metadata() {
 }
 
 #[test]
+fn local_backup_agent_action_and_status_distinguish_intent_from_completed_recovery() {
+    assert!(matches!(
+        parse(
+            "studio_transfer",
+            json!({"account":"team","id":"move-owned","action":"recover_local_backup"})
+        )
+        .unwrap(),
+        Transfer::Saved {
+            action: Action::RecoverLocalBackup,
+            ..
+        }
+    ));
+    let mut saved = record();
+    let TransferRecord::ToCloud(r) = &mut saved else {
+        unreachable!()
+    };
+    r.recovered_local_backup = true;
+    r.kept_local = true;
+    r.stage = "Resuming locally".into();
+    r.error = Some("Resume reply lost".into());
+    assert_eq!(value(&saved)["local_backup_recovery_started"], true);
+    assert_eq!(value(&saved)["local_backup_recovered"], false);
+    let TransferRecord::ToCloud(r) = &mut saved else {
+        unreachable!()
+    };
+    r.stage = "Running locally".into();
+    r.error = None;
+    assert_eq!(value(&saved)["local_backup_recovered"], true);
+}
+
+#[test]
 fn history_diagnostics_cannot_overflow_the_agent_frame() {
     let text = "\u{0001}".repeat(2 * 1024 * 1024);
     let history = History {

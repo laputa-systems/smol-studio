@@ -17,11 +17,13 @@ pub(super) struct View {
     pub record: Option<Record>,
     pub recovery: Option<Recovery>,
     pub stage: String,
+    pub upload_progress: Option<(u64, u64)>,
     pub error: Option<String>,
     pub history_open: bool,
     pub history: Option<History>,
     pub stop_requested: bool,
     pub confirm_remove: bool,
+    pub confirm_backup: bool,
     revealed_error: Option<String>,
 }
 impl View {
@@ -168,6 +170,20 @@ impl CloudView {
                         }
                         if let Some(record) = &view.record {
                             draw_record(ui, record);
+                            if record.complete && let Some(id) = &record.machine_id {
+                                let requests = record.plan.source.cloud_ports().unwrap_or_default().into_iter().map(|guest| smol_studio::app_routes::Request::Cloud {
+                                    tenant: Some(record.plan.account.clone()),
+                                    id: id.clone(),
+                                    guest,
+                                }).collect::<Vec<_>>();
+                                if !requests.is_empty() {
+                                    let available = self.transfer_account_matches(&record.plan.endpoint, &record.plan.account);
+                                    self.transfer_app_access(ui, requests, available);
+                                    if !available {
+                                        ui.label(format!("Connect the original {} account to open these cloud apps.", record.plan.account_label));
+                                    }
+                                }
+                            }
                             if reveal_error && record.error.is_some() {
                                 ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                             }
@@ -198,11 +214,22 @@ impl CloudView {
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.label(if view.stop_requested {
-                                "Stopping upload…"
+                                if view.stage == "Uploading saved execution" {
+                                    "Stopping upload…"
+                                } else {
+                                    "Stopping move…"
+                                }
                             } else {
                                 &view.stage
                             });
                         });
+                        if view.stage == "Uploading saved execution"
+                            && let Some((bytes, total)) = view.upload_progress
+                            && total > 0
+                        {
+                            ui.add(egui::ProgressBar::new((bytes as f64 / total as f64).clamp(0.0, 1.0) as f32)
+                                .text(format!("{:.1} / {:.1} MiB", bytes as f64 / 1_048_576.0, total as f64 / 1_048_576.0)));
+                        }
                     }
                     if let Some(error) = &view.error {
                         ui.push_id("transfer-request-error", |ui| {
@@ -225,8 +252,15 @@ impl CloudView {
             ui.separator();
             ui.add_space(8.0);
             if !view.history_open && !view.busy && let Some(record) = &view.record {
-                let keep_local = record.can_keep_local() && !recovered_locally(record);
+                let keep_local = record.can_keep_local() && !record.recovered_local_backup && !recovered_locally(record);
                 let continue_cloud = view.recovery.as_ref().is_some_and(|r| r.continuation.is_some());
+                let backup = view.recovery.as_ref().is_some_and(|r| r.can_recover_local_backup)
+                    || record.recovered_local_backup && !recovered_locally(record);
+                if backup {
+                    recovery_action = backup_recovery_controls(ui, record, &mut view.confirm_backup,
+                        !self.pending && (record.recovered_local_backup || self.signed_in()));
+                    ui.add_space(8.0);
+                }
                 if keep_local || continue_cloud {
                     ui.horizontal(|ui| {
                         if keep_local && ui.add_enabled(!self.pending, egui::Button::new("Keep running locally"))
@@ -252,9 +286,9 @@ impl CloudView {
                     history_page = Some(0);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if view.busy && view.stage == "Uploading saved execution" {
+                    if view.busy && matches!(view.stage.as_str(), "Preparing move…" | "Preparing move to cloud" | "Uploading saved execution") {
                         stop = ui
-                            .add_enabled(!view.stop_requested, egui::Button::new("Stop upload"))
+                            .add_enabled(!view.stop_requested, egui::Button::new(if view.stage == "Uploading saved execution" { "Stop upload" } else { "Cancel move" }))
                             .clicked();
                         return;
                     }
@@ -422,6 +456,14 @@ fn draw_history(ui: &mut egui::Ui, history: &History, enabled: bool) -> Option<S
                         });
                         ui.label(format!("{direction} · {destination}"));
                         ui.label(match record {
+                            TransferRecord::ToCloud(r)
+                                if r.recovered_local_backup && recovered_locally(r) =>
+                            {
+                                "Local backup recovered"
+                            }
+                            TransferRecord::ToCloud(r) if r.recovered_local_backup => {
+                                "Local backup recovery incomplete"
+                            }
                             TransferRecord::ToCloud(r) if recovered_locally(r) => "Kept locally",
                             TransferRecord::ToCloud(r) if r.kept_local => {
                                 "Local recovery incomplete"
@@ -459,8 +501,47 @@ fn recovered_locally(record: &Record) -> bool {
     record.kept_local && record.stage == "Running locally" && record.error.is_none()
 }
 
+fn backup_recovery_controls(
+    ui: &mut egui::Ui,
+    record: &Record,
+    confirm: &mut bool,
+    enabled: bool,
+) -> Option<Action> {
+    let mut action = None;
+    if record.recovered_local_backup {
+        if ui
+            .add_enabled(enabled, egui::Button::new("Retry local backup recovery"))
+            .clicked()
+        {
+            action = Some(Action::RecoverLocalBackup(record.id.clone()));
+        }
+    } else if *confirm {
+        design::card(ui.ctx()).show(ui, |ui| {
+            ui.label(design::heading("Recover the earlier local copy?", 14.0));
+            ui.label(format!("{} will resume from the checkpoint taken before this move. Changes made later in cloud are not included.", record.plan.source.name));
+            ui.label("Studio will confirm that cloud execution has ended before recovering this copy and its saved app addresses.");
+            ui.horizontal(|ui| {
+                if ui.add_enabled(enabled, design::primary(ui, "Recover local backup")).clicked() {
+                    action = Some(Action::RecoverLocalBackup(record.id.clone()));
+                    *confirm = false;
+                }
+                if ui.button("Cancel").clicked() { *confirm = false; }
+            });
+        });
+    } else if ui
+        .add_enabled(enabled, egui::Button::new("Recover local backup…"))
+        .clicked()
+    {
+        *confirm = true;
+    }
+    action
+}
+
 fn plan_explanation(record: Option<&Record>) -> &'static str {
     match record {
+        Some(record) if record.recovered_local_backup => {
+            "This recovery uses the local checkpoint saved before the cloud move; later cloud changes are not included."
+        }
         Some(record) if record.kept_local => {
             "This move was abandoned and cannot start a cloud machine."
         }
@@ -525,7 +606,11 @@ fn draw_plan(ui: &mut egui::Ui, plan: &mut Plan, recorded: bool, busy: bool, exp
 fn draw_record(ui: &mut egui::Ui, record: &Record) {
     ui.add_space(12.0);
     ui.label(design::heading(
-        if recovered_locally(record) {
+        if record.recovered_local_backup && recovered_locally(record) {
+            "Local backup recovered"
+        } else if record.recovered_local_backup {
+            "Local backup recovery needs attention"
+        } else if recovered_locally(record) {
             "Kept locally"
         } else if record.kept_local {
             "Local recovery incomplete"
@@ -544,41 +629,20 @@ fn draw_record(ui: &mut egui::Ui, record: &Record) {
         ui.label(format!("Last saved step: {}", record.stage));
     }
     if record.kept_local {
-        ui.label(if recovered_locally(record) {
+        ui.label(if record.recovered_local_backup && !recovered_locally(record) {
+            "Local backup recovery did not finish. Check status, then retry local backup recovery."
+        } else if recovered_locally(record) {
             "Local recovery completed. Check status for the machine's current state."
         } else {
             "The cloud move was abandoned, but local recovery did not finish. Check status, then retry Keep running locally."
         });
-        if record.checkpoint_id.is_some() && !record.upload_removed {
+        if record.can_remove_upload() {
             ui.label("The saved cloud upload remains available for removal.");
         }
     } else if record.upload_removed {
         ui.label("The local saved execution was kept. Choose Keep running locally to resume it and restore its app addresses.");
     } else if record.stopped {
         ui.label("Saved resources are retained. Check status before continuing or removing the cloud upload.");
-    }
-    if record.complete && !record.plan.source.port_mappings.is_empty() {
-        ui.add_space(12.0);
-        let endpoints: Vec<_> = record
-            .app_url
-            .as_deref()
-            .and_then(smol_studio::app_access::Endpoint::cloud)
-            .into_iter()
-            .collect();
-        crate::app_access_ui::show(
-            ui,
-            "Smol Cloud",
-            true,
-            &endpoints,
-            "Cloud has not provided a browser URL. Open the machine in Machines to check app access.",
-        );
-        ui.label(
-            RichText::new(
-                "Private apps may ask you to sign in with this cloud account in your browser.",
-            )
-            .size(12.0)
-            .color(design::palette(ui).muted),
-        );
     }
     if let Some(id) = &record.machine_id {
         design::property(ui, "Cloud machine", id);
@@ -615,6 +679,99 @@ fn draw_recovery(ui: &mut egui::Ui, recovery: &Recovery) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_backup_recovery_requires_review_and_an_explicit_click() {
+        let record: Record = serde_json::from_value(serde_json::json!({
+            "id":"move-owned", "plan": {
+                "runtime":{"executable":"unused-cli","state_dir":null},
+                "source":{"name":"dev","created_at":42,"pid":17,"state":"running","cpus":1,"memory_mib":512,"branchable":false,"mounts":0,"image":null},
+                "account":"team","account_label":"Team","endpoint":"https://unused.invalid","cloud_name":"dev","outbound":false
+            },"stage":"Running in cloud","checkpoint_file":null,"checkpoint_id":"ckpt-owned","machine_id":"mach-owned","complete":true,"error":null
+        })).unwrap();
+        let ctx = egui::Context::default();
+        let mut confirm = false;
+        let frame = |confirm: &mut bool, enabled, events| {
+            let mut action = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(640.0, 480.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |root| {
+                    egui::CentralPanel::default().show(root, |ui| {
+                        ui.set_max_width(480.0);
+                        action = backup_recovery_controls(ui, &record, confirm, enabled);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            fn texts(shape: &egui::Shape, rows: &mut Vec<(String, egui::Pos2)>) {
+                match shape {
+                    egui::Shape::Text(s) => {
+                        rows.push((s.galley.job.text.clone(), s.pos + s.galley.size() / 2.0))
+                    }
+                    egui::Shape::Vec(shapes) => {
+                        for s in shapes {
+                            texts(s, rows)
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut rows = vec![];
+            for shape in output.shapes {
+                texts(&shape.shape, &mut rows);
+            }
+            (action, rows)
+        };
+        let click = |pos| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+        let (_, rows) = frame(&mut confirm, true, vec![]);
+        let initial = rows
+            .iter()
+            .find(|(text, _)| text == "Recover local backup…")
+            .unwrap()
+            .1;
+        assert!(frame(&mut confirm, true, click(initial)).0.is_none());
+        assert!(confirm);
+        let (_, rows) = frame(&mut confirm, true, vec![]);
+        assert!(
+            rows.iter()
+                .any(|(text, _)| text.contains("Changes made later in cloud are not included"))
+        );
+        let recover = rows
+            .iter()
+            .find(|(text, _)| text == "Recover local backup")
+            .unwrap()
+            .1;
+        assert!(frame(&mut confirm, false, click(recover)).0.is_none());
+        assert!(confirm);
+        // Publish the enabled hit-test region before the next input frame.
+        frame(&mut confirm, true, vec![]);
+        let (action, _) = frame(&mut confirm, true, click(recover));
+        assert!(matches!(action,Some(Action::RecoverLocalBackup(id)) if id=="move-owned"));
+        assert!(!confirm);
+    }
 
     #[test]
     fn signed_out_local_status_is_clickable_and_failed_recovery_is_not_shown_as_complete() {

@@ -91,8 +91,10 @@ pub(super) fn install(home: &Path, generated: &Path) -> Result<(), String> {
     let lock = options
         .open(ssh.join(".smol-studio.lock"))
         .map_err(|e| e.to_string())?;
-    fs2::FileExt::try_lock_exclusive(&lock)
-        .map_err(|_| "Another editor connection is being prepared; try again.")?;
+    let _lock = crate::shell_tools::LockedFile::new(
+        lock,
+        "Another editor connection is being prepared; try again.",
+    )?;
     let entry = ssh.join("config");
     // Follow a user's dotfiles symlink without replacing the symlink itself.
     let path = match fs::symlink_metadata(&entry) {
