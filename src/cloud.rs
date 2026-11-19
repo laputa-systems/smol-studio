@@ -1119,7 +1119,8 @@ impl CloudWorker {
     pub fn transfer_can_stop(&self) -> bool {
         self.transfer_cancel.lock().unwrap().is_some()
     }
-    /// Stop this upload only; future operations receive a fresh token.
+    /// Stop this transfer's cancellable network operation, including preflight;
+    /// future operations receive a fresh token.
     pub fn stop_transfer_upload(&self) {
         if let Some(token) = self.transfer_cancel.lock().unwrap().as_ref() {
             token.cancel();

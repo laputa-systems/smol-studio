@@ -32,6 +32,64 @@ pub struct Source {
     #[serde(default)]
     pub port_mappings: Vec<crate::model::MachinePort>,
 }
+
+/// Read-only engine observation, including the host process incarnation.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct CheckpointRequirements {
+    name: String,
+    created_at: u64,
+    pid: Option<u32>,
+    pid_start_time: Option<u64>,
+    architecture: String,
+    engine_version: String,
+    format_version: u32,
+    device_profile: String,
+    cpus: u16,
+    memory_mib: u64,
+}
+
+impl CheckpointRequirements {
+    pub fn cloud(&self) -> smol_cloud::types::CheckpointRequirements {
+        smol_cloud::types::CheckpointRequirements {
+            architecture: self.architecture.clone(),
+            engine_version: self.engine_version.clone(),
+            format_version: self.format_version,
+            device_profile: self.device_profile.clone(),
+        }
+    }
+}
+
+pub fn checkpoint_requirements(
+    runtime: &Runtime,
+    source: &Source,
+) -> Result<CheckpointRequirements> {
+    let bytes = capture(
+        &mut runtime.command_args([
+            "machine", "checkpoint-requirements", "--local", "--name", &source.name,
+        ].into_iter().map(Into::into).collect())?,
+        Duration::from_secs(10),
+        64 * 1024,
+        &AtomicBool::new(false),
+    ).map_err(|error| format!("Cannot check whether this environment can move to Cloud. Update the bundled Smol runtime if needed. Local work is still running.\n{error}"))?;
+    let requirements: CheckpointRequirements = serde_json::from_slice(&bytes).map_err(
+        |_| "The runtime did not return checkpoint requirements. Local work is still running.",
+    )?;
+    if requirements.name != source.name
+        || requirements.created_at != source.created_at
+        || requirements.pid != source.pid
+        || requirements.pid.is_none_or(|pid| pid == 0)
+        || requirements.pid_start_time.is_none_or(|start| start == 0)
+        || requirements.cpus != source.cpus
+        || requirements.memory_mib != source.memory_mib
+        || requirements.format_version == 0
+        || !matches!(requirements.architecture.as_str(), "arm64" | "amd64")
+        || requirements.engine_version.is_empty()
+        || requirements.device_profile.is_empty()
+    {
+        return Err("The local environment changed or its checkpoint requirements could not be verified. Review the move again; local work has not been paused.".into());
+    }
+    Ok(requirements)
+}
 impl Source {
     pub fn cloud_ports(&self) -> Result<Vec<u16>> {
         let mut ports = Vec::new();

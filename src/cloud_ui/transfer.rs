@@ -214,7 +214,11 @@ impl CloudView {
                         ui.horizontal(|ui| {
                             ui.spinner();
                             ui.label(if view.stop_requested {
-                                "Stopping upload…"
+                                if view.stage == "Uploading saved execution" {
+                                    "Stopping upload…"
+                                } else {
+                                    "Stopping move…"
+                                }
                             } else {
                                 &view.stage
                             });
@@ -282,9 +286,9 @@ impl CloudView {
                     history_page = Some(0);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if view.busy && view.stage == "Uploading saved execution" {
+                    if view.busy && matches!(view.stage.as_str(), "Preparing move…" | "Preparing move to cloud" | "Uploading saved execution") {
                         stop = ui
-                            .add_enabled(!view.stop_requested, egui::Button::new("Stop upload"))
+                            .add_enabled(!view.stop_requested, egui::Button::new(if view.stage == "Uploading saved execution" { "Stop upload" } else { "Cancel move" }))
                             .clicked();
                         return;
                     }

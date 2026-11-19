@@ -181,6 +181,66 @@ fn offload_signin_keeps_the_environment_and_cancellation_prevents_a_late_review(
         .unwrap();
     view.logic(&ctx, false);
     assert!(view.transfer.upload_progress.is_none());
+
+    // Compatibility checks happen before a journal/upload exists. Their stop
+    // control must already be usable and a refusal must preserve the account.
+    for stage in ["Preparing move…", "Preparing move to cloud"] {
+        view.transfer = View {
+            open: true,
+            busy: true,
+            stage: stage.into(),
+            ..Default::default()
+        };
+        view.pending = true;
+        view.mutation = true;
+        view.valid = true;
+        render(&ctx, &mut view, vec![]);
+        let labels = render(&ctx, &mut view, vec![]);
+        let cancel = labels
+            .iter()
+            .find(|(label, _)| label == "Cancel move")
+            .unwrap()
+            .1
+            .center();
+        assert!(!labels.iter().any(|(label, _)| label == "Stop upload"));
+        for pressed in [true, false] {
+            render(
+                &ctx,
+                &mut view,
+                vec![
+                    egui::Event::PointerMoved(cancel),
+                    egui::Event::PointerButton {
+                        pos: cancel,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert!(view.transfer.stop_requested);
+        let labels = render(&ctx, &mut view, vec![]);
+        assert!(labels.iter().any(|(label, _)| label == "Stopping move…"));
+        events
+            .send(Event::Error(
+                "Move stopped. Local work has not been paused.".into(),
+            ))
+            .unwrap();
+        view.logic(&ctx, false);
+        assert!(!view.pending && !view.mutation && !view.transfer.busy);
+        assert!(!view.transfer.stop_requested);
+        assert!(
+            view.valid,
+            "transfer failure must not invalidate the selected account"
+        );
+        assert!(
+            view.transfer
+                .error
+                .as_deref()
+                .unwrap()
+                .contains("has not been paused")
+        );
+    }
 }
 
 fn render(

@@ -263,6 +263,9 @@ impl CloudView {
             let opening_app = self.opening_app.take();
             let mutated = self.mutation;
             let transferring = std::mem::take(&mut self.transfer.busy);
+            if transferring {
+                self.transfer.stop_requested = false;
+            }
             let creating = std::mem::take(&mut self.creating);
             self.pending = false;
             self.loading_logs = false;
@@ -456,7 +459,11 @@ impl CloudView {
                     }
                     self.error = Some(e);
                     self.device = None;
-                    self.valid = false;
+                    // A local transfer refusal or cancellation does not revoke
+                    // account access; every retry checks that access again.
+                    if !transferring && !returning {
+                        self.valid = false;
+                    }
                     if creating {
                         self.refresh();
                     }

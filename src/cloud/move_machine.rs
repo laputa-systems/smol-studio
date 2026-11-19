@@ -135,7 +135,7 @@ impl Backend {
             .ok_or("This sign-in has no destination account.")?;
         transfer::check_cli(&runtime, &name)?;
         let source = transfer::source(&runtime, &name)?;
-        Ok(Event::MovePrepared(Box::new(Plan {
+        let plan = Plan {
             runtime,
             source,
             account,
@@ -143,7 +143,36 @@ impl Backend {
             endpoint: self.endpoint.clone(),
             cloud_name: name,
             outbound: false,
-        })))
+        };
+        self.check_move_destination(&plan, &smol_cloud::blocking::StreamCancel::new())?;
+        Ok(Event::MovePrepared(Box::new(plan)))
+    }
+
+    fn check_move_destination(
+        &mut self,
+        plan: &Plan,
+        cancel: &smol_cloud::blocking::StreamCancel,
+    ) -> Result<transfer::CheckpointRequirements> {
+        if cancel.is_cancelled() {
+            return Err("Move stopped. Local work has not been paused.".into());
+        }
+        if transfer::source(&plan.runtime, &plan.source.name)? != plan.source {
+            return Err("The source machine changed after review. Review the move again.".into());
+        }
+        let requirements = transfer::checkpoint_requirements(&plan.runtime, &plan.source)?;
+        self.transfer_client(plan)?
+            .check_checkpoint_format_cancellable(&requirements.cloud(), cancel)
+            .map_err(|error| format!("Cloud could not confirm it can restore this environment. Local work has not been paused.\n{}", cloud_error(error)))?;
+        if cancel.is_cancelled() {
+            return Err("Move stopped. Local work has not been paused.".into());
+        }
+        if transfer::checkpoint_requirements(&plan.runtime, &plan.source)? != requirements {
+            return Err(
+                "The source machine changed during the compatibility check. Review the move again."
+                    .into(),
+            );
+        }
+        Ok(requirements)
     }
     #[cfg(all(test, unix))]
     pub(super) fn move_machine(
@@ -183,6 +212,7 @@ impl Backend {
             return Err("Destination account access changed. Review the move again.".into());
         }
         require_move_protocol(&identity)?;
+        let requirements = self.check_move_destination(&plan, cancel)?;
         if self
             .transfer_client(&plan)?
             .machines()
@@ -200,7 +230,14 @@ impl Backend {
             transfer::TransferRecord::ToCloud(Box::new(record.clone())),
             "Preparing move to cloud",
         );
-        let result = self.move_stages(&mut record, &journal, report, upload_progress, cancel);
+        let result = self.move_stages(
+            &mut record,
+            &journal,
+            report,
+            upload_progress,
+            cancel,
+            &requirements,
+        );
         if let Err(error) = result {
             record.error = Some(error);
             if let Err(save) = journal.save(&record) {
@@ -240,13 +277,25 @@ impl Backend {
         report: &mut dyn FnMut(String),
         upload_progress: &mut dyn FnMut(u64, u64),
         cancel: &smol_cloud::blocking::StreamCancel,
+        requirements: &transfer::CheckpointRequirements,
     ) -> Result<()> {
         if stop_requested(record, journal, cancel)? {
             return Ok(());
         }
         record.boot_id = Some(transfer::execution_identity(&record.plan)?);
+        if stop_requested(record, journal, cancel)? {
+            return Ok(());
+        }
+        if transfer::checkpoint_requirements(&record.plan.runtime, &record.plan.source)?
+            != *requirements
+        {
+            return Err("The source machine changed before pausing. Review the move again.".into());
+        }
         journal.save(record)?;
         stage(record, journal, report, "Pausing local execution")?;
+        if stop_requested(record, journal, cancel)? {
+            return Ok(());
+        }
         self.hold_move_apps(record)?;
         let path = match transfer::pause(&record.plan) {
             Ok(path) => path,

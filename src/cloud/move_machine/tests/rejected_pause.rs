@@ -10,7 +10,11 @@ fn rejected_pause_preserves_the_http_bookmark_across_studio_restart() {
         (200, "after-restart".into()),
     ]);
     let host = reqwest::Url::parse(&upstream).unwrap().port().unwrap();
-    let (url, requests, join) = server(vec![(200, identity("t-team")), (200, "[]".into())]);
+    let (url, requests, join) = server(vec![
+        (200, identity("t-team")),
+        format_supported(),
+        (200, "[]".into()),
+    ]);
     let mut plan = fixture(root.path(), &url);
     let mut profile: Value =
         serde_json::from_slice(&fs::read(root.path().join("status.json")).unwrap()).unwrap();
@@ -76,14 +80,13 @@ fn rejected_pause_preserves_the_http_bookmark_across_studio_restart() {
     assert_eq!(app_requests.try_iter().count(), 2);
     join.join().unwrap();
     let requests: Vec<_> = requests.try_iter().collect();
-    assert_eq!(requests.len(), 2);
-    assert!(requests.iter().all(|r| r.starts_with("GET ")));
+    assert_eq!(requests.len(), 3);
+    assert!(requests.iter().all(|r| is_read_request(r)));
     let commands = fs::read_to_string(root.path().join("commands")).unwrap();
-    assert!(
-        commands
-            .lines()
-            .all(|c| matches!(c, "status" | "ls" | "exec" | "pause"))
-    );
+    assert!(commands.lines().all(|c| matches!(
+        c,
+        "status" | "ls" | "exec" | "pause" | "checkpoint-requirements"
+    )));
     assert_eq!(commands.lines().filter(|c| *c == "pause").count(), 1);
 }
 
@@ -98,7 +101,11 @@ fn ambiguous_pause_or_changed_source_keeps_apps_held_without_starting_or_resumin
         "changed-after-exec",
     ] {
         let root = tempfile::tempdir().unwrap();
-        let (url, requests, join) = server(vec![(200, identity("t-team")), (200, "[]".into())]);
+        let (url, requests, join) = server(vec![
+            (200, identity("t-team")),
+            format_supported(),
+            (200, "[]".into()),
+        ]);
         let plan = fixture(root.path(), &url);
         let mut profile: Value =
             serde_json::from_slice(&fs::read(root.path().join("status.json")).unwrap()).unwrap();
@@ -145,12 +152,12 @@ fn ambiguous_pause_or_changed_source_keeps_apps_held_without_starting_or_resumin
         assert!(result.checkpoint_id.is_none());
         assert!(result.machine_id.is_none());
         join.join().unwrap();
-        assert_eq!(requests.try_iter().count(), 2);
+        assert_eq!(requests.try_iter().count(), 3);
         let commands = fs::read_to_string(root.path().join("commands")).unwrap();
         assert!(
             commands
                 .lines()
-                .all(|c| matches!(c, "status" | "exec" | "pause")),
+                .all(|c| matches!(c, "status" | "exec" | "pause" | "checkpoint-requirements")),
             "{case}: {commands}"
         );
         assert_eq!(commands.lines().filter(|c| *c == "pause").count(), 1);
