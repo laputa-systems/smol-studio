@@ -21,6 +21,89 @@ const ARCH: &str = if cfg!(target_arch = "aarch64") {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod native;
 
+#[test]
+fn ordinary_start_and_resume_cannot_revive_a_returned_cloud_copy() {
+    let server = Server::new();
+    let root = tempfile::tempdir().unwrap();
+    let mut backend = backend(&server.url);
+    let mut record = Record::new(plan(root.path(), &server.url));
+    record.phase = Phase::Complete;
+    let journal = Journal::create(&backend.transfer_root, &mut record).unwrap();
+    for phase in [
+        Phase::Complete,
+        Phase::Starting,
+        Phase::Downloading,
+        Phase::Pausing,
+    ] {
+        record.phase = phase;
+        journal.save(&record).unwrap();
+        for action in [MachineAction::Resume, MachineAction::Start] {
+            let error = backend
+                .act(Action::Machine {
+                    tenant: Some("team".into()),
+                    id: "mach-work".into(),
+                    action,
+                })
+                .err()
+                .expect("retained cloud copy was started");
+            assert!(error.contains(&record.id), "{error}");
+        }
+    }
+    assert_eq!(server.count("POST "), 0);
+    assert_eq!(server.count("GET /v1/me "), 8);
+    assert_eq!(server.count("GET /v1/machines/mach-work "), 8);
+    assert!(
+        backend
+            .check_retained_cloud_start(Some("other-team"), "mach-work")
+            .is_ok()
+    );
+    assert!(
+        backend
+            .check_retained_cloud_start(Some("team"), "other-machine")
+            .is_ok()
+    );
+    record.phase = Phase::Reviewed;
+    journal.save(&record).unwrap();
+    assert!(
+        backend
+            .check_retained_cloud_start(Some("team"), "mach-work")
+            .is_ok()
+    );
+}
+
+#[test]
+fn retained_cloud_checks_resolve_default_account_and_distinguish_replacement() {
+    let server = Server::new();
+    let root = tempfile::tempdir().unwrap();
+    let mut backend = backend(&server.url);
+    let mut record = Record::new(plan(root.path(), &server.url));
+    record.phase = Phase::Complete;
+    let journal = Journal::create(&backend.transfer_root, &mut record).unwrap();
+    assert!(
+        backend
+            .check_retained_cloud_start(None, "mach-work")
+            .unwrap_err()
+            .contains(&record.id)
+    );
+    record.plan.account = "other-team".into();
+    journal.save(&record).unwrap();
+    assert!(
+        backend
+            .check_retained_cloud_start(None, "mach-work")
+            .is_ok()
+    );
+    assert_eq!(server.count("GET /v1/machines/mach-work "), 1);
+    record.plan.account = "team".into();
+    record.plan.source.created_at = "older-machine".into();
+    journal.save(&record).unwrap();
+    assert!(
+        backend
+            .check_retained_cloud_start(Some("team"), "mach-work")
+            .is_ok()
+    );
+    assert_eq!(server.count("POST "), 0);
+}
+
 fn machine() -> Value {
     json!({"id":"mach-work","name":"work","createdAt":"original","arch":ARCH,"state":"started",
         "resources":{"cpus":1,"memoryMb":512},"ports":[{"port":8080}],"env":{"SECRET":"never-save"},"labels":{}})
@@ -96,7 +179,10 @@ impl Server {
                         json!({"subject":"test","tenantId":"team","tenantName":"Team","tenantStatus":"active","scopes":["machine:read","machine:create"]}).to_string()
                     } else if line.starts_with("GET /v1/machines/mach-work/pause ") {
                         state.lock().unwrap().to_string()
-                    } else if line.starts_with("GET /v1/machines/mach-work ") {
+                    } else if line.starts_with("GET /v1/machines/mach-work ")
+                        || line.starts_with("POST /v1/machines/mach-work/resume ")
+                        || line.starts_with("POST /v1/machines/mach-work/start?")
+                    {
                         machine.to_string()
                     } else if line.starts_with("POST /v1/machines/mach-work/pause ") {
                         "{}".into()

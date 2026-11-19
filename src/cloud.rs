@@ -799,6 +799,9 @@ impl Backend {
                 })
             }
             Action::Machine { tenant, id, action } => {
+                if matches!(action, MachineAction::Start | MachineAction::Resume) {
+                    self.check_retained_cloud_start(tenant.as_deref(), &id)?;
+                }
                 self.select_app_account(tenant.as_deref())?;
                 if matches!(action, MachineAction::Stop | MachineAction::Delete) {
                     self.apps.suspend_cloud_machine(&self.endpoint, &id)?;

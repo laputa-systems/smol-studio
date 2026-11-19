@@ -63,6 +63,9 @@ fn open_with(
     mut code: impl FnMut() -> Result<Command, String>,
     cancel: &AtomicBool,
 ) -> Result<(), String> {
+    // SSH may start or resume the machine; apply the same handoff check as
+    // explicit lifecycle actions before installing or launching the editor.
+    crate::machine_transfer::retained::check_local_start(runtime, name, cancel)?;
     let mut editor = code()?;
     let extensions = runtime::capture(
         editor.arg("--list-extensions"),

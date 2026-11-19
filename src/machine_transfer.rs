@@ -1,5 +1,6 @@
 //! Local-to-cloud transfer identity and durable, credential-free progress.
 mod history;
+pub(crate) mod retained;
 pub(crate) use history::history_in;
 pub use history::{History, HistoryEntry, TransferRecord};
 

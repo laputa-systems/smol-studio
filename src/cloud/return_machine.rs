@@ -6,6 +6,60 @@ use crate::{
 };
 
 impl Backend {
+    pub(super) fn check_retained_cloud_start(
+        &mut self,
+        tenant: Option<&str>,
+        id: &str,
+    ) -> Result<()> {
+        let records = crate::machine_transfer::retained::cloud_sources(
+            &self.transfer_root,
+            &self.endpoint,
+            tenant,
+            id,
+        )?;
+        if records.is_empty() {
+            return Ok(());
+        }
+        let identity: Identity = decode(&self.request(Method::GET, "/v1/me", tenant, None)?)?;
+        let account = identity
+            .tenant_id
+            .ok_or("Cannot verify this machine's account.")?;
+        if tenant.is_some_and(|tenant| tenant != account) {
+            return Err(
+                "Cloud returned a different account. Refresh before starting the machine.".into(),
+            );
+        }
+        let records: Vec<_> = records
+            .into_iter()
+            .filter(|r| r.plan.account == account)
+            .collect();
+        if records.is_empty() {
+            return Ok(());
+        }
+        let value: Value = decode(&self.request(
+            Method::GET,
+            &format!("/v1/machines/{}", segment(id)?),
+            Some(&account),
+            None,
+        )?)?;
+        if value["id"].as_str() != Some(id) || value["createdAt"].as_str().is_none() {
+            return Err(
+                "Cannot verify the retained cloud machine. Open Transfers before starting it."
+                    .into(),
+            );
+        }
+        if let Some(record) = records
+            .iter()
+            .find(|r| value["createdAt"].as_str() == Some(&r.plan.source.created_at))
+        {
+            return Err(format!(
+                "This is the cloud copy retained by transfer {} to {} on this computer. Starting it could run an older copy alongside your local work. Open Transfers to continue an unfinished return, or use Move to cloud on the local environment to offload its latest work.",
+                record.id, record.plan.local_name,
+            ));
+        }
+        Ok(())
+    }
+
     fn return_client(&mut self, plan: &Plan) -> Result<smol_cloud::blocking::Client> {
         if self.endpoint != plan.endpoint {
             return Err(

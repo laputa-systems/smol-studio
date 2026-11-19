@@ -139,6 +139,14 @@ fn live_roundtrip_recovers_idle_pause_and_keeps_one_app_address() {
             .unwrap(),
     );
     assert!(moved.complete, "{:?}", moved.error);
+    let retained = transfer::retained::check_local_start_in(
+        &b.transfer_root,
+        &local,
+        &name,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap_err();
+    assert!(retained.contains(&moved.id), "{retained}");
     assert_eq!(
         browser.get(&bookmark).send().unwrap().text().unwrap(),
         "studio-handoff-app"
@@ -204,9 +212,29 @@ fn live_roundtrip_recovers_idle_pause_and_keeps_one_app_address() {
         .unwrap();
     assert_eq!(response.status().as_u16(), 503);
     assert_eq!(client.machine(machine).unwrap().state, "paused");
-    fs::write(root.join("proof.json"), serde_json::to_vec_pretty(&json!({"passed":true,"original_identity":identity(&original),"returned_identity":identity(&after),"same_app_url":bookmark,"same_named_app_url":named.address,"idle_checkpoint":idle_checkpoint,"cloud_held":true,"cloud_machine":machine,"return_name":returned.plan.local_name,"move_id":saved.id,"return_id":returned.id})).unwrap()).unwrap();
+    for action in [MachineAction::Start, MachineAction::Resume] {
+        let error = b
+            .act(Action::Machine {
+                tenant: Some(returned.plan.account.clone()),
+                id: machine.into(),
+                action,
+            })
+            .err()
+            .expect("retained cloud source was started");
+        assert!(error.contains(&returned.id), "{error}");
+    }
+    assert_eq!(client.machine(machine).unwrap().state, "paused");
+    transfer::retained::check_local_start_in(
+        &b.transfer_root,
+        &destination,
+        &returned.plan.local_name,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap();
+    named.check(&bookmark);
+    fs::write(root.join("proof.json"), serde_json::to_vec_pretty(&json!({"passed":true,"original_identity":identity(&original),"returned_identity":identity(&after),"same_app_url":bookmark,"same_named_app_url":named.address,"idle_checkpoint":idle_checkpoint,"cloud_held":true,"local_source_guarded":true,"cloud_source_guarded":true,"cloud_machine":machine,"return_name":returned.plan.local_name,"move_id":saved.id,"return_id":returned.id})).unwrap()).unwrap();
     eprintln!(
-        "Verified original boot and process, advancing counter, stable app URL in both directions, and cloud manual hold"
+        "Verified original boot and process, advancing counter, stable app URL in both directions, cloud manual hold, and retained-source start guards"
     );
 }
 

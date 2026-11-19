@@ -123,11 +123,10 @@ mod tests {
 
     #[test]
     fn an_ipv6_only_owner_is_not_shadowed_by_a_new_localhost_mapping() {
-        let Ok(occupied) = TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) else {
+        let Some((occupied, v4)) = ipv6_owner_with_free_ipv4() else {
             return;
         };
         let port = occupied.local_addr().unwrap().port();
-        let v4 = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
         drop(v4);
         let ports = suggest(&[port]).unwrap();
         assert_ne!(ports[0].host, port);
@@ -139,7 +138,41 @@ mod tests {
             }])
             .is_err()
         );
-        // A failed dual-stack probe must not leave its IPv4 half behind.
-        let _released = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
+        // A failed dual-stack probe must not retain its IPv4 half. Parallel
+        // process launches can briefly inherit a listener between fork and
+        // exec, so allow that reference to close before asserting a leak.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let _released = loop {
+            match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+                Ok(socket) => break socket,
+                Err(error)
+                    if error.kind() == io::ErrorKind::AddrInUse
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(error) => panic!("failed probe did not release IPv4 test port {port}: {error}"),
+            }
+        };
+    }
+
+    fn ipv6_owner_with_free_ipv4() -> Option<(TcpListener, TcpListener)> {
+        // The IPv6 ephemeral allocator can select a port already held by an
+        // unrelated IPv4 listener in a parallel test. Retry fixture selection
+        // only; the production suggest/check calls above still run once.
+        for _ in 0..32 {
+            let occupied = match TcpListener::bind((Ipv6Addr::LOCALHOST, 0)) {
+                Ok(socket) => socket,
+                Err(error) if error.kind() == io::ErrorKind::AddrInUse => continue,
+                Err(_) => return None,
+            };
+            let port = occupied.local_addr().unwrap().port();
+            match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
+                Ok(v4) => return Some((occupied, v4)),
+                Err(error) if error.kind() == io::ErrorKind::AddrInUse => continue,
+                Err(error) => panic!("cannot establish IPv4 fixture: {error}"),
+            }
+        }
+        panic!("cannot find a port available on both loopback families for the fixture");
     }
 }
