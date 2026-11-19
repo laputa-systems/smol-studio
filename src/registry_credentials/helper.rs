@@ -65,7 +65,7 @@ fn exchange_optional(
         use subprocess::ExecExt;
         command = command.creation_flags(0x0800_0000);
     }
-    let mut job = command.start().map_err(|_| "The credential helper could not start. Check that Docker Desktop and Studio's terminal tools are installed.")?;
+    let mut job = command.start().map_err(|error| format!("The credential helper could not start ({}). Check that Docker Desktop and Studio's terminal tools are installed.", error.kind()))?;
     let result = (|| {
         let mut io = job
             .communicate()

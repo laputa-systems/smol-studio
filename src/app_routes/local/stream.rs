@@ -259,6 +259,7 @@ mod tests {
         )
         .unwrap()
     }
+    #[cfg(unix)]
     fn wait(mut ready: impl FnMut() -> bool) {
         let deadline = Instant::now() + Duration::from_secs(2);
         while !ready() {
