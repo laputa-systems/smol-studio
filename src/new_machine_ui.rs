@@ -26,6 +26,8 @@ impl ContainerImage {
 #[derive(Default)]
 pub struct Editor {
     draft: NewMachine,
+    cpu_input: Option<String>,
+    memory_input: Option<String>,
     image_choice: ContainerImage,
     custom_image: String,
     pub error: Option<String>,
@@ -33,6 +35,28 @@ pub struct Editor {
     focused: bool,
     picker: FilePicker,
     picking_folder: Option<usize>,
+}
+
+fn resource_input<T: std::fmt::Display + std::str::FromStr + Default>(
+    ui: &mut egui::Ui,
+    label: &str,
+    hint: &str,
+    input: &mut Option<String>,
+    value: &mut T,
+) {
+    let label = ui.label(label);
+    let text = input.get_or_insert_with(|| value.to_string());
+    let field = ui
+        .add(
+            egui::TextEdit::singleline(text)
+                .desired_width(f32::INFINITY)
+                .hint_text(hint),
+        )
+        .labelled_by(label.id);
+    if field.changed() {
+        // Zero fails resource validation, so incomplete edits cannot submit the previous value.
+        *value = text.trim().parse().unwrap_or_default();
+    }
 }
 
 impl Editor {
@@ -158,25 +182,9 @@ impl Editor {
                         ui.add_space(6.0);
                         design::card(ui.ctx()).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            let colors = design::palette(ui);
                             ui.columns(2, |cols| {
-                                cols[0].label(
-                                    RichText::new("CPU limit").size(12.0).color(colors.muted),
-                                );
-                                cols[0].add(
-                                    egui::DragValue::new(&mut self.draft.cpus)
-                                        .range(1..=64)
-                                        .suffix(" cores"),
-                                );
-                                cols[1].label(
-                                    RichText::new("Memory limit").size(12.0).color(colors.muted),
-                                );
-                                cols[1].add(
-                                    egui::DragValue::new(&mut self.draft.memory_mib)
-                                        .range(256..=262_144)
-                                        .speed(128)
-                                        .suffix(" MiB"),
-                                );
+                                resource_input(&mut cols[0], "CPU cores", "1–64", &mut self.cpu_input, &mut self.draft.cpus);
+                                resource_input(&mut cols[1], "Memory limit (MiB)", "256–262144", &mut self.memory_input, &mut self.draft.memory_mib);
                             });
                         });
                         ui.add_space(16.0);
@@ -527,6 +535,49 @@ mod tests {
             panic!("Create button did not submit");
         };
         assert_eq!(draft.image, "./images/base.tar");
+    }
+
+    #[test]
+    fn typed_resource_limits_validate_and_submit() {
+        let ctx = egui::Context::default();
+        design::theme(&ctx);
+        ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        let mut editor = Editor::default();
+        editor.draft.name = "typed-limits".into();
+        draw(&ctx, &mut editor, vec![]);
+        fn replace(ctx: &egui::Context, editor: &mut Editor, old: &str, new: &str) {
+            let (output, _) = draw(ctx, editor, vec![]);
+            draw(ctx, editor, click(label(&output, old).center()));
+            draw(
+                ctx,
+                editor,
+                vec![
+                    egui::Event::Key {
+                        key: egui::Key::A,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::COMMAND,
+                    },
+                    egui::Event::Text(new.into()),
+                ],
+            );
+        }
+        replace(&ctx, &mut editor, "2", "6");
+        replace(&ctx, &mut editor, "2048", "invalid");
+        let (output, _) = draw(&ctx, &mut editor, vec![]);
+        let submit = label(&output, "Create machine");
+        assert!(draw(&ctx, &mut editor, click(submit.center())).1.is_none());
+        replace(&ctx, &mut editor, "invalid", "3072");
+        let (output, _) = draw(&ctx, &mut editor, vec![]);
+        let (_, Some(Operation::Create(draft))) = draw(
+            &ctx,
+            &mut editor,
+            click(label(&output, "Create machine").center()),
+        ) else {
+            panic!("Valid CPU and memory limits should submit");
+        };
+        assert_eq!((draft.cpus, draft.memory_mib), (6, 3072));
     }
 
     #[test]
