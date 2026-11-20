@@ -3,9 +3,31 @@ use eframe::egui::{self, RichText};
 use smol_studio::machine_settings::Protocol;
 use smol_studio::model::{Machine, NewMachine, Operation, PublishedPort, SharedFolder};
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ContainerImage {
+    #[default]
+    Bare,
+    Ubuntu,
+    Alpine,
+    Custom,
+}
+
+impl ContainerImage {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Bare => "None (bare Linux)",
+            Self::Ubuntu => "Ubuntu 24.04 LTS",
+            Self::Alpine => "Alpine Linux 3.21",
+            Self::Custom => "Custom",
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Editor {
     draft: NewMachine,
+    image_choice: ContainerImage,
+    custom_image: String,
     pub error: Option<String>,
     last_error: Option<String>,
     focused: bool,
@@ -14,6 +36,47 @@ pub struct Editor {
 }
 
 impl Editor {
+    fn container_image(&mut self, ui: &mut egui::Ui) {
+        let label = ui.label("Container image (optional)");
+        let choices = [
+            ContainerImage::Bare,
+            ContainerImage::Ubuntu,
+            ContainerImage::Alpine,
+            ContainerImage::Custom,
+        ];
+        egui::ComboBox::from_id_salt("container-image")
+            .width(ui.available_width())
+            .selected_text(self.image_choice.label())
+            .show_ui(ui, |ui| {
+                for choice in choices {
+                    ui.selectable_value(&mut self.image_choice, choice, choice.label());
+                }
+            })
+            .response
+            .labelled_by(label.id);
+
+        let reference = match self.image_choice {
+            ContainerImage::Bare => "",
+            ContainerImage::Ubuntu => "ubuntu:24.04",
+            ContainerImage::Alpine => "alpine:3.21",
+            ContainerImage::Custom => {
+                let help = ui.label(
+                    "Enter an image name with an optional tag, or a local image archive path.",
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.custom_image)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("e.g. debian:bookworm"),
+                )
+                .labelled_by(help.id);
+                &self.custom_image
+            }
+        };
+        if self.draft.image != reference {
+            self.draft.image = reference.to_owned();
+        }
+    }
+
     pub fn picking(&self) -> bool {
         self.picker.is_open()
     }
@@ -89,19 +152,7 @@ impl Editor {
                             self.focused = true;
                         }
                         ui.add_space(8.0);
-                        ui.label("Image");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.draft.image)
-                                .desired_width(f32::INFINITY)
-                                .hint_text("e.g. ubuntu:24.04 or alpine:3.21"),
-                        );
-                        ui.label(
-                            RichText::new(
-                                "Leave empty for bare Linux, or enter a local image path.",
-                            )
-                            .size(11.5)
-                            .color(design::palette(ui).muted),
-                        );
+                        self.container_image(ui);
                         ui.add_space(16.0);
                         ui.label(design::heading("Resources", 14.0));
                         ui.add_space(6.0);
@@ -433,6 +484,49 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             },
         ]
+    }
+
+    #[test]
+    fn choosing_images_sets_the_create_request_and_preserves_custom_input() {
+        let ctx = egui::Context::default();
+        design::theme(&ctx);
+        ctx.all_styles_mut(|s| s.animation_time = 0.0);
+        let mut editor = Editor::default();
+        editor.draft.name = "image-picker".into();
+        draw(&ctx, &mut editor, vec![]);
+        let choose = |editor: &mut Editor, next: ContainerImage| {
+            let (output, _) = draw(&ctx, editor, vec![]);
+            let combo = label(&output, editor.image_choice.label());
+            draw(&ctx, editor, click(combo.center()));
+            let (output, _) = draw(&ctx, editor, vec![]);
+            let option = label(&output, next.label());
+            draw(&ctx, editor, click(option.center()));
+            assert!(editor.image_choice == next);
+        };
+        assert!(editor.draft.image.is_empty());
+        choose(&mut editor, ContainerImage::Ubuntu);
+        assert_eq!(editor.draft.image, "ubuntu:24.04");
+        choose(&mut editor, ContainerImage::Custom);
+        let (output, _) = draw(&ctx, &mut editor, vec![]);
+        let input = label(&output, "e.g. debian:bookworm");
+        draw(&ctx, &mut editor, click(input.center()));
+        draw(
+            &ctx,
+            &mut editor,
+            vec![egui::Event::Text("./images/base.tar".into())],
+        );
+        choose(&mut editor, ContainerImage::Alpine);
+        assert_eq!(editor.draft.image, "alpine:3.21");
+        choose(&mut editor, ContainerImage::Bare);
+        assert!(editor.draft.image.is_empty());
+        choose(&mut editor, ContainerImage::Custom);
+        let (output, _) = draw(&ctx, &mut editor, vec![]);
+        let submit = label(&output, "Create machine");
+        let (_, Some(Operation::Create(draft))) = draw(&ctx, &mut editor, click(submit.center()))
+        else {
+            panic!("Create button did not submit");
+        };
+        assert_eq!(draft.image, "./images/base.tar");
     }
 
     #[test]
