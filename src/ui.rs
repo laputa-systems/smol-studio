@@ -338,8 +338,8 @@ impl Studio {
         while let Ok(done) = self.worker.responses.try_recv() {
             self.pending = None;
             self.finish_machine_agent(&done.result);
-            if let Some(force) = self.queued_force_stop.take()
-                && done.result.is_err()
+            if self.pending.is_none()
+                && let Some(force) = self.queued_force_stop.take()
             {
                 self.submit(force);
                 continue;
@@ -753,6 +753,7 @@ impl Studio {
                 self.submit(Operation::Stop(m.name.clone()));
             }
             if m.can_stop()
+                && m.pid.is_some_and(|p| p > 1)
                 && ui
                     .add_enabled(
                         enabled || self.stopping(&m.name),
@@ -1257,7 +1258,7 @@ impl Studio {
                 .open(&mut open)
                 .show(ctx, |ui| {
                     ui.label(format!(
-                        "Stop {name} immediately? Unsaved work may be lost."
+                        "Power off {name} without syncing its filesystems? Pending writes and unsynced folder changes may be lost."
                     ));
                     let stopping = self.stopping(&name);
                     let allowed = stopping
@@ -1448,9 +1449,12 @@ impl eframe::App for Studio {
             self.inventory.invalidate();
             self.start_inventory();
         }
+        // A visible machine list must notice exits initiated outside Studio,
+        // even when the user is working in another window.
+        let inventory_visible = visible && self.workspace == Workspace::Machines;
         if self.schedule.due(
             Instant::now(),
-            active && (self.workspace == Workspace::Machines),
+            inventory_visible,
             self.pending.is_some()
                 || self.inventory.busy()
                 || self.files.modal_open()
@@ -1463,7 +1467,7 @@ impl eframe::App for Studio {
         ) {
             self.refresh_inventory();
         }
-        if active && self.workspace == Workspace::Machines {
+        if inventory_visible {
             ctx.request_repaint_after(REFRESH_INTERVAL);
         }
         // Native menus must track completed work even while the window is hidden.
