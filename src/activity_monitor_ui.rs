@@ -18,7 +18,7 @@ enum Column {
     Pid,
     #[default]
     Cpu,
-    CpuPower,
+    Battery,
     Memory,
     Read,
     Write,
@@ -30,7 +30,7 @@ const COLUMNS: &[(Column, &str, f32)] = &[
     (Column::Group, "Group", 110.0),
     (Column::Pid, "PID", 60.0),
     (Column::Cpu, "CPU", 76.0),
-    (Column::CpuPower, "CPU power", 100.0),
+    (Column::Battery, "Est. battery", 100.0),
     (Column::Memory, "Memory", 88.0),
     (Column::Read, "Read/s", 84.0),
     (Column::Write, "Write/s", 84.0),
@@ -43,7 +43,13 @@ impl Column {
             Self::Process => row.name.clone(),
             Self::Group => row.group.label().to_owned(),
             Self::Pid => row.pid.to_string(),
-            Self::CpuPower => number(row.cpu_power_mw, |v| format!("{v:.2} mW")),
+            Self::Battery => number(row.battery_percent, |v| {
+                if v > 0.0 && v < 0.001 {
+                    "<0.001%".into()
+                } else {
+                    format!("{v:.3}%")
+                }
+            }),
             Self::Cpu => number(row.cpu, |v| format!("{v:.1}%")),
             Self::Memory => number(row.memory.map(|v| v as f64), bytes),
             Self::Read => number(row.read, bytes),
@@ -56,7 +62,7 @@ impl Column {
         use std::cmp::Ordering;
         let (first, second) = if ascending { (a, b) } else { (b, a) };
         let metric = |row: &Attribution| match self {
-            Self::CpuPower => row.cpu_power_mw,
+            Self::Battery => row.battery_percent,
             Self::Cpu => row.cpu,
             Self::Memory => row.memory.map(|v| v as f64),
             Self::Read => row.read,
@@ -282,7 +288,7 @@ impl View {
         }
         let gap = 12.0;
         let columns = COLUMNS.iter().copied().filter(|(column, _, _)| {
-            *column != Column::CpuPower || cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            *column != Column::Battery || cfg!(all(target_os = "macos", target_arch = "aarch64"))
         });
         let fixed_width = columns.clone().map(|(_, _, width)| width).sum::<f32>()
             + gap * (columns.clone().count() - 1) as f32
@@ -316,7 +322,7 @@ impl View {
                             } else {
                                 name.to_owned()
                             };
-                            if ui
+                            let header = ui
                                 .add_sized(
                                     [width, 24.0],
                                     egui::Button::new((
@@ -328,9 +334,11 @@ impl View {
                                         egui::Atom::grow(),
                                     ))
                                     .frame(false),
-                                )
-                                .clicked()
-                            {
+                                );
+                            if column == Column::Battery {
+                                header.clone().on_hover_text("Estimated percentage of a full battery used by this process’s CPU while Activity Monitor is focused and the Mac is unplugged. Resets when monitoring resumes.");
+                            }
+                            if header.clicked() {
                                 self.ascending = if selected {
                                     !self.ascending
                                 } else {
@@ -514,7 +522,7 @@ mod tests {
                 name: format!("worker-{pid}"),
                 kind: "Machine".into(),
                 network: None,
-                cpu_power_mw: None,
+                battery_percent: None,
                 cpu: (pid != 1).then_some(pid as f64),
                 memory: None,
                 read: None,
@@ -577,7 +585,7 @@ mod tests {
             read: None,
             write: None,
             network: None,
-            cpu_power_mw: Some(5.12),
+            battery_percent: Some(5.12),
         };
         let mut output = ctx.run_ui(
             egui::RawInput {
@@ -612,7 +620,7 @@ mod tests {
             ("PID", "4321"),
             ("CPU ↓", "22.5%"),
             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-            ("CPU power", "5.12 mW"),
+            ("Est. battery", "5.120%"),
         ] {
             assert!(
                 (left(header) - left(value)).abs() <= 2.0,
@@ -639,7 +647,7 @@ mod tests {
             cpu: Some(11.0),
             memory: Some(512),
             network: None,
-            cpu_power_mw: None,
+            battery_percent: None,
             read: None,
             write: None,
         }];
