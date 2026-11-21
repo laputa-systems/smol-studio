@@ -8,8 +8,16 @@ pub struct View {
     sort: Column,
     ascending: bool,
     query: String,
-    allocations: bool,
+    tab: Tab,
     selected: Option<(u32, String)>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
+enum Tab {
+    #[default]
+    General,
+    Utilization,
+    Allocations,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -173,61 +181,6 @@ fn metric_color(ui: &egui::Ui, index: usize) -> egui::Color32 {
     }
 }
 
-fn core_meters(ui: &mut egui::Ui, sample: &Sample) {
-    let columns = ((ui.available_width() / 162.0) as usize).clamp(1, 6);
-    let colors = design::palette(ui);
-    for start in (0..sample.cores).step_by(columns) {
-        ui.columns(columns, |cols| {
-            for (offset, col) in cols
-                .iter_mut()
-                .enumerate()
-                .take((sample.cores - start).min(columns))
-            {
-                let index = start + offset;
-                let usage = sample
-                    .core_usage
-                    .get(index)
-                    .copied()
-                    .filter(|v| v.is_finite());
-                col.horizontal(|ui| {
-                    ui.add_sized(
-                        [26.0, 16.0],
-                        egui::Label::new(RichText::new(index.to_string()).monospace().small()),
-                    );
-                    let w = (ui.available_width() - 43.0).max(16.0);
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(w, 8.0), egui::Sense::hover());
-                    let slots = (w / 5.0).floor().max(1.0) as usize;
-                    let step = w / slots as f32;
-                    let lit = usage.map_or(0, |v| {
-                        (v.clamp(0.0, 100.0) * slots as f32 / 100.0).round() as usize
-                    });
-                    for n in 0..slots {
-                        let r = egui::Rect::from_min_size(
-                            rect.min + egui::vec2(n as f32 * step, 0.0),
-                            egui::vec2(step - 1.0, rect.height()),
-                        );
-                        ui.painter().rect_filled(
-                            r,
-                            1.0,
-                            if n < lit { colors.green } else { colors.line },
-                        );
-                    }
-                    ui.label(
-                        RichText::new(
-                            usage
-                                .map(|v| format!("{v:.0}%"))
-                                .unwrap_or_else(|| "—".into()),
-                        )
-                        .monospace()
-                        .small(),
-                    );
-                });
-            }
-        });
-    }
-}
-
 fn metric_card(ui: &mut egui::Ui, monitor: &Monitor, index: usize) -> egui::Rect {
     let last = monitor.history.back();
     design::card(ui.ctx())
@@ -305,35 +258,14 @@ fn metric_card(ui: &mut egui::Ui, monitor: &Monitor, index: usize) -> egui::Rect
 
 impl View {
     fn process_list(&mut self, ui: &mut egui::Ui, processes: &[Attribution]) {
-        let previous = self.allocations;
-        ui.horizontal(|ui| {
-            if design::tab(ui, !self.allocations, "Utilization").clicked() {
-                self.allocations = false;
-            }
-            if design::tab(ui, self.allocations, "VM allocations")
-                .on_hover_text("Configured CPU and memory for active VMs")
-                .clicked()
-            {
-                self.allocations = true;
-            }
-        });
-        let changed = previous != self.allocations;
-        if changed {
-            self.sort = if self.allocations {
-                Column::Limit
-            } else {
-                Column::Cpu
-            };
-            self.ascending = false;
-        }
+        let allocations = self.tab == Tab::Allocations;
         let mut reset_scroll =
             design::workspace_search(ui, &mut self.query, "Filter by process, type, or PID…")
-                .changed()
-                || changed;
+                .changed();
         let query = self.query.trim().to_lowercase();
         let eligible = processes
             .iter()
-            .filter(|row| !self.allocations || row.vcpus.is_some());
+            .filter(|row| !allocations || row.vcpus.is_some());
         let total = eligible.clone().count();
         let mut rows: Vec<_> = eligible
             .filter(|row| {
@@ -344,7 +276,7 @@ impl View {
             })
             .collect();
         if rows.is_empty() {
-            ui.label(if query.is_empty() && self.allocations {
+            ui.label(if query.is_empty() && allocations {
                 "No active VMs"
             } else if query.is_empty() {
                 "No processes"
@@ -358,7 +290,7 @@ impl View {
         } else {
             format!("{} of {}", rows.len(), total)
         };
-        let noun = if self.allocations {
+        let noun = if allocations {
             if total == 1 { "VM" } else { "VMs" }
         } else if total == 1 {
             "process"
@@ -400,13 +332,13 @@ impl View {
             }
         }
         let gap = ui.spacing().item_spacing.x;
-        let columns = if self.allocations {
+        let columns = if allocations {
             &ALLOCATIONS[..]
         } else {
             &COLUMNS[..]
         };
         let mut widths = [0.0, 112.0, 60.0, 76.0, 88.0, 84.0, 84.0];
-        if self.allocations {
+        if allocations {
             widths[3] = 112.0;
         }
         let widths = &mut widths[..columns.len()];
@@ -532,46 +464,58 @@ impl View {
                     .inner_margin(22),
             )
             .show(ui, |ui| {
-                ui.label(design::heading("Resources", 24.0));
+                ui.label(design::heading("Activity Monitor", 24.0));
                 ui.add_space(4.0);
                 let last = monitor.history.back();
-                let status = if !monitor.active {
-                    "Paused"
-                } else if last.is_some() {
-                    "Last 5 min"
-                } else {
-                    "Measuring…"
-                };
-                ui.label(RichText::new(status).color(design::palette(ui).muted));
-                ui.add_space(18.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (tab, label) in [
+                        (Tab::General, "General"),
+                        (Tab::Utilization, "Utilization"),
+                        (Tab::Allocations, "VM allocations"),
+                    ] {
+                        if design::tab(ui, self.tab == tab, label).clicked() && self.tab != tab {
+                            self.tab = tab;
+                            self.sort = if tab == Tab::Allocations {
+                                Column::Limit
+                            } else {
+                                Column::Cpu
+                            };
+                            self.ascending = false;
+                        }
+                    }
+                });
+                ui.add_space(12.0);
+                if let Some(error) = &monitor.error {
+                    design::error_notice(ui, "Metrics unavailable", error);
+                }
+                if !monitor.active || last.is_none() || self.tab == Tab::General {
+                    let status = if !monitor.active {
+                        "Paused"
+                    } else if last.is_none() {
+                        "Measuring…"
+                    } else {
+                        "Last 5 min"
+                    };
+                    ui.label(RichText::new(status).color(design::palette(ui).muted));
+                }
                 egui::ScrollArea::vertical()
-                    .id_salt("resources-page")
+                    .id_salt(("activity-monitor-page", self.tab))
                     .show(ui, |ui| {
-                        let columns = match ui.available_width() {
-                            w if w >= 900.0 => 4,
-                            w if w >= 440.0 => 2,
-                            _ => 1,
-                        };
-                        for group in (0..4).collect::<Vec<_>>().chunks(columns) {
-                            ui.columns(group.len(), |cols| {
-                                for (&index, col) in group.iter().zip(cols) {
-                                    metric_card(col, monitor, index);
-                                }
-                            });
-                            ui.add_space(12.0);
-                        }
-                        if let Some(sample) = last {
-                            egui::CollapsingHeader::new(format!("CPU cores ({})", sample.cores))
-                                .id_salt("logical-cpu-meters")
-                                .default_open(true)
-                                .show(ui, |ui| core_meters(ui, sample));
-                        }
-                        if let Some(error) = &monitor.error {
-                            design::error_notice(ui, "Metrics unavailable", error);
-                        }
-                        ui.add_space(8.0);
-                        ui.add_space(4.0);
-                        if let Some(sample) = last {
+                        if self.tab == Tab::General {
+                            let columns = match ui.available_width() {
+                                w if w >= 900.0 => 4,
+                                w if w >= 440.0 => 2,
+                                _ => 1,
+                            };
+                            for group in [0, 1, 2, 3].chunks(columns) {
+                                ui.columns(group.len(), |cols| {
+                                    for (&index, col) in group.iter().zip(cols) {
+                                        metric_card(col, monitor, index);
+                                    }
+                                });
+                                ui.add_space(12.0);
+                            }
+                        } else if let Some(sample) = last {
                             if let Some(error) = &sample.inventory_error {
                                 design::error_notice(ui, "Process list unavailable", error);
                             }
@@ -718,7 +662,6 @@ mod tests {
                     at: Instant::now(),
                     cpu: Some(12.5),
                     cores: 16,
-                    core_usage: vec![12.5; 16],
                     memory_used: 1024,
                     memory_total: 4096,
                     disk: Some((1024, 4096)),
