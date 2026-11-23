@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.request import urlopen
 
 HERE = Path(__file__).resolve().parent
-IMAGE = "smol-studio-benchmark:2026-11-23"
+IMAGE = "smol-studio-benchmark:python-3.12-arm64"
 DIGEST = "4648a8564e93a3edbb4c578fd59a8ea5a3339e72cf4246351496fbdcfdd2d767"
 HASH = """import hashlib
 h = hashlib.sha256()
@@ -35,7 +35,7 @@ def main():
     parser.add_argument("--empty", action="store_true", help="Measure six minutes after teardown")
     args = parser.parse_args()
     if not (HERE / "metrics.dylib").is_file():
-        parser.error("Compile resource.c first (see README.md)")
+        parser.error("Compile resource.c first (see benchmarks/docker-desktop.md)")
     args.output.mkdir(parents=True, exist_ok=False)
     if args.empty:
         time.sleep(360)

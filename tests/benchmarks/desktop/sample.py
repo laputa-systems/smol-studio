@@ -1,4 +1,4 @@
-"""Sample one running macOS desktop app during a shell command. See README.md."""
+"""Sample one running macOS desktop app during a shell command. See benchmarks/docker-desktop.md."""
 
 import argparse
 import csv
