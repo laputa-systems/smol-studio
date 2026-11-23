@@ -1,4 +1,4 @@
-# Docker workflow benchmark · November 13, 2026
+# Smol engine benchmark · November 13, 2026
 
 One M1 Mac mini (8 cores, 8 GiB, macOS 27.0.1) ran Docker Desktop 4.99.0 and the optimized Smol container engine in separate sessions. Both used Docker CLI 29.9.3, Compose 5.7.1, the same cached ARM64 images, and the same [Compose file](compose.yaml) and [HTTP probe](app.py). Engine-wide settings were left at their defaults. [Smol engine revision](https://github.com/smol-machines/smolvm/commit/764e59b11b92a32695c5501cc7683f1b8cc8fb15)
 
@@ -8,6 +8,22 @@ Each fresh Compose trial started Postgres, Redis, and a Python service with a bi
 
 Both engines also completed five Testcontainers PostgreSQL query trials and three Dev Containers setup, command, and cleanup trials. The Smol build failed a Buildx Dockerfile `COPY` test. A subsequent engine change addressed the permissions issue. These results describe the tested revision. [Recorded trials](compatibility.csv) · [Buildx fix](https://github.com/smol-machines/smolvm/pull/2178)
 
+## Speed
+
+Medians from the same M1 run. The file tests used warm 1 KiB files. PostgreSQL ran five-second pgbench trials with four clients, two threads, scale factor 1, and fsync enabled. [Individual trials](performance.csv)
+
+| Workload | Runs per engine | Smol engine | Docker Desktop |
+| --- | ---: | ---: | ---: |
+| Cached container run and removal | 15 | 341.7 ms | 160.9 ms |
+| Run `true` in a running container | 30 | 27.6 ms | 35.5 ms |
+| HTTP request from host to app | 30 | 4.0 ms | 1.5 ms |
+| PostgreSQL transactions per second | 5 | 3,128 | 2,546 |
+| Read 5,000 bind-mounted files | 5 | 99.7 ms | 523.6 ms |
+| Write 1,000 bind-mounted files | 5 | 233.6 ms | 268.8 ms |
+| Read 5,000 named-volume files | 5 | 100.9 ms | 33.5 ms |
+| Write 1,000 named-volume files | 5 | 242.5 ms | 17.0 ms |
+| Host edit to file watcher completion | 3 | 224.7 ms | 22.8 ms |
+
 ## CPU and memory
 
 During the first trial, after the stack became ready, the harness sampled host processes once per second for 30 seconds with service health checks active. It tracked the Smol engine and its descendants, or Docker Desktop processes and their VM helpers. The Studio window was outside the measurement. The run used a fixed order on one host.
@@ -15,6 +31,8 @@ During the first trial, after the stack became ready, the harness sampled host p
 - **Memory** is the median of the summed macOS process physical footprints, in MiB. Shared pages and hypervisor accounting affect how closely the sum tracks incremental system RAM.
 - **CPU** is total sampled process CPU time divided by elapsed wall time. To reproduce the percentage, sum `cpu_ns_delta` after the first row for each runtime, divide by the elapsed time between its first and last sample in nanoseconds, and multiply by 100. One fully occupied core is 100%. [Per-second measurements](compose-samples.csv)
 
-## Energy and battery life
+## Measuring the desktop apps
 
-The run collected CPU time and memory footprint. Establishing an energy advantage requires a separate laptop comparison. Run the same workload with each complete desktop app, alternate the order across trials, and hold display brightness, power mode, and duration constant. Report whole-system watt-hours for both idle and active workloads. A battery-runtime claim also requires unplugged runtime measurements.
+A Smol Studio versus Docker Desktop comparison needs both complete apps. Run one at a time on the same host with the same window state, cached images, Compose file, resource limits, and workload. Include the UI, helpers, and VMs for each app. Measure startup to a successful HTTP response, CPU and process memory with the stack running, and idle use after both apps’ idle timeouts. Repeat in alternating order.
+
+For energy and battery life, use the same laptop unplugged at fixed brightness and power settings. Record energy consumed over equal idle and active intervals. Battery runtime requires a separate timed discharge test.

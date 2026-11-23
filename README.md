@@ -16,20 +16,6 @@
 
 ![Smol Studio with the local dev machine running and its Console showing the Linux guest kernel](assets/machine-console.png)
 
-## Smol vs. Docker Desktop
-
-We ran Postgres, Redis, and a Python app on an M1 Mac mini using the same Compose file for both engines. In the first 30 seconds after the services were ready, the Smol engine used **54% less memory and 61% less CPU** than Docker Desktop.
-
-| Three-service stack | Smol engine | Docker Desktop |
-| --- | ---: | ---: |
-| Median process memory | 715 MiB | 1,544 MiB |
-| Mean CPU (% of one core) | 8.36% | 21.57% |
-| Median startup time (3 runs) | 2.95 s | 2.59 s |
-
-The memory and CPU figures exclude the Studio window. We haven’t measured power use or battery life.
-
-Both engines passed the Testcontainers and Dev Containers tests. Smol failed one Buildx test at the Dockerfile’s `COPY` step. [Benchmark details and data](benchmarks/2026-11-13/README.md)
-
 ## Bring your work from Docker Desktop
 
 If you need the data in an existing container, choose **Home → Import from Docker Desktop…**. Select the containers and review the plan. Confirming the import stops the selected originals, copies their writable files and local volumes, and verifies the volume contents and ownership.
