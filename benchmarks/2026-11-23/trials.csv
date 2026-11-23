@@ -1,0 +1,15 @@
+trial,app,phase,window_s,median_footprint_MiB,cpu_pct_one_core,cpu_energy_J,compose_to_HTTP_ready_s
+D1,Docker Desktop,idle_service,30.07107,2062.146,9.3993,1.2114113,1.12926
+D1,Docker Desktop,hash_8GiB,4.6465,2066.4194,99.78117,4.7411574,
+S1,Smol Studio,idle_service,30.13168,209.9085,0.45348,0.0100345,1.50569
+S1,Smol Studio,hash_8GiB,4.58605,222.909,97.14174,4.5843213,
+S2,Smol Studio,idle_service,30.08326,209.9085,0.44189,0.008904,0.63887
+S2,Smol Studio,hash_8GiB,4.60702,223.1121,96.9953,4.5725429,
+empty-studio,Smol Studio,empty_desktop,30.07197,49.6572,0.00219,4.16e-05,
+D2,Docker Desktop,idle_service,30.073,1898.6852,7.53127,0.3423043,0.62093
+D2,Docker Desktop,hash_8GiB,4.62348,1892.6383,100.01311,4.718913,
+D3,Docker Desktop,idle_service,30.0986,1891.2322,22.62138,4.4712522,0.59897
+D3,Docker Desktop,hash_8GiB,4.66294,1883.9041,100.37388,4.7172838,
+empty-docker,Docker Desktop,empty_desktop,30.0547,1879.8572,5.81094,1.1476425,
+S3,Smol Studio,idle_service,30.0461,202.6897,0.50387,0.0114644,0.60569
+S3,Smol Studio,hash_8GiB,4.59321,215.5496,96.8367,4.5919517,

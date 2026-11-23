@@ -16,6 +16,20 @@
 
 ![Smol Studio with the local dev machine running and its Console showing the Linux guest kernel](assets/machine-console.png)
 
+## Smol Studio vs. Docker Desktop
+
+We ran the same Python HTTP server on an M4 Max MacBook Pro, one app at a time. Both windows were hidden. The table shows the median of three runs on AC power.
+
+| | Smol Studio 0.1.0 | Docker Desktop 4.56.0 |
+| --- | ---: | ---: |
+| Memory with the server idle | 210 MiB | 1,899 MiB |
+| CPU with the server idle | 0.45% | 9.40% |
+| Start container and serve first request | 0.64 s | 0.62 s |
+| Hash 8 GiB | 4.59 s | 4.65 s |
+| CPU energy to hash 8 GiB | 4.58 J | 4.72 J |
+
+Memory includes each app’s UI, helpers, and VM. CPU is a percentage of one core. Energy is macOS’s estimate for CPU work. We didn’t measure battery life. [Setup, ranges, and samples](benchmarks/2026-11-23/README.md)
+
 ## Bring your work from Docker Desktop
 
 If you need the data in an existing container, choose **Home → Import from Docker Desktop…**. Select the containers and review the plan. Confirming the import stops the selected originals, copies their writable files and local volumes, and verifies the volume contents and ownership.
