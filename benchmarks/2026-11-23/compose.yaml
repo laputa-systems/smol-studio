@@ -1,6 +1,6 @@
 services:
   web:
-    image: python:3.12-alpine
+    image: ${BENCH_IMAGE:-python:3.12-alpine}
     platform: linux/arm64
     pull_policy: never
     cpus: 1

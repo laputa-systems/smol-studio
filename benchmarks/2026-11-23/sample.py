@@ -32,6 +32,15 @@ def snapshot(app, read_metrics):
             break
         selected.update(children)
 
+    # A CLI installed inside an app bundle is still a benchmark client.
+    clients = {os.getpid()}
+    while True:
+        children = {pid for pid, (parent, _) in processes.items() if parent in clients}
+        if children <= clients:
+            break
+        clients.update(children)
+    selected -= clients
+
     result = {}
     for pid in selected:
         counters = (ctypes.c_uint64 * 4)()

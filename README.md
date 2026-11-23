@@ -28,7 +28,7 @@ We ran the same Python HTTP server on an M4 Max MacBook Pro, one app at a time. 
 | Hash 8 GiB | 4.59 s | 4.65 s |
 | CPU energy to hash 8 GiB | 4.58 J | 4.72 J |
 
-Memory includes each app’s UI, helpers, and VM. CPU is a percentage of one core. Energy is macOS’s estimate for CPU work. We didn’t measure battery life. [Setup, ranges, and samples](benchmarks/2026-11-23/README.md)
+Memory includes each app’s UI, helpers, and VM. CPU is a percentage of one core. Energy is macOS’s estimate for CPU work. We didn’t measure battery life. [Reproduce the benchmark](benchmarks/2026-11-23/README.md#reproduce-the-comparison) · [Results and samples](benchmarks/2026-11-23/README.md#results)
 
 ## Bring your work from Docker Desktop
 

@@ -27,6 +27,52 @@ The empty Studio sample contained only the GUI. Docker Desktop’s VM service wa
 
 [Trial results](trials.csv) · [Sampled counters](samples.csv) · [Process breakdown](processes.csv)
 
+## Reproduce the comparison
+
+To recompute the published table from this directory, run `python3 report.py trials.csv`. The individual counter readings are in [samples.csv](samples.csv).
+
+To collect new measurements, use an Apple Silicon Mac with Python 3, Xcode Command Line Tools, both desktop apps, and the Docker CLI with Compose. From `benchmarks/2026-11-23`, compile the counter reader once.
+
+```sh
+clang -O2 -dynamiclib resource.c -o metrics.dylib
+```
+
+Cache the exact image in both engines before timing. With Docker Desktop open, run the following commands. Repeat with Smol Studio open and `context=smol`.
+
+```sh
+context=desktop-linux
+image=python@sha256:900229622a576409d52f7a66b24cf441415a828d7e503b0107bf56452a4e44ac
+docker --context "$context" pull --platform linux/arm64 "$image"
+docker --context "$context" tag "$image" smol-studio-benchmark:2026-11-23
+```
+
+Use AC power. Run one app at a time, hide its window, and start each trial with zero running containers on its endpoint. Keep the same Docker CLI and Compose version for both. Run these blocks in order from the benchmark directory. The driver checks HTTP readiness and the hash, saves the samples, and removes its own Compose project.
+
+```sh
+# Docker Desktop open
+python3 run_trial.py docker runs/D1
+
+# Quit Docker Desktop and open Smol Studio
+python3 run_trial.py studio runs/S1
+python3 run_trial.py studio runs/S2
+python3 run_trial.py studio runs/S-empty --empty
+
+# Quit Smol Studio and open Docker Desktop
+python3 run_trial.py docker runs/D2
+python3 run_trial.py docker runs/D3
+python3 run_trial.py docker runs/D-empty --empty
+
+# Quit Docker Desktop and open Smol Studio
+python3 run_trial.py studio runs/S3
+```
+
+Each `--empty` run waits six minutes before sampling. Summarize each app’s results separately.
+
+```sh
+python3 report.py runs/S1 runs/S2 runs/S3 runs/S-empty
+python3 report.py runs/D1 runs/D2 runs/D3 runs/D-empty
+```
+
 ## Workload
 
 Both apps used Docker CLI 29.10.0 and Compose 5.7.1. The [Compose file](compose.yaml) starts a Python HTTP server with one CPU, 256 MiB of memory, a read-only host folder, and a published port. Each trial started with zero running containers on the tested endpoint. We retained the installations’ existing caches and engine-wide settings. Both engines used the same locally cached Linux ARM64 image, with identical filesystem layers and image config `sha256:0634ddd6fbc80b559647af2986d53aed536f89a8a29ea86fbf848d1e6e8c0b18`.
