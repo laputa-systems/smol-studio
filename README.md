@@ -12,9 +12,13 @@
 
 **A native desktop app for local and cloud microVMs.** Create a Linux machine on your computer, open its console, and copy files in or out. Connect a Smol Cloud account to see remote machines alongside your local ones.
 
+![Smol Studio with the local dev machine running and its Console showing the Linux guest kernel](assets/machine-console.png)
+
 ## Run from source
 
 Install Rust 1.95 or later and the [Smol CLI bundle](https://github.com/smol-machines/smol#cli) for your host. The bundle provides the `smol` command and the engine Studio uses to run local machines.
+
+For the walkthrough on **Linux x86_64**, use the [Smol CLI v1.35.0 bundle](https://github.com/smol-machines/smol/releases/download/v1.35.0/smol-1.35.0-linux-x86_64.tar.gz). Extract the archive, add its directory to your `PATH`, and run `smol --version` to confirm. With the standalone v1.36.1 bundle, the VM boot process exited before the guest agent was ready during testing on Linux x86_64.
 
 On Ubuntu or Debian, install the desktop build dependencies first. Local machines also need access to `/dev/kvm`.
 
@@ -35,8 +39,9 @@ Studio finds `smol` on your `PATH`. To use a specific installation, launch with 
 
 1. Open **Machines → New machine → On this computer**.
 2. Name the machine `dev`, leave **Container image** set to **None (bare Linux)**, and choose **Create machine**.
-3. Select `dev`, choose **Start**, then open **Console** and run `uname -a` to see the guest kernel.
-4. Choose **Stop** when you’re done. Closing the Studio window leaves the machine running.
+3. Select `dev`, choose **Start**, and wait for **Running**.
+4. Open **Console**, type `uname -a` into **Run a command**, and click **Run**. Under **Output**, look for the guest kernel and `Exit status: 0`, as shown above.
+5. Choose **Stop** when you’re done. Closing the Studio window leaves the machine running.
 
 ## Containers and images
 
