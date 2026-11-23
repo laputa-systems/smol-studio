@@ -20,7 +20,7 @@ Studio’s desktop interface uses GPU-accelerated rendering and requests a low-p
 
 ## Smol Studio vs. Docker Desktop
 
-We ran the same Python HTTP server on an M4 Max MacBook Pro, one app at a time. Both windows were hidden. The table shows the median of three runs on AC power.
+We ran the same Python HTTP server on an M4 Max MacBook Pro, one app at a time. Both windows were hidden.
 
 | | Smol Studio 0.1.0 | Docker Desktop 4.56.0 |
 | --- | ---: | ---: |
