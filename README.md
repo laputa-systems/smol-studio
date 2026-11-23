@@ -12,7 +12,7 @@
 
 **A Docker Desktop replacement for running containers and Linux VMs, designed to keep CPU and memory use low and extend laptop battery life.** On macOS and Linux, open your existing Compose project, import containers from Docker Desktop, and keep using the Docker CLI.
 
-**Built for coding agents.** Connect your agent through the Model Context Protocol (MCP) to run Compose projects, inspect container logs, and manage Linux VMs. [Connect a coding agent](#connect-a-coding-agent)
+**Built for coding agents.** Agents with shell access can run Compose projects, read container logs, and manage Linux VMs directly with the Docker and Smol CLIs. [Use Studio with a coding agent](#use-studio-with-a-coding-agent)
 
 ![Smol Studio with the local dev machine running and its Console showing the Linux guest kernel](assets/machine-console.png)
 
@@ -75,9 +75,17 @@ Studio finds `smol` on your `PATH`. To use a specific installation, launch with 
 
 In **Machines → New machine**, choose **Connect your account** to sign in. Once connected, choose **In Smol Cloud** to create a remote machine. The location filter lets you switch between local and cloud machines.
 
-## Connect a coding agent
+## Use Studio with a coding agent
 
-In **Settings → Runtime**, choose **Copy agent configuration** under **Agent tools**. Add the configuration to your Model Context Protocol (MCP) client and keep Studio open. Your agent can then list machines, read their logs, and check the progress of transfers between your computer and Smol Cloud.
+Give the agent shell access to the configured `smol` Docker context and the Smol CLI. From a Compose project directory, it can start services and inspect their logs. For a running Linux VM such as `dev`, it can execute commands inside the guest.
+
+```sh
+docker --context smol compose up -d
+docker --context smol compose logs --tail 50
+smol machine exec --name dev -- uname -a
+```
+
+**Optional MCP integration.** To give an agent structured access to the open desktop, including Studio’s saved project and transfer records, choose **Settings → Runtime → Agent tools → Copy agent configuration**. Add the configuration to your Model Context Protocol (MCP) client and keep Studio open while using those tools.
 
 ## Development
 
