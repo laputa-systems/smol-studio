@@ -19,10 +19,12 @@ Medians from the same M1 run. The file tests used warm 1 KiB files. PostgreSQL r
 | HTTP request from host to app | 30 | 4.0 ms | 1.5 ms |
 | PostgreSQL transactions per second | 5 | 3,128 | 2,546 |
 | Read 5,000 bind-mounted files | 5 | 99.7 ms | 523.6 ms |
-| Write 1,000 bind-mounted files | 5 | 233.6 ms | 268.8 ms |
+| Overwrite 1,000 bind-mounted files | 5 | 233.6 ms | 268.8 ms |
 | Read 5,000 named-volume files | 5 | 100.9 ms | 33.5 ms |
-| Write 1,000 named-volume files | 5 | 242.5 ms | 17.0 ms |
-| Host edit to file watcher completion | 3 | 224.7 ms | 22.8 ms |
+| Overwrite 1,000 named-volume files | 5 | 242.5 ms | 17.0 ms |
+| Host file creation to watcher command exit | 3 | 224.7 ms | 22.8 ms |
+
+The write test opened, truncated, wrote, and closed each existing file without calling `fsync`. The watcher timer started before the host created a file and stopped when `docker exec` exited. The watcher accepted any matching event in the directory. [M4 Max follow-up with filename checks and separate notification timings](filesystem.md)
 
 ## CPU and memory
 
