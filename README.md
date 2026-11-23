@@ -12,6 +12,10 @@
 
 **A Docker Desktop replacement for running containers and Linux VMs, designed to keep CPU and memory use low and extend laptop battery life.** On macOS and Linux, open your existing Compose project, import containers from Docker Desktop, and keep using the Docker CLI.
 
+**Built for coding agents.** Connect your agent through the Model Context Protocol (MCP) to run Compose projects, inspect container logs, and manage Linux VMs. [Connect a coding agent](#connect-a-coding-agent)
+
+![Smol Studio with the local dev machine running and its Console showing the Linux guest kernel](assets/machine-console.png)
+
 ## Run your Compose project
 
 1. [Build and launch Studio](#run-from-source), then choose **Home → Open project…**. Select the folder containing your Compose file, review the detected configuration, and choose **Run project**.
