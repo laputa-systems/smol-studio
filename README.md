@@ -10,11 +10,23 @@
 
 # Smol Studio
 
-**A Docker Desktop replacement for running containers and Linux VMs, designed to keep CPU and memory use low and extend laptop battery life.** On macOS and Linux, bring your containers and their data over from Docker Desktop and keep using the Docker CLI.
+**A drop-in Docker Desktop replacement for local Docker CLI and Compose workflows on macOS and Linux.** Select the `smol` Docker context to run the same commands and Compose files. You can also run Linux VMs directly in Studio.
 
 **Built for coding agents.** Agents with shell access can start containers, read logs, and manage Linux VMs directly with the Docker and Smol CLIs.
 
 ![Smol Studio with the local dev machine running and its Console showing the Linux guest kernel](assets/machine-console.png)
+
+## Same workload, measured on one Mac
+
+The same Compose file ran Postgres, Redis, and a Python app on both engines. On an M1 Mac mini, the Smol engine used **54% less process memory and 61% less CPU** during the 30 seconds after the stack became ready.
+
+| Three-service stack | Smol engine | Docker Desktop |
+| --- | ---: | ---: |
+| Median process footprint | 715 MiB | 1,544 MiB |
+| Mean CPU (% of one core) | 8.36% | 21.57% |
+| Median time to ready (3 starts) | 2.95 s | 2.59 s |
+
+The comparison excludes the Studio window. Energy use and laptop battery life remain unmeasured. The tested engine also passed Testcontainers and Dev Containers workflows and failed a Buildx `COPY` case. [Method, versions, and recorded samples](benchmarks/2026-11-13/README.md)
 
 ## Bring your work from Docker Desktop
 

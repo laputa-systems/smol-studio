@@ -1,0 +1,27 @@
+runtime,workflow,trial,seconds,outcome
+docker,compose_fresh_stack_ready,1,2.5855318330000046,pass
+docker,compose_fresh_stack_ready,2,2.586276292000008,pass
+docker,compose_fresh_stack_ready,3,2.57113733300001,pass
+docker,testcontainers_postgres_query,1,2.3903252499999894,pass
+docker,testcontainers_postgres_query,2,1.727674583999999,pass
+docker,testcontainers_postgres_query,3,1.732653874999997,pass
+docker,testcontainers_postgres_query,4,1.7487216250000017,pass
+docker,testcontainers_postgres_query,5,1.3825700409999797,pass
+docker,devcontainer_up_postcreate_exec,1,1.774578292000001,pass
+docker,devcontainer_up_postcreate_exec,2,1.149026957999979,pass
+docker,devcontainer_up_postcreate_exec,3,1.1565367919999971,pass
+docker,buildx_uncached_run_copy_load,1,0.46225412499998697,pass
+docker,buildx_uncached_run_copy_load,2,0.46124604100000965,pass
+docker,buildx_uncached_run_copy_load,3,0.44225166699999363,pass
+smol,compose_fresh_stack_ready,1,2.9733026250000023,pass
+smol,compose_fresh_stack_ready,2,2.949741541999998,pass
+smol,compose_fresh_stack_ready,3,2.9054598329999948,pass
+smol,testcontainers_postgres_query,1,3.355309583999997,pass
+smol,testcontainers_postgres_query,2,2.690565042000003,pass
+smol,testcontainers_postgres_query,3,2.6799085830000138,pass
+smol,testcontainers_postgres_query,4,2.7560134999999946,pass
+smol,testcontainers_postgres_query,5,2.644548915999991,pass
+smol,devcontainer_up_postcreate_exec,1,2.5887926660000176,pass
+smol,devcontainer_up_postcreate_exec,2,1.3082934170000158,pass
+smol,devcontainer_up_postcreate_exec,3,1.3139459160000229,pass
+smol,buildx_setup,1,,failed at Dockerfile COPY

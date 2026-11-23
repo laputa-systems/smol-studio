@@ -1,0 +1,34 @@
+services:
+  db:
+    image: mirror.gcr.io/library/postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: benchmark
+    cpus: 1
+    mem_limit: 512m
+    volumes: ["db:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+  cache:
+    image: mirror.gcr.io/library/redis:7-alpine
+    cpus: 1
+    mem_limit: 256m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+  app:
+    image: mirror.gcr.io/library/python:3.12-alpine
+    cpus: 1
+    mem_limit: 256m
+    command: ["python", "/bench/app.py"]
+    volumes: ["./app.py:/bench/app.py:ro"]
+    ports: ["127.0.0.1::8080"]
+    depends_on:
+      db: {condition: service_healthy}
+      cache: {condition: service_healthy}
+volumes:
+  db:
