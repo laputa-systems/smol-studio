@@ -65,8 +65,6 @@ docker --context smol compose ps
 2. Select `dev` and click **Start**. Once **Running**, open **Console**, enter `uname -a`, and click **Run**. Expect the guest kernel and `Exit status: 0`.
 3. Click **Stop** when finished. Closing Studio leaves the VM running.
 
-![Running dev VM with uname -a output in Console](assets/machine-console.png)
-
 ## Smol Cloud
 
 Under **Machines → New machine**, choose **Connect your account** to sign in, then **In Smol Cloud** to create a VM.
