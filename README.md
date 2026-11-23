@@ -10,21 +10,11 @@
 
 # Smol Studio
 
-**A Docker Desktop replacement for running containers and Linux VMs, designed to keep CPU and memory use low and extend laptop battery life.** On macOS and Linux, open your existing Compose project, import containers from Docker Desktop, and keep using the Docker CLI.
+**A Docker Desktop replacement for running containers and Linux VMs, designed to keep CPU and memory use low and extend laptop battery life.** On macOS and Linux, bring your containers and their data over from Docker Desktop and keep using the Docker CLI.
 
-**Built for coding agents.** Agents with shell access can run Compose projects, read container logs, and manage Linux VMs directly with the Docker and Smol CLIs. [Use Studio with a coding agent](#use-studio-with-a-coding-agent)
+**Built for coding agents.** Agents with shell access can start containers, read logs, and manage Linux VMs directly with the Docker and Smol CLIs. [Use Studio with a coding agent](#use-studio-with-a-coding-agent)
 
 ![Smol Studio with the local dev machine running and its Console showing the Linux guest kernel](assets/machine-console.png)
-
-## Run your Compose project
-
-1. [Build and launch Studio](#run-from-source), then choose **Home → Open project…**. Select the folder containing your Compose file, review the detected configuration, and choose **Run project**.
-2. Open **Containers** to see the project’s services. Select a container to read its logs or browse its files.
-3. From the same project folder, check the services in your terminal. The explicit context sends the command to Studio’s engine.
-
-```sh
-docker --context smol compose ps
-```
 
 ## Bring your work from Docker Desktop
 
@@ -60,6 +50,16 @@ cargo run --locked --bin smol-studio
 ```
 
 Studio finds `smol` on your `PATH`. To use a specific installation, launch with `cargo run --locked --bin smol-studio -- --cli /path/to/smol`.
+
+## Run your Compose project
+
+1. [Build and launch Studio](#run-from-source), then choose **Home → Open project…**. Select the folder containing your Compose file, review the detected configuration, and choose **Run project**.
+2. Open **Containers** to see the project’s services. Select a container to read its logs or browse its files.
+3. From the same project folder, check the services in your terminal. The explicit context sends the command to Studio’s engine.
+
+```sh
+docker --context smol compose ps
+```
 
 ## Run a Linux machine
 
