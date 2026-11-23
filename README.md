@@ -22,21 +22,19 @@ If you need the data in an existing container, choose **Home → Import from Doc
 
 Start the copies from **Containers** when you’re ready. The original containers and volumes stay in Docker Desktop. Host-mounted folders stay on your computer.
 
-## See what uses resources
+## Resource usage
 
-Open **Activity Monitor** to see CPU use, memory, and disk I/O. On Apple Silicon laptops, **Battery equiv.** estimates the CPU energy used by a process as a percentage of a full charge. Activity Monitor starts sampling when you first open it and switches to a 30-second interval when you leave the view.
+**Activity Monitor** shows CPU, memory, and disk I/O by process. On Apple Silicon laptops, **Battery equiv.** expresses CPU energy consumed since monitoring resumed as a percentage of full battery capacity.
 
-To compare Studio with Docker Desktop on your laptop, run the same Compose project in each, one runtime at a time. Compare total host memory and CPU after the services settle. For battery life, repeat the same unplugged workload at the same screen brightness and measure the change in charge over the same interval.
+To compare runtimes, run the same workload separately in Studio and Docker Desktop. Measure host CPU and memory after startup settles. For battery drain, compare charge lost over equal unplugged intervals at the same brightness.
 
 ## Run from source
 
-Install Rust 1.95 or later and the [Smol CLI bundle](https://github.com/smol-machines/smol#cli) for your host. The bundle provides the `smol` command and the engine Studio uses to run local machines.
+Install Rust 1.95+ and put the [Smol CLI](https://github.com/smol-machines/smol#cli) on your `PATH`. For containers, also install a Studio-compatible `smolvm` engine, Docker CLI, and Compose plugin.
 
-For the bare Linux machine walkthrough below on **Linux x86_64**, use the [Smol CLI v1.35.0 bundle](https://github.com/smol-machines/smol/releases/download/v1.35.0/smol-1.35.0-linux-x86_64.tar.gz). Extract the archive, add its directory to your `PATH`, and run `smol --version` to confirm. With the standalone v1.36.1 bundle, the VM boot process exited before the guest agent was ready during testing on Linux x86_64.
+For local VMs on Linux, enable access to `/dev/kvm`. On Linux x86_64, use the [v1.35.0 CLI bundle](https://github.com/smol-machines/smol/releases/download/v1.35.0/smol-1.35.0-linux-x86_64.tar.gz). The standalone v1.36.1 bundle failed to boot the test VM.
 
-Source builds also need a Studio-compatible `smolvm` engine, Docker CLI, and Compose plugin for container workflows. The [desktop packager](packaging/package.py) bundles these tools with Studio.
-
-On Ubuntu or Debian, install the desktop build dependencies first. Local machines also need access to `/dev/kvm`.
+On Debian or Ubuntu, install the build dependencies first.
 
 ```sh
 sudo apt-get install build-essential pkg-config cmake perl libxkbcommon-dev \
@@ -49,7 +47,7 @@ cd smol-studio
 cargo run --locked --bin smol-studio
 ```
 
-Studio finds `smol` on your `PATH`. To use a specific installation, launch with `cargo run --locked --bin smol-studio -- --cli /path/to/smol`.
+To select another CLI, append `-- --cli /path/to/smol` to the Cargo command.
 
 ## Run your Compose project
 
@@ -63,21 +61,19 @@ docker --context smol compose ps
 
 ## Run a Linux machine
 
-1. Open **Machines → New machine → On this computer**.
-2. Name the machine `dev`, leave **Container image** set to **None (bare Linux)**, and choose **Create machine**.
-3. Select `dev`, choose **Start**, and wait for **Running**.
-4. Open **Console**, type `uname -a` into **Run a command**, and click **Run**. Under **Output**, look for the guest kernel and `Exit status: 0`, as shown below.
-5. Choose **Stop** when you’re done. Closing the Studio window leaves the machine running.
+1. Choose **Machines → New machine → On this computer**. Name it `dev`, keep **None (bare Linux)**, and click **Create machine**.
+2. Select `dev` and click **Start**. Once **Running**, open **Console**, enter `uname -a`, and click **Run**. Expect the guest kernel and `Exit status: 0`.
+3. Click **Stop** when finished. Closing Studio leaves the VM running.
 
-![Smol Studio with the local dev machine running and its Console showing the Linux guest kernel](assets/machine-console.png)
+![Running dev VM with uname -a output in Console](assets/machine-console.png)
 
 ## Smol Cloud
 
-In **Machines → New machine**, choose **Connect your account** to sign in. Once connected, choose **In Smol Cloud** to create a remote machine. The location filter lets you switch between local and cloud machines.
+Under **Machines → New machine**, choose **Connect your account** to sign in, then **In Smol Cloud** to create a VM.
 
 ## Use Studio with a coding agent
 
-Give the agent shell access to the configured `smol` Docker context and the Smol CLI. From a Compose project directory, it can start services and inspect their logs. For a running Linux VM such as `dev`, it can execute commands inside the guest.
+Shell agents can use the CLIs directly. Run the Docker commands in a Compose project with the `smol` context configured. The last command requires a running VM named `dev`.
 
 ```sh
 docker --context smol compose up -d
@@ -85,7 +81,7 @@ docker --context smol compose logs --tail 50
 smol machine exec --name dev -- uname -a
 ```
 
-**Optional MCP integration.** To give an agent structured access to the open desktop, including Studio’s saved project and transfer records, choose **Settings → Runtime → Agent tools → Copy agent configuration**. Add the configuration to your Model Context Protocol (MCP) client and keep Studio open while using those tools.
+**Optional MCP.** For access to Studio’s saved projects and transfers, choose **Settings → Runtime → Agent tools → Copy agent configuration**. Paste it into your MCP client and keep Studio open.
 
 ## Development
 
