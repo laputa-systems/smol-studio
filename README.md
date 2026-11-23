@@ -12,6 +12,8 @@
 
 **A drop-in Docker Desktop replacement for local Docker CLI and Compose workflows on macOS and Linux.** Select the `smol` Docker context to run the same commands and Compose files. You can also run Linux VMs directly in Studio.
 
+Studio’s desktop interface uses GPU-accelerated rendering and requests a low-power graphics adapter.
+
 **Built for coding agents.** Agents with shell access can start containers, read logs, and manage Linux VMs directly with the Docker and Smol CLIs.
 
 ![Smol Studio with the local dev machine running and its Console showing the Linux guest kernel](assets/machine-console.png)
