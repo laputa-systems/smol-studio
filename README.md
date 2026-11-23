@@ -10,15 +10,37 @@
 
 # Smol Studio
 
-**A native desktop app for local and cloud microVMs.** Create a Linux machine on your computer, open its console, and copy files in or out. Connect a Smol Cloud account to see remote machines alongside your local ones.
+**A Docker Desktop replacement for running containers and Linux VMs, designed to keep CPU and memory use low and extend laptop battery life.** On macOS and Linux, open your existing Compose project, import containers from Docker Desktop, and keep using the Docker CLI.
 
-![Smol Studio with the local dev machine running and its Console showing the Linux guest kernel](assets/machine-console.png)
+## Run your Compose project
+
+1. [Build and launch Studio](#run-from-source), then choose **Home → Open project…**. Select the folder containing your Compose file, review the detected configuration, and choose **Run project**.
+2. Open **Containers** to see the project’s services. Select a container to read its logs or browse its files.
+3. From the same project folder, check the services in your terminal. The explicit context sends the command to Studio’s engine.
+
+```sh
+docker --context smol compose ps
+```
+
+## Bring your work from Docker Desktop
+
+If you need the data in an existing container, choose **Home → Import from Docker Desktop…**. Select the containers and review the plan. Confirming the import stops the selected originals, copies their writable files and local volumes, and verifies the volume contents and ownership.
+
+Start the copies from **Containers** when you’re ready. The original containers and volumes stay in Docker Desktop. Host-mounted folders stay on your computer.
+
+## See what uses resources
+
+Open **Activity Monitor** to see CPU use, memory, and disk I/O. On Apple Silicon laptops, **Battery equiv.** estimates the CPU energy used by a process as a percentage of a full charge. Activity Monitor starts sampling when you first open it and switches to a 30-second interval when you leave the view.
+
+To compare Studio with Docker Desktop on your laptop, run the same Compose project in each, one runtime at a time. Compare total host memory and CPU after the services settle. For battery life, repeat the same unplugged workload at the same screen brightness and measure the change in charge over the same interval.
 
 ## Run from source
 
 Install Rust 1.95 or later and the [Smol CLI bundle](https://github.com/smol-machines/smol#cli) for your host. The bundle provides the `smol` command and the engine Studio uses to run local machines.
 
-For the walkthrough on **Linux x86_64**, use the [Smol CLI v1.35.0 bundle](https://github.com/smol-machines/smol/releases/download/v1.35.0/smol-1.35.0-linux-x86_64.tar.gz). Extract the archive, add its directory to your `PATH`, and run `smol --version` to confirm. With the standalone v1.36.1 bundle, the VM boot process exited before the guest agent was ready during testing on Linux x86_64.
+For the bare Linux machine walkthrough below on **Linux x86_64**, use the [Smol CLI v1.35.0 bundle](https://github.com/smol-machines/smol/releases/download/v1.35.0/smol-1.35.0-linux-x86_64.tar.gz). Extract the archive, add its directory to your `PATH`, and run `smol --version` to confirm. With the standalone v1.36.1 bundle, the VM boot process exited before the guest agent was ready during testing on Linux x86_64.
+
+Source builds also need a Studio-compatible `smolvm` engine, Docker CLI, and Compose plugin for container workflows. The [desktop packager](packaging/package.py) bundles these tools with Studio.
 
 On Ubuntu or Debian, install the desktop build dependencies first. Local machines also need access to `/dev/kvm`.
 
@@ -35,21 +57,15 @@ cargo run --locked --bin smol-studio
 
 Studio finds `smol` on your `PATH`. To use a specific installation, launch with `cargo run --locked --bin smol-studio -- --cli /path/to/smol`.
 
-## Quick start
+## Run a Linux machine
 
 1. Open **Machines → New machine → On this computer**.
 2. Name the machine `dev`, leave **Container image** set to **None (bare Linux)**, and choose **Create machine**.
 3. Select `dev`, choose **Start**, and wait for **Running**.
-4. Open **Console**, type `uname -a` into **Run a command**, and click **Run**. Under **Output**, look for the guest kernel and `Exit status: 0`, as shown above.
+4. Open **Console**, type `uname -a` into **Run a command**, and click **Run**. Under **Output**, look for the guest kernel and `Exit status: 0`, as shown below.
 5. Choose **Stop** when you’re done. Closing the Studio window leaves the machine running.
 
-## Containers and images
-
-Open **Containers** to inspect a container’s logs and browse its files. Use **Images** to choose an image to run, and **Volumes** to inspect persistent data. With the Docker CLI installed and the `smol` context configured, you can list the same local containers from your terminal.
-
-```sh
-docker --context smol ps -a
-```
+![Smol Studio with the local dev machine running and its Console showing the Linux guest kernel](assets/machine-console.png)
 
 ## Smol Cloud
 

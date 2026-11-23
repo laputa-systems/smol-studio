@@ -15,28 +15,10 @@ impl Studio {
                         .color(design::palette(ui).muted));
                     ui.add_space(22.0);
 
-                    design::card(ui.ctx()).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(design::heading("Virtual Machines", 17.0));
-                        ui.label("Create a machine for your tools, terminal and files, or open an existing local or cloud machine.");
-                        ui.add_space(10.0);
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.add_enabled(self.local_ready(), egui::Button::new("New machine…")).clicked() {
-                                self.workspace = Workspace::Machines;
-                                self.create = Some(crate::new_machine_ui::Editor::default());
-                            }
-                            if ui.button("Open machines").clicked() {
-                                self.navigate(Destination::Machines);
-                            }
-                        });
-                    });
-
-                    ui.add_space(12.0);
-
                     if !cfg!(windows) {
                         design::card(ui.ctx()).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(design::heading("Run a project", 17.0));
+                            ui.label(design::heading("Run a Compose project", 17.0));
                             ui.label("Open your project folder. Studio finds its Compose configuration and runs the services on this computer.");
                             ui.add_space(10.0);
                             if ui.add_enabled(!self.docker.navigating(), design::primary(ui, "Open project…")).clicked() {
@@ -44,9 +26,7 @@ impl Studio {
                                 self.docker.open_project(frame, ui.ctx());
                             }
                         });
-                    }
 
-                    if !cfg!(windows) {
                         ui.add_space(12.0);
                         design::card(ui.ctx()).show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -65,7 +45,24 @@ impl Studio {
                                 self.navigate(Destination::Docker(Kind::Containers));
                             }
                         });
+                        ui.add_space(12.0);
                     }
+
+                    design::card(ui.ctx()).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(design::heading("Virtual Machines", 17.0));
+                        ui.label("Create a machine for your tools, terminal and files, or open an existing local or cloud machine.");
+                        ui.add_space(10.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.add_enabled(self.local_ready(), egui::Button::new("New machine…")).clicked() {
+                                self.workspace = Workspace::Machines;
+                                self.create = Some(crate::new_machine_ui::Editor::default());
+                            }
+                            if ui.button("Open machines").clicked() {
+                                self.navigate(Destination::Machines);
+                            }
+                        });
+                    });
                 });
             });
     }
