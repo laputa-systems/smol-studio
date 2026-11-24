@@ -35,7 +35,7 @@ On the M4 Max, Studio used less memory and did less background CPU work at idle,
 
 With no containers running, Studio used 597 MiB of memory and 0.87% of one core. Docker Desktop used 1,917 MiB and 6.07%. Each app was sampled once for 30 seconds after six idle minutes. [Empty-desktop results](benchmarks/docker-desktop.md#results)
 
-Kubernetes was off throughout. The power test used identical VM sizes. The other tests used each app’s configured VM size. [Full results and reproduction steps](benchmarks/README.md)
+For the ten-minute power test, each app ran the same database API with 14 vCPUs, 8 GiB of VM memory, and no Kubernetes cluster running. Other tests used each app’s configured VM size. [Full results and reproduction steps](benchmarks/README.md)
 
 ## Bring your work from Docker Desktop or OrbStack
 
