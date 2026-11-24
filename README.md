@@ -10,7 +10,7 @@
 
 # Smol Studio
 
-**A Docker Desktop replacement for local containers and Compose on macOS and Linux.** Studio is built on smolvm, our microVM runtime optimized for low resource use. Containers share one Linux kernel, and Studio watches for file changes only in host paths mounted by running containers. New container workspaces use the `smol` Docker context for CLI and Compose. Named volumes live on the VM’s Linux disk. For a separate kernel, create a machine under **Machines → New machine**.
+**A Docker Desktop replacement for local containers and Compose on macOS and Linux.** Studio is built on smolvm, our microVM runtime optimized for low resource use. Containers share one Linux kernel, and Studio watches for file changes only in host paths mounted by running containers. New container workspaces use the `smol` Docker context for CLI and Compose. Named volumes live on the VM’s Linux disk. For a separate kernel, create a machine under **Machines → New machine**. On Apple Silicon with Rosetta installed, a local machine can run a `linux/amd64` container image. Enable **Run Intel Linux binaries (Rosetta)** when creating it.
 
 Existing `smol` contexts keep their engine and data. The shared VM mounts your home directory at its host path for project bind mounts and forwards listening TCP ports above 1023 to host loopback. Use a published port to open a web app. To prepare the same container workspace from a terminal, run `smol-studio --prepare-containers`.
 

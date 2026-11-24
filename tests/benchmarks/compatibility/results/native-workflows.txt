@@ -31,3 +31,12 @@ Darwin
 OrbStack Compose migration: source, then rebuilt Studio app
 Order total: 99
 Order total: 99
+
+Default Studio shared Docker workspace on Apple Silicon (Studio 1.0.0)
+$ docker --context smol pull --platform linux/amd64 alpine:3.22
+Digest: sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+$ docker --context smol image inspect alpine:3.22 --format '{{.Os}}/{{.Architecture}}'
+linux/amd64
+$ docker --context smol run --pull never --platform linux/amd64 --rm alpine:3.22 /bin/uname -m
+exec /bin/uname: exec format error
+Exit code: 255

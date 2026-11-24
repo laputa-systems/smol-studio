@@ -43,9 +43,11 @@ docker --context smol compose -p "$project" -f "$file" exec -T app check-orders
 
 We repeated the project migration from Docker Desktop and checked the rebuilt app against its copied database there as well. The review identifies settings that need a manual migration, including privileged containers and static container IPs. Kubernetes-managed containers stay with their cluster.
 
-## Run an Intel Linux program on Apple Silicon
+## Run an Intel Linux image on Apple Silicon
 
 On an Apple Silicon Mac with Rosetta installed, open **Machines → New machine → On this computer**, choose an image that publishes an amd64 variant and enable **Run Intel Linux binaries (Rosetta)**. Create and start the machine. In an Alpine guest, run `apk --print-arch`. The live test created the VM through Studio’s machine-creation code, started it, and observed `x86_64` from inside the guest. [Live Rosetta test](../src/runtime.rs)
+
+The default shared Docker workspace in Studio 1.0.0 starts without Rosetta. On the same M4 Max, it pulled the amd64 Alpine image successfully, then returned `exec format error` when starting the container. [Recorded commands and output](../tests/benchmarks/compatibility/results/native-workflows.txt)
 
 ## Run a Mac command from Linux
 
