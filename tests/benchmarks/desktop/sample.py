@@ -22,6 +22,8 @@ def snapshot(app, read_metrics, preexisting, roles):
 
     if app == "studio":
         paths = ("/Smol Studio.app/", "/smolvm-bin", "/smolvm-boot", "/smol-bin", "/smol-studio")
+    elif app == "orbstack":
+        paths = ("/OrbStack.app/",)
     else:
         paths = ("/Docker.app/", "/com.docker.vmnetd", "/com.apple.Virtualization.VirtualMachine")
 
@@ -62,7 +64,9 @@ def snapshot(app, read_metrics, preexisting, roles):
                 roles[key] = "smol-studio (bind watcher)" if "--watch-container-mounts " in args else name
             name = roles[key]
         result[pid, counters[0]] = (name, *list(counters)[1:])
-    ui = "smol-studio" if app == "studio" else "Docker Desktop"
+    ui = {"studio": "smol-studio", "docker": "Docker Desktop", "orbstack": "OrbStack"}[app]
+    if app == "orbstack" and not any(row[0] == "OrbStack Helper" for row in result.values()):
+        raise RuntimeError("Missing OrbStack VM helper")
     if not any(row[0] == ui for row in result.values()):
         raise RuntimeError(f"Missing desktop process: {ui}")
     return time.monotonic(), result
@@ -71,7 +75,7 @@ def snapshot(app, read_metrics, preexisting, roles):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--processes", type=Path, help="Write per-executable counters")
-    parser.add_argument("app", choices=("studio", "docker"))
+    parser.add_argument("app", choices=("studio", "docker", "orbstack"))
     parser.add_argument("command", nargs="+", help="Command to measure, e.g. sleep 30")
     args = parser.parse_args()
     library = ctypes.CDLL(str(Path(__file__).with_name("metrics.dylib").resolve()))

@@ -1,5 +1,6 @@
 """Usage: python3 filesystem_host.py DOCKER_CONTEXT (start the desktop app first)."""
 import json
+import os
 from pathlib import Path
 import select
 import socket
@@ -8,7 +9,7 @@ import sys
 import tempfile
 import time
 
-IMAGE = "python@sha256:900229622a576409d52f7a66b24cf441415a828d7e503b0107bf56452a4e44ac"
+IMAGE = os.environ.get("BENCH_IMAGE_PREFIX", "") + "python@sha256:900229622a576409d52f7a66b24cf441415a828d7e503b0107bf56452a4e44ac"
 
 
 def run(context):

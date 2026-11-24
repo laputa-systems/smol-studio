@@ -31,17 +31,20 @@ def capture(app, command, path, stderr=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", choices=["studio", "docker"])
+    parser.add_argument("app", choices=["studio", "docker", "orbstack"])
     parser.add_argument("output", type=Path, help="New trial directory")
     parser.add_argument("--empty", action="store_true", help="Measure six minutes after teardown")
+    parser.add_argument("--background-containers", type=int, default=0,
+                        help="Expected running containers before this test (default: zero)")
     args = parser.parse_args()
     if not (HERE / "metrics.dylib").is_file():
         parser.error("Compile resource.c first (see benchmarks/docker-desktop.md)")
     args.output.mkdir(parents=True, exist_ok=False)
-    context = "smol" if args.app == "studio" else "desktop-linux"
+    context = {"studio": "smol", "docker": "desktop-linux", "orbstack": "orbstack"}[args.app]
     cli = ["docker", "--context", context]
-    if subprocess.check_output([*cli, "ps", "-q"]).strip():
-        parser.error(f"Benchmark requires zero running containers in {context}")
+    count = len(subprocess.check_output([*cli, "ps", "-q"]).splitlines())
+    if count != args.background_containers:
+        parser.error(f"Expected {args.background_containers} running containers in {context}, found {count}")
     if args.empty:
         time.sleep(360)
         capture(args.app, ["sleep", "30"], args.output / "empty_desktop.csv")

@@ -1,6 +1,7 @@
 # Benchmarks
 
 - [Smol Studio vs. Docker Desktop](docker-desktop.md) compares Studio 1.0.0 and Docker Desktop 4.56.0 on an M4 Max. Includes memory, CPU, startup time, CPU energy, raw samples, and reproduction steps.
+- [Smol Studio vs. OrbStack](orbstack.md) compares the same Compose and filesystem workloads on the M4 Max.
 - [Smol container engine](container-engine.md) covers Docker compatibility, PostgreSQL throughput, and filesystem performance on an M1 Mac mini.
 - [Named volumes and file watching](filesystem.md) compares both desktop apps on the M4 Max, including writes inside the container and host edits to an existing file.
 - [Docker named volumes](named-volumes.md) compares file creation, overwrites, and explicit syncs on the two apps’ Linux-backed volumes. Includes cross-container sharing and persistence checks.

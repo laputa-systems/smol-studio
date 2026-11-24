@@ -37,7 +37,7 @@ Smol Studio used **95% less estimated CPU energy** than Docker Desktop while the
 | Overwrite 1,000 host-mounted files | 319.5 ms | 242.4 ms |
 | Edit a host file → watcher acknowledgment | 12.0 ms | 12.3 ms |
 
-Memory includes each app’s UI, helpers, and VM. CPU is a percentage of one core. Energy is macOS’s estimate for CPU work. We didn’t measure battery life. [Reproduce the benchmark](benchmarks/docker-desktop.md#reproduce-the-comparison) · [Results and samples](benchmarks/docker-desktop.md#results) · [Named volumes](benchmarks/named-volumes.md) · [File watching](benchmarks/filesystem.md)
+Memory includes each app’s UI, helpers, and VM. CPU is a percentage of one core. Energy is macOS’s estimate for CPU work. We didn’t measure battery life. [Reproduce the benchmark](benchmarks/docker-desktop.md#reproduce-the-comparison) · [Results and samples](benchmarks/docker-desktop.md#results) · [Named volumes](benchmarks/named-volumes.md) · [File watching](benchmarks/filesystem.md) · [OrbStack comparison](benchmarks/orbstack.md)
 
 ## Bring your work from Docker Desktop
 

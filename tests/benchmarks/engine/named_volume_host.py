@@ -1,12 +1,13 @@
 """Usage: python3 named_volume_host.py DOCKER_CONTEXT"""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import time
 import uuid
 
-IMAGE = "python@sha256:900229622a576409d52f7a66b24cf441415a828d7e503b0107bf56452a4e44ac"
+IMAGE = os.environ.get("BENCH_IMAGE_PREFIX", "") + "python@sha256:900229622a576409d52f7a66b24cf441415a828d7e503b0107bf56452a4e44ac"
 
 
 def run(context):
