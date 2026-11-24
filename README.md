@@ -36,7 +36,7 @@ VM memory limits for the HTTP test were 4 GiB (Studio), 8 GiB (Docker Desktop), 
 
 ### Application performance
 
-**Parity** means speeds within 5%. Cold starts use an existing workspace. Compose starts use a cached image.
+Cold starts use an existing workspace. Compose starts use a cached image.
 
 | Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | Studio vs. Docker Desktop | OrbStack 2.2.5 | Studio vs. OrbStack |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -44,17 +44,17 @@ VM memory limits for the HTTP test were 4 GiB (Studio), 8 GiB (Docker Desktop), 
 | Compose startup to first HTTP response (engine running) | 0.72 s | 0.79 s | 10% faster | 0.51 s | 29% slower |
 | Clean NGINX image build | 7.66 s | 8.22 s | 7% faster | 8.42 s | 10% faster |
 | Edit one C file, rebuild, and serve the updated page | 5.01 s | 4.33 s | 14% slower | 4.46 s | 11% slower |
-| Hash 8 GiB | 5.04 s | 4.85 s | Parity | 4.66 s | 8% slower |
+| Hash 8 GiB | 5.04 s | 4.85 s | 4% slower | 4.66 s | 8% slower |
 
 ### Filesystem performance
 
 | Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | Studio vs. Docker Desktop | OrbStack 2.2.5 | Studio vs. OrbStack |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Create 1,000 files in a named volume | 18.5 ms | 21.3 ms | 15% faster | 18.8 ms | Parity |
-| Overwrite 1,000 files in a named volume | 27.3 ms | 27.1 ms | Parity | 17.6 ms | 36% slower |
+| Create 1,000 files in a named volume | 18.5 ms | 21.3 ms | 15% faster | 18.8 ms | 2% faster |
+| Overwrite 1,000 files in a named volume | 27.3 ms | 27.1 ms | 1% slower | 17.6 ms | 36% slower |
 | Overwrite and sync each of 100 files in a named volume | 56.7 ms | 74.3 ms | 31% faster | 92.7 ms | 63% faster |
 | Overwrite 1,000 host-mounted files | 319.5 ms | 242.4 ms | 24% slower | 84.8 ms | 73% slower |
-| Host edit to file watcher acknowledgment | 12.0 ms | 12.3 ms | Parity | 100.4 ms | 737% faster |
+| Host edit to file watcher acknowledgment | 12.0 ms | 12.3 ms | 3% faster | 100.4 ms | 737% faster |
 
 ### App size on macOS
 
