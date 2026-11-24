@@ -1,0 +1,10 @@
+trial	context	launch_ms	clean_build_ms	edit_to_response_ms
+O1	orbstack	1659	8194	4892
+D1	desktop-linux	3094	8355	4600
+S1	smol	1538	7634	5011
+D2	desktop-linux	3093	8221	4260
+S2	smol	2493	7783	4984
+O2	orbstack	1867	8721	4202
+S3	smol	1208	7659	5138
+O3	orbstack	1794	8417	4463
+D3	desktop-linux	3036	8085	4331

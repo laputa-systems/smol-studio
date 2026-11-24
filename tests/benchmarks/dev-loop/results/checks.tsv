@@ -1,0 +1,10 @@
+trial	engine_version	vcpus	guest_memory_bytes	clean_cache_hits	rebuild_cache_hits	cacheable_calls_per_build	power_source
+O1	29.8.2	14	8392024064	0	116	117	battery
+D1	29.1.3	14	8216887296	0	116	117	battery
+S1	29.10.0	14	8342978560	0	116	117	battery
+D2	29.1.3	14	8216887296	0	116	117	battery
+S2	29.10.0	14	8342978560	0	116	117	battery
+O2	29.8.2	14	8392024064	0	116	117	battery
+S3	29.10.0	14	8342978560	0	116	117	battery
+O3	29.8.2	14	8392024064	0	116	117	battery
+D3	29.1.3	14	8216887296	0	116	117	battery

@@ -25,7 +25,10 @@ On the M4 Max, Studio used less memory and did less background CPU work at idle,
 | Average CPU power from macOS counters, idle database API (two 10-minute runs) | 1.8 mW | 34.3 mW | 4.1 mW |
 | Memory with an idle HTTP server | 752 MiB | 1,946 MiB | 1,016 MiB |
 | CPU with an idle HTTP server (% of one core) | 0.96% | 5.22% | 1.79% |
+| Desktop launch to first successful `docker info` | 1.54 s | 3.09 s | 1.79 s |
 | Compose start to first HTTP response | 0.72 s | 0.79 s | 0.51 s |
+| Clean NGINX image build | 7.66 s | 8.22 s | 8.42 s |
+| One C file edit to updated HTTP response | 5.01 s | 4.33 s | 4.46 s |
 | Hash 8 GiB | 5.04 s | 4.85 s | 4.66 s |
 | Create 1,000 files in a named volume | 18.5 ms | 21.3 ms | 18.8 ms |
 | Overwrite 1,000 files in a named volume | 27.3 ms | 27.1 ms | 17.6 ms |
@@ -35,7 +38,7 @@ On the M4 Max, Studio used less memory and did less background CPU work at idle,
 
 With no containers running, Studio used 597 MiB of memory and 0.87% of one core. Docker Desktop used 1,917 MiB and 6.07%. Each app was sampled once for 30 seconds after six idle minutes. [Empty-desktop results](benchmarks/docker-desktop.md#results)
 
-For the ten-minute power test, each app ran the same database API with 14 vCPUs, 8 GiB of VM memory, and no Kubernetes cluster running. Other tests used each app’s configured VM size. [Full results and reproduction steps](benchmarks/README.md)
+The power, desktop launch, and NGINX tests used 14 vCPUs and 8 GiB per VM with Kubernetes off. The remaining tests used each app’s configured VM size. [Startup and build samples](benchmarks/build-and-startup.md) · [Full results and reproduction steps](benchmarks/README.md)
 
 ## Bring your work from Docker Desktop or OrbStack
 

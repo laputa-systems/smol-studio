@@ -2,6 +2,7 @@
 
 [Developer workload checks](developer-workloads.md) cover Buildx, Testcontainers, Dev Containers, migration, Intel Linux binaries, Mac commands, and local Kubernetes images.
 
+- [Desktop startup and NGINX builds](build-and-startup.md) compares time to Docker readiness, a clean image build, and a one-file rebuild through the first updated HTTP response across all three apps.
 - [Ten-minute CPU-energy comparison](energy.md) measures Studio, Docker Desktop, and OrbStack with identical VM budgets and a database-backed API.
 - [Smol Studio vs. Docker Desktop](docker-desktop.md) compares Studio 1.0.0 and Docker Desktop 4.56.0 on an M4 Max. Includes memory, CPU, startup time, CPU energy, raw samples, and reproduction steps.
 - [Smol Studio vs. OrbStack](orbstack.md) compares Compose and filesystem workloads on the M4 Max with Kubernetes off in both apps. Includes OrbStack’s earlier Kubernetes-on results.
