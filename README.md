@@ -10,25 +10,21 @@
 
 # Smol Studio
 
-**Smol Studio, a Docker Desktop replacement for containers and Linux VMs, had 61% lower memory usage and 82% lower CPU utilization than Docker Desktop in our M4 Max idle web server test.**
-
-Run Docker Compose projects, Kubernetes clusters, and Linux VMs on macOS and Linux. [Tested workflows](benchmarks/developer-workloads.md)
+A Docker Desktop replacement for containers, Compose, Kubernetes, and Linux VMs on macOS and Linux. In our M4 Max idle web server test, Studio had **61% lower memory usage** and **82% lower CPU utilization** than Docker Desktop.
 
 ![Linux VM console in Smol Studio](assets/machine-console.png)
 
 ## Try Studio
 
-From a checkout with Rust 1.95 or newer, launch the desktop with `cargo run --locked --bin smol-studio`. Container workflows also need the Smol CLI, a Studio-compatible smolvm engine, and Docker CLI with Compose. The macOS package bundles these tools. On Linux, local VMs require access to `/dev/kvm`. [macOS build instructions](packaging/README.md)
+Choose **Home → Open project…**, select your Compose folder, and click **Run project**. Check the services with `docker --context smol compose ps`.
 
-Choose **Home → Open project…**, select a folder with a Compose file, and click **Run project**. From that folder, check the services with `docker --context smol compose ps`.
+To run from source, use Rust 1.95+ and `cargo run --locked --bin smol-studio`. Containers require the Smol CLI, a compatible smolvm engine, and Docker CLI with Compose. The macOS package bundles them. Local VMs on Linux require access to `/dev/kvm`. [macOS build instructions](packaging/README.md)
 
 ## Smol Studio vs. Docker Desktop and OrbStack
 
-The tables below are from a 14-core M4 Max MacBook Pro with 36 GB of memory. In a fresh-launch check on an 8 GB M1 Mac mini, the idle HTTP server used 574 MiB with Studio, 1,261 MiB with Docker Desktop 4.99.0, and 696 MiB with OrbStack. [M1 measurements](benchmarks/m1-mini.md)
+Tested on a 36 GB M4 Max MacBook Pro. [M1 Mac mini results](benchmarks/m1-mini.md) · [Raw samples and reproduction scripts](benchmarks/README.md)
 
 ### Idle memory, CPU, and energy
-
-We measured memory usage and CPU utilization with an idle HTTP server. For energy, we ran an idle database API and averaged the CPU power that macOS attributed to each app and its VM over two ten-minute runs. [Energy samples and host settings](benchmarks/energy.md#results)
 
 | Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | Studio vs. Docker Desktop | OrbStack 2.2.5 | Studio vs. OrbStack |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -36,17 +32,11 @@ We measured memory usage and CPU utilization with an idle HTTP server. For energ
 | CPU utilization with an idle HTTP server (% of one core) | 0.96% | 5.22% | 82% lower CPU utilization | 1.79% | 46% lower CPU utilization |
 | Average CPU power from macOS counters, idle database API (two 10-minute runs) | 1.8 mW | 34.3 mW | 95% lower CPU power | 4.1 mW | 56% lower CPU power |
 
-The HTTP tests used a 4 GiB VM for Studio, an 8 GiB VM for Docker Desktop, and a 16 GiB VM for OrbStack. The power test used 8 GiB for each.
-
-With no containers running, Studio used 597 MiB of memory and 0.87% of one core. Docker Desktop used 1,917 MiB and 6.07%. Each app was sampled once for 30 seconds after six idle minutes. [Empty-desktop results](benchmarks/docker-desktop.md#results)
+VM memory limits for the HTTP test were 4 GiB (Studio), 8 GiB (Docker Desktop), and 16 GiB (OrbStack). The power test used 8 GiB each. [Energy measurements](benchmarks/energy.md#results) · [Empty-desktop results](benchmarks/docker-desktop.md#results)
 
 ### Application performance
 
-Studio had the fastest median desktop cold start and clean NGINX build. OrbStack served the Compose app first. Docker Desktop served the updated page first after a one-file edit.
-
-For a desktop cold start, the app and engine begin stopped with the workspace already set up. The Compose test starts a new container on a running engine using a cached image.
-
-Speed comparisons use the times shown. **Parity** means the measured speeds differ by at most 5%.
+**Parity** means speeds within 5%. Cold starts use an existing workspace. Compose starts use a cached image.
 
 | Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | Studio vs. Docker Desktop | OrbStack 2.2.5 | Studio vs. OrbStack |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -58,8 +48,6 @@ Speed comparisons use the times shown. **Parity** means the measured speeds diff
 
 ### Filesystem performance
 
-Studio was fastest when each write to a named volume had to sync to disk. OrbStack was fastest at overwriting host-mounted files. Studio and Docker Desktop both detected a host edit in about 12 ms.
-
 | Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | Studio vs. Docker Desktop | OrbStack 2.2.5 | Studio vs. OrbStack |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Create 1,000 files in a named volume | 18.5 ms | 21.3 ms | 15% faster | 18.8 ms | Parity |
@@ -67,8 +55,6 @@ Studio was fastest when each write to a named volume had to sync to disk. OrbSta
 | Overwrite and sync each of 100 files in a named volume | 56.7 ms | 74.3 ms | 31% faster | 92.7 ms | 63% faster |
 | Overwrite 1,000 host-mounted files | 319.5 ms | 242.4 ms | 24% slower | 84.8 ms | 73% slower |
 | Host edit to file watcher acknowledgment | 12.0 ms | 12.3 ms | Parity | 100.4 ms | 737% faster |
-
-These tables cover the installed versions shown. The power, desktop launch, and NGINX tests used 14 vCPUs and 8 GiB per VM with Kubernetes off. [Startup and build samples](benchmarks/build-and-startup.md) · [Benchmark results and Bash reproduction commands](benchmarks/README.md)
 
 ### App size on macOS
 
@@ -78,22 +64,12 @@ These tables cover the installed versions shown. The power, desktop launch, and 
 | Docker Desktop 4.56.0 | 2,219 MiB | 84% |
 | OrbStack 2.2.5 | 702 MiB | 51% |
 
-Measured on the M4 Max. VM disks, images, and volumes are stored separately. [Size measurements and command](benchmarks/app-size.md)
+Bundle sizes exclude VM disks, images, and volumes. [Size measurements](benchmarks/app-size.md)
 
-## Bring your work from Docker Desktop or OrbStack
+## Migration
 
-If you need the data in an existing container, choose **Home → Import from Docker Desktop or OrbStack…** and select the source. Select the containers and review the plan. Confirming the import stops the selected originals, copies their writable files and local volumes, and verifies the volume contents and ownership.
-
-Start the copies from **Containers** when you’re ready. The original containers and volumes stay on the source engine. Host-mounted folders stay on your computer. [Tested workflows and a Compose migration walkthrough](benchmarks/developer-workloads.md)
+Choose **Home → Import from Docker Desktop or OrbStack…**. Confirming stops the selected containers and copies their writable files and volumes. [Compose migration walkthrough](benchmarks/developer-workloads.md#move-a-compose-project-with-database-records)
 
 ## Development
 
-Studio’s GPU-accelerated desktop is written in Rust with egui and wgpu. CI builds and tests the desktop app on Linux, macOS, and Windows. From the repository root, run the same formatting, lint, and Rust test commands used in [desktop CI](.github/workflows/studio.yml).
-
-```sh
-cargo fmt --all -- --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
-```
-
-[Smol documentation](https://www.smolmachines.com/docs/) · [smol CLI and SDKs](https://github.com/smol-machines/smol) · [smolvm runtime](https://github.com/smol-machines/smolvm)
+Studio uses Rust, egui, and wgpu for GPU-accelerated rendering. [Build and test commands](.github/workflows/studio.yml) · [Tested workflows](benchmarks/developer-workloads.md) · [Smol documentation](https://www.smolmachines.com/docs/)
