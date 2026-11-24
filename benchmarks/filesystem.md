@@ -17,7 +17,7 @@ We tested both desktop apps on the M4 Max. Each app used the same image, host di
 
 ## Earlier per-container VM results
 
-We ran Smol Studio 0.1.0 (smolvm 1.36.1) and Docker Desktop 4.56.0 separately on a 14-core M4 Max MacBook Pro with 36 GB of memory and macOS 26.1. Both used Docker CLI 29.1.3 and the same ARM64 Python image. Smol ran first. These timings cover the installed builds.
+We ran Smol Studio 0.1.0 (smolvm 1.36.1) and Docker Desktop 4.56.0 separately on a 14-core M4 Max MacBook Pro with 36 GB of memory and macOS 26.1. Both used Docker CLI 29.1.3 and the same ARM64 container image. Smol ran first. These timings cover the installed builds.
 
 ### Small-file writes
 
@@ -61,13 +61,13 @@ Two parts of the engine warrant a closer look.
 
 ## Reproduce
 
-Use a checkout under a host directory shared with both apps, Python 3 on the host, and Docker CLI on your path. Start Smol Studio and run the first command. Quit Studio, start Docker Desktop, and run the second. The probe creates and removes its own container, named volume, and temporary host directory.
+Use a checkout under a host directory shared with both apps, Bash, jq, and the Docker CLI on your path. Start Smol Studio and run the first command. Quit Studio, start Docker Desktop, and run the second. The probe creates and removes its own container, named volume, and temporary host directory.
 
 ```sh
-python3 tests/benchmarks/engine/filesystem_host.py smol
-python3 tests/benchmarks/engine/filesystem_host.py desktop-linux
+bash tests/benchmarks/engine/filesystem.sh smol
+bash tests/benchmarks/engine/filesystem.sh desktop-linux
 ```
 
-Each run prints individual timings in milliseconds and the guest filesystem types. [Smol samples](../tests/benchmarks/engine/filesystem-smol.json) · [Docker Desktop samples](../tests/benchmarks/engine/filesystem-docker.json) · [Guest probe](../tests/benchmarks/engine/filesystem_guest.py) · [Host runner](../tests/benchmarks/engine/filesystem_host.py)
+Each run prints individual timings in milliseconds and the guest filesystem types. [Smol samples](../tests/benchmarks/engine/filesystem-smol.json) · [Docker Desktop samples](../tests/benchmarks/engine/filesystem-docker.json) · [Guest probe](../tests/benchmarks/engine/filesystem_guest.py) · [Host runner](../tests/benchmarks/engine/filesystem.sh)
 
-For the engine version comparison, launch each binary with `smolvm --state-dir "$state" engine serve --socket "$socket"`, using a short, separate state path and socket for each version. Point a temporary Docker context at that socket and pass its name to `filesystem_host.py`. For the truncate test, use the same Python image as the host runner, mount an empty volume at `/vol`, and run `truncate_probe.py` inside the container.
+For the engine version comparison, launch each binary with `smolvm --state-dir "$state" engine serve --socket "$socket"`, using a short, separate state path and socket for each version. Point a temporary Docker context at that socket and pass its name to `filesystem.sh`. For the truncate test, use the same pinned image as the host runner, mount an empty volume at `/vol`, and run the [truncate probe](../tests/benchmarks/engine/truncate_probe.py) inside the container.

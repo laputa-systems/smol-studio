@@ -56,7 +56,7 @@ Studio was fastest when each write to a named volume had to sync to disk. OrbSta
 | Overwrite 1,000 host-mounted files | 319.5 ms | 242.4 ms | 24% slower | 84.8 ms | 73% slower |
 | Host edit to file watcher acknowledgment | 12.0 ms | 12.3 ms | Parity | 100.4 ms | 737% faster |
 
-The power, desktop launch, and NGINX tests used 14 vCPUs and 8 GiB per VM with Kubernetes off. The remaining tests used each app’s configured VM size. [Startup and build samples](benchmarks/build-and-startup.md) · [Full results and reproduction steps](benchmarks/README.md)
+The power, desktop launch, and NGINX tests used 14 vCPUs and 8 GiB per VM with Kubernetes off. The remaining tests used each app’s configured VM size. [Startup and build samples](benchmarks/build-and-startup.md) · [Benchmark results and Bash reproduction commands](benchmarks/README.md)
 
 ## Bring your work from Docker Desktop or OrbStack
 

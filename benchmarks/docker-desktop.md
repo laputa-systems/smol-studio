@@ -37,24 +37,21 @@ Recompute the published medians from the repository root.
 
 ```sh
 cd tests/benchmarks/desktop
-python3 report.py trials.csv
+bash report.sh trials.csv
 ```
 
 Run the remaining commands from the same directory.
 
-To collect new measurements, use an Apple Silicon Mac with Python 3, Xcode Command Line Tools, both desktop apps, and the Docker CLI with Compose. In `tests/benchmarks/desktop`, compile the counter reader once.
+To collect new measurements, use an Apple Silicon Mac with Xcode Command Line Tools, jq, both desktop apps, and the Docker CLI with Compose. The Bash runner reads the monotonic clock with macOS’s built-in Perl. Compile the macOS sampler once.
 
 ```sh
-clang -O2 -dynamiclib resource.c -o metrics.dylib
+clang -O2 -fobjc-arc -framework Foundation ../energy/sample.m resource.c -o sample
 ```
 
-Cache the exact image in both engines before timing. With Docker Desktop open, run the following commands. Repeat with Smol Studio open and `context=smol`.
+Cache the exact image in both engines before timing. With Docker Desktop open, run the following commands. Repeat with Smol Studio open, passing `smol` as the context.
 
 ```sh
-context=desktop-linux
-image=python@sha256:900229622a576409d52f7a66b24cf441415a828d7e503b0107bf56452a4e44ac
-docker --context "$context" pull --platform linux/arm64 "$image"
-docker --context "$context" tag "$image" smol-studio-benchmark:python-3.12-arm64
+bash cache-image.sh desktop-linux
 ```
 
 Before opening each app, record any detached Docker cagent processes left over from previous sessions. The sampler excludes those exact PIDs and executable paths.
@@ -68,62 +65,52 @@ Use AC power. Quit the other desktop and stop its container VM before switching 
 
 ```sh
 # Docker Desktop open
-python3 run_trial.py docker runs/D1
+bash run-trial.sh docker runs/D1
 
 # Quit Docker Desktop and open Smol Studio
-python3 run_trial.py studio runs/S1
-python3 run_trial.py studio runs/S2
-python3 run_trial.py studio runs/S-empty --empty
+bash run-trial.sh studio runs/S1
+bash run-trial.sh studio runs/S2
+bash run-trial.sh studio runs/S-empty --empty
 
 # Quit Smol Studio and open Docker Desktop
-python3 run_trial.py docker runs/D2
-python3 run_trial.py docker runs/D3
-python3 run_trial.py docker runs/D-empty --empty
+bash run-trial.sh docker runs/D2
+bash run-trial.sh docker runs/D3
+bash run-trial.sh docker runs/D-empty --empty
 
 # Quit Docker Desktop and open Smol Studio
-python3 run_trial.py studio runs/S3
+bash run-trial.sh studio runs/S3
 ```
 
 Each `--empty` run waits six minutes before sampling. Summarize each app’s results separately.
 
 ```sh
-python3 report.py runs/S1 runs/S2 runs/S3 runs/S-empty
-python3 report.py runs/D1 runs/D2 runs/D3 runs/D-empty
+bash report.sh runs/S1 runs/S2 runs/S3 runs/S-empty
+bash report.sh runs/D1 runs/D2 runs/D3 runs/D-empty
 ```
 
 ## Workload
 
-Both apps used Docker CLI 29.10.0 and Compose 5.7.1. The [Compose file](../tests/benchmarks/desktop/compose.yaml) starts a Python HTTP server with one CPU, 256 MiB of memory, a read-only host folder, and a published port. Each trial started with zero running containers on the tested endpoint. Studio used a fresh VM with 4 vCPUs and 4 GiB of RAM. Docker Desktop kept its existing VM settings and reported 14 CPUs and 7.65 GiB of memory. Both set the same CPU and memory limits. Studio’s guest reported that its kernel could not enforce a separate swap limit. Both engines used the same locally cached Linux ARM64 image, with identical filesystem layers and image config `sha256:0634ddd6fbc80b559647af2986d53aed536f89a8a29ea86fbf848d1e6e8c0b18`.
+Both apps used Docker CLI 29.10.0 and Compose 5.7.1. The [Compose file](../tests/benchmarks/desktop/compose.yaml) starts an HTTP server with one CPU, 256 MiB of memory, a read-only host folder, and a published port. Each trial started with zero running containers on the tested endpoint. Studio used a fresh VM with 4 vCPUs and 4 GiB of RAM. Docker Desktop kept its existing VM settings and reported 14 CPUs and 7.65 GiB of memory. Both set the same CPU and memory limits. Studio’s guest reported that its kernel could not enforce a separate swap limit. Both engines used the same locally cached Linux ARM64 image, with identical filesystem layers and image config `sha256:0634ddd6fbc80b559647af2986d53aed536f89a8a29ea86fbf848d1e6e8c0b18`.
 
 1. Time `docker compose up -d` through the first successful HTTP request from the host. Check that the response matches the [test file](../tests/benchmarks/desktop/site/ready).
 2. Wait five seconds, then sample the app for 30 seconds with the server running and no requests.
-3. Use `docker compose exec -T` to run Python inside the container. Hash a 1 MiB block of `x` bytes 8,192 times with SHA-256. Time the command and check that both engines return the same digest.
+3. Inside the container, hash a 1 MiB block of `x` bytes 8,192 times with SHA-256. Time the command and check that both engines return the same digest.
 4. Run `docker compose down --volumes` after each trial. For the separate empty-app measurement, leave the app open and make no Docker API calls for six minutes, then sample for 30 seconds.
 
 The three active trials per app ran in the order Docker, Studio, Studio, Docker, Docker, Studio. Each trial created a fresh container from a cached image with the desktop app already running. Startup includes the Compose and port-lookup commands. It excludes launching the desktop and downloading the image.
 
-The CPU task returns `4648a8564e93a3edbb4c578fd59a8ea5a3339e72cf4246351496fbdcfdd2d767`. Run it inside the benchmark project with the following command.
+The trial runner verifies the 8 GiB hash against `4648a8564e93a3edbb4c578fd59a8ea5a3339e72cf4246351496fbdcfdd2d767`. The HTTP server and hash run inside the pinned container. [Trial runner](../tests/benchmarks/desktop/run-trial.sh)
+
+To repeat just the resource window, open the desktop and hide its window. Use a session without unrelated Apple Virtualization VMs. The sampler counts the Apple VM service with Docker Desktop.
 
 ```sh
-docker compose exec -T web python -c 'import hashlib
-h = hashlib.sha256()
-block = b"x" * (1024 * 1024)
-for _ in range(8192):
-    h.update(block)
-print(h.hexdigest())'
-```
-
-To repeat a resource window on macOS, compile the counter reader beside [sample.py](../tests/benchmarks/desktop/sample.py). Open the app, hide its window, and run the sampler with `studio` or `docker`. Use a test session without unrelated VMs from Apple’s Virtualization framework. The sampler includes that framework’s VM service in Docker Desktop’s process group.
-
-```sh
-clang -O2 -dynamiclib resource.c -o metrics.dylib
-python3 sample.py studio -- sleep 30 > studio-window.csv
+./sample studio -- studio-window.csv studio-processes.csv sleep 30
 ```
 
 Publish the results from a completed set of trials, including the process breakdown. Use a fresh output directory to keep earlier runs.
 
 ```sh
-python3 report.py --publish results runs/D1 runs/S1 runs/S2 runs/D2 runs/D3 runs/S3 runs/D-empty runs/S-empty
+bash report.sh --publish results runs/D1 runs/S1 runs/S2 runs/D2 runs/D3 runs/S3 runs/D-empty runs/S-empty
 ```
 
 ## What the numbers include

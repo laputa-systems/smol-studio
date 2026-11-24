@@ -1,5 +1,11 @@
 # Benchmarks
 
+Recompute the Studio and Docker Desktop results from the repository root with Bash and jq.
+
+```sh
+bash tests/benchmarks/desktop/report.sh tests/benchmarks/desktop/trials.csv
+```
+
 [Developer workload checks](developer-workloads.md) cover Buildx, Testcontainers, Dev Containers, migration, Intel Linux binaries, Mac commands, and local Kubernetes images.
 
 - [Desktop startup and NGINX builds](build-and-startup.md) compares time to Docker readiness, a clean image build, and a one-file rebuild through the first updated HTTP response across all three apps.

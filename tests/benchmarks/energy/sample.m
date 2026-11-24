@@ -1,4 +1,4 @@
-// Fixed-duration counterpart to the original HTTP benchmark's macOS sampler.
+// Sample a fixed energy window or a desktop command and its final process counters.
 #import <Foundation/Foundation.h>
 #include <errno.h>
 #include <signal.h>
@@ -57,7 +57,7 @@ static void addDescendants(NSMutableSet *pids, NSDictionary *parents) {
 
 // Rows hold executable, CPU nanoseconds, physical footprint and energy nanojoules.
 // PID plus process start time prevents counter subtraction after PID reuse.
-static NSDictionary *snapshot(NSString *app, NSSet *excluded, NSMutableDictionary *roles) {
+static NSDictionary *snapshot(NSString *app, NSSet *excluded, NSMutableDictionary *roles, BOOL commandMode) {
     NSDictionary *patterns = @{
         @"studio": @[@"/Smol Studio.app/", @"/smolvm-bin", @"/smolvm-boot", @"/smol-bin", @"/smol-studio"],
         @"docker": @[@"/Docker.app/", @"/com.docker.vmnetd", @"/com.apple.Virtualization.VirtualMachine"],
@@ -103,7 +103,9 @@ static NSDictionary *snapshot(NSString *app, NSSet *excluded, NSMutableDictionar
     NSDictionary *required = @{@"studio": @[@"smol-studio", @"smolvm-bin", @"smol-studio (bind watcher)"],
                                @"docker": @[@"Docker Desktop", @"com.docker.backend", @"com.apple.Virtualization.VirtualMachine"],
                                @"orbstack": @[@"OrbStack", @"OrbStack Helper"]};
-    for (NSString *exe in required[app]) if (![seen containsObject:exe]) fail([@"Missing process: " stringByAppendingString:exe]);
+    NSArray *needed = required[app];
+    if (commandMode && ![app isEqual:@"orbstack"]) needed = @[needed.firstObject];
+    for (NSString *exe in needed) if (![seen containsObject:exe]) fail([@"Missing process: " stringByAppendingString:exe]);
     return rows;
 }
 
@@ -121,12 +123,13 @@ static FILE *newCSV(const char *path) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
-        if (argc != 5) fail(@"Usage: sample APP SECONDS SAMPLES.csv PROCESSES.csv");
+        BOOL commandMode = argc >= 6 && strcmp(argv[2], "--") == 0;
+        if (!commandMode && argc != 5) fail(@"Usage: sample APP SECONDS SAMPLES.csv PROCESSES.csv or sample APP -- SAMPLES.csv PROCESSES.csv COMMAND [ARG ...]");
         NSString *app = [NSString stringWithUTF8String:argv[1]];
         if (![@[@"studio", @"docker", @"orbstack"] containsObject:app]) fail(@"Unknown app");
         char *end;
         long duration = strtol(argv[2], &end, 10);
-        if (*end || duration <= 0) fail(@"Expected a positive duration in seconds");
+        if (!commandMode && (*end || duration <= 0)) fail(@"Expected a positive duration in seconds");
         FILE *samples = newCSV(argv[3]), *processes = newCSV(argv[4]);
         fputs("elapsed_s,processes,footprint_bytes,cpu_delta_ns,cpu_energy_delta_nJ\n", samples);
         NSSet *excluded = baseline();
@@ -134,9 +137,18 @@ int main(int argc, char **argv) {
         NSDictionary *previous = @{};
         unsigned count = 0;
         double start = 0;
+        NSTask *task = nil;
+        dispatch_semaphore_t finished = dispatch_semaphore_create(0);
+        BOOL takeFinalSample = NO;
+        if (commandMode) {
+            task = [[NSTask alloc] init];
+            task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/env"];
+            task.arguments = [NSProcessInfo.processInfo.arguments subarrayWithRange:NSMakeRange(5, argc-5)];
+            task.terminationHandler = ^(NSTask *unused) { dispatch_semaphore_signal(finished); };
+        }
         for (;;) {
             @autoreleasepool {
-                NSDictionary *rows = snapshot(app, excluded, roles);
+                NSDictionary *rows = snapshot(app, excluded, roles, commandMode);
                 double t = now();
                 if (count++ == 0) start = t;
                 uint64_t memory = 0, cpu = 0, energy = 0;
@@ -154,8 +166,17 @@ int main(int argc, char **argv) {
                 fprintf(samples, "%.9f,%lu,%llu,%llu,%llu\n", t-start, (unsigned long)rows.count,
                         (unsigned long long)memory, (unsigned long long)cpu, (unsigned long long)energy);
                 previous = rows;
-                if (t-start >= duration) break;
-                [NSThread sleepForTimeInterval:MIN(5., duration-(t-start))];
+                if (commandMode) {
+                    if (takeFinalSample) break;
+                    if (count == 1) {
+                        NSError *error = nil;
+                        if (![task launchAndReturnError:&error]) fail(error.localizedDescription);
+                    }
+                    takeFinalSample = dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 2)) == 0;
+                } else {
+                    if (t-start >= duration) break;
+                    [NSThread sleepForTimeInterval:MIN(5., duration-(t-start))];
+                }
             }
         }
         fputs("executable,mean_footprint_MiB,cpu_ns,cpu_energy_nJ\n", processes);
@@ -168,6 +189,7 @@ int main(int argc, char **argv) {
                     [g[1] unsignedLongLongValue], [g[2] unsignedLongLongValue]);
         }
         if (fclose(samples) || fclose(processes)) { perror("writing samples"); return 1; }
+        if (commandMode) return task.terminationStatus;
     }
     return 0;
 }

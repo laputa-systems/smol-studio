@@ -1,6 +1,6 @@
 # Docker named volumes on the M4 Max
 
-Each runtime ran the same ARM64 Python image with a fresh Docker named volume mounted at `/data`, a one-CPU limit, and a 256 MiB memory limit per container. We timed file operations inside the container. Every file held 1 KiB. The host was a 14-core M4 Max MacBook Pro with 36 GB of memory and macOS 26.1.
+Each runtime ran the same ARM64 container image with a fresh Docker named volume mounted at `/data`, a one-CPU limit, and a 256 MiB memory limit per container. We timed file operations inside the container. Every file held 1 KiB. The host was a 14-core M4 Max MacBook Pro with 36 GB of memory and macOS 26.1.
 
 ## Studio 1.0.0 and Docker Desktop
 
@@ -26,15 +26,15 @@ Each value is the median of 18 observations across two fresh volumes. The first 
 
 Two running containers mounted the same named volume. The second verified every file and wrote a marker for the first to read. After removing both containers, replacement containers verified the contents and marker. A separate marker on the experimental ext4 volume also survived a full stop and start of the Smol VM.
 
-[Raw trials](../tests/benchmarks/engine/named-volumes.csv) · [Host runner](../tests/benchmarks/engine/named_volume_host.py) · [Guest workload](../tests/benchmarks/engine/named_volume_guest.py)
+[Raw trials](../tests/benchmarks/engine/named-volumes.csv) · [Host runner](../tests/benchmarks/engine/named-volume.sh) · [Guest workload](../tests/benchmarks/engine/named_volume_guest.py)
 
 ## Reproduce
 
 Run one desktop app at a time. Start the app, run the corresponding command, then quit it before starting the other. Repeat with fresh volumes in reverse order. The runner creates and removes its containers and volume.
 
 ```sh
-python3 tests/benchmarks/engine/named_volume_host.py smol
-python3 tests/benchmarks/engine/named_volume_host.py desktop-linux
+bash tests/benchmarks/engine/named-volume.sh smol
+bash tests/benchmarks/engine/named-volume.sh desktop-linux
 ```
 
 For the shared-VM experiment, create a separate machine and Docker context. Use a new name for both. Docker’s data directories live on that machine’s persistent Linux disk. After starting the machine, wait for the guest Docker daemon to answer `docker info` on its context before running the probe.
@@ -47,7 +47,7 @@ smolvm machine start --name volume-lab
 docker context create volume-lab \
   --docker "host=unix://$(smolvm machine data-dir --name volume-lab)/docker.sock"
 docker --context volume-lab info
-python3 tests/benchmarks/engine/named_volume_host.py volume-lab
+bash tests/benchmarks/engine/named-volume.sh volume-lab
 smolvm machine stop --name volume-lab
 ```
 

@@ -1,6 +1,6 @@
 # Smol Studio vs. OrbStack on an M4 Max
 
-We compared Smol Studio 1.0.0 and OrbStack 2.2.5 on the same 14-core M4 Max MacBook Pro with 36 GB of RAM, running macOS 26.1 on AC power. Both used Docker CLI 29.10.0, Compose 5.7.1, and the same cached ARM64 Python image. The Compose server had one CPU and 256 MiB of memory.
+We compared Smol Studio 1.0.0 and OrbStack 2.2.5 on the same 14-core M4 Max MacBook Pro with 36 GB of RAM, running macOS 26.1 on AC power. Both used Docker CLI 29.10.0, Compose 5.7.1, and the same cached ARM64 container image. The Compose server had one CPU and 256 MiB of memory.
 
 Kubernetes was off in both apps. Each Compose trial started with zero running containers and measured one idle HTTP server. Over 30 seconds with the server idle, Studio used 71% less estimated CPU energy than OrbStack (0.047 J versus 0.160 J). We did not measure laptop battery life. [Ten-minute comparison and how it relates to OrbStack’s own benchmarks](energy.md)
 
@@ -40,18 +40,16 @@ On the Mac, open OrbStack and hide its window. Use the same Docker CLI and Compo
 
 ```sh
 export BENCH_IMAGE_PREFIX=public.ecr.aws/docker/library/
-image="${BENCH_IMAGE_PREFIX}python@sha256:900229622a576409d52f7a66b24cf441415a828d7e503b0107bf56452a4e44ac"
-docker --context orbstack pull --platform linux/arm64 "$image"
-docker --context orbstack tag "$image" smol-studio-benchmark:python-3.12-arm64
 cd tests/benchmarks/desktop
-clang -O2 -dynamiclib resource.c -o metrics.dylib
-python3 ../engine/named_volume_host.py orbstack > volume-1.json
-python3 ../engine/filesystem_host.py orbstack > filesystem.json
-python3 ../engine/named_volume_host.py orbstack > volume-2.json
+bash cache-image.sh orbstack
+clang -O2 -fobjc-arc -framework Foundation ../energy/sample.m resource.c -o sample
+bash ../engine/named-volume.sh orbstack > volume-1.json
+bash ../engine/filesystem.sh orbstack > filesystem.json
+bash ../engine/named-volume.sh orbstack > volume-2.json
 for trial in O1 O2 O3; do
-  python3 run_trial.py orbstack "runs/$trial"
+  bash run-trial.sh orbstack "runs/$trial"
 done
-python3 report.py --publish results runs/O1 runs/O2 runs/O3
+bash report.sh --publish results runs/O1 runs/O2 runs/O3
 ```
 
 If you stopped Kubernetes for the test, restore it with `orbctl start k8s`.
