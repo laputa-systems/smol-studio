@@ -169,7 +169,10 @@ fn endpoint(context: &str, desktop: bool, stop: &AtomicBool) -> Result<Endpoint,
             &["version", "--format", "{{json .Server}}"],
             stop,
         )?;
-        if !value(&version["Platform"], "Name").starts_with("smolvm") {
+        if !value(&version["Platform"], "Name").starts_with("smolvm")
+            && !crate::shared_containers::Identity::load()?
+                .is_some_and(|id| id.matches(host, value(&info, "ID")))
+        {
             return Err("The smol context does not point to Smol.".into());
         }
     }

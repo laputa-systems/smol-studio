@@ -29,6 +29,20 @@ use eframe::egui;
 use smol_studio::runtime::Runtime;
 
 fn main() -> eframe::Result {
+    #[cfg(unix)]
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--watch-container-mounts"))
+    {
+        let args: Vec<_> = std::env::args_os().skip(2).collect();
+        let [socket] = args.as_slice() else {
+            std::process::exit(2);
+        };
+        if let Err(error) = smol_studio::container_mount_watch::run(std::path::Path::new(socket)) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--setup-local-apps")) {
         if std::env::args_os().count() != 2 {
@@ -92,15 +106,17 @@ fn main() -> eframe::Result {
         }
         Err(e) => eprintln!("{e}"),
     }
+    let mut prepare_containers = false;
     let mut relaunch = false;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--prepare-containers") => prepare_containers = true,
             Some("--relaunch") => relaunch = true,
             Some("--cli") => runtime.executable = path_argument(&mut args, "--cli"),
             Some("--help" | "-h") => {
                 println!(
-                    "Smol Studio\n\nUsage: smol-studio [--cli PATH]\n       smol-studio --mcp\n\nThe Smol CLI is found beside Studio, on PATH, or through SMOL_STUDIO_CLI.\nAgent tools connect to the open desktop through MCP stdio.\nClosing Studio leaves machines running."
+                    "Smol Studio\n\nUsage: smol-studio [--cli PATH] [--prepare-containers]\n       smol-studio --mcp\n\nThe Smol CLI is found beside Studio, on PATH, or through SMOL_STUDIO_CLI.\nAgent tools connect to the open desktop through MCP stdio.\nClosing Studio leaves machines running."
                 );
                 #[cfg(target_os = "linux")]
                 println!(
@@ -117,6 +133,23 @@ fn main() -> eframe::Result {
                 std::process::exit(2);
             }
         }
+    }
+    if prepare_containers {
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        match smol_studio::docker_connection::prepare(&runtime, &stop) {
+            Ok(c) if c.state == smol_studio::docker_connection::State::Ready => {
+                println!("{}", c.description())
+            }
+            Ok(c) => {
+                eprintln!("{}", c.diagnostics());
+                std::process::exit(1);
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     let _instance = loop {

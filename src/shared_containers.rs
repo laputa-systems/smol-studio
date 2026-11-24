@@ -1,0 +1,210 @@
+//! Provision the Linux VM that owns the container daemon and its persistent disks.
+use crate::{
+    model::Machine,
+    runtime::{Runtime, capture, capture_process},
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, Instant},
+};
+
+pub(crate) const NAME: &str = "smol-studio-containers";
+pub(crate) const LABEL: &str = "studio.smolmachines.com/containers";
+// Multi-platform manifest of the Docker 29 dind distribution.
+const IMAGE: &str =
+    "docker@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c";
+
+pub(crate) fn owns(machine: &Machine) -> bool {
+    machine.name == NAME
+        && machine
+            .labels
+            .as_ref()
+            .and_then(|l| l.get(LABEL))
+            .is_some_and(|v| v == "1")
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Identity {
+    pub(crate) endpoint: String,
+    daemon: String,
+}
+
+impl Identity {
+    pub(crate) fn matches(&self, host: &str, daemon: &str) -> bool {
+        self.endpoint == host && !daemon.is_empty() && self.daemon == daemon
+    }
+
+    fn path() -> Result<PathBuf, String> {
+        Ok(crate::docker_tools::config_directory()?.join("smol-studio-engine.json"))
+    }
+
+    pub(crate) fn load() -> Result<Option<Self>, String> {
+        match fs::read(Self::path()?) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|e| format!("Cannot read the shared engine identity: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn save(&self) -> Result<(), String> {
+        let path = Self::path()?;
+        let dir = path.parent().unwrap();
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let mut file = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+        file.write_all(&serde_json::to_vec(self).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        file.persist(path).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+pub(crate) fn prepare(
+    runtime: &Runtime,
+    cli: &Path,
+    existing: Option<&str>,
+    stop: &AtomicBool,
+) -> Result<(), String> {
+    let run = |args: &[&str], seconds| {
+        capture(
+            &mut runtime.engine_command(args)?,
+            Duration::from_secs(seconds),
+            8 << 20,
+            stop,
+        )
+    };
+    let inventory = run(&["machine", "ls", "--json"], 30)?;
+    let machines: Vec<Machine> = serde_json::from_slice(&inventory)
+        .map_err(|e| format!("Cannot read the local machine inventory: {e}"))?;
+    let machine = machines.iter().find(|m| m.name == NAME);
+    if let Some(machine) = machine {
+        if !owns(machine) {
+            return Err(format!(
+                "A machine named {NAME} already exists and is not managed by Studio."
+            ));
+        }
+    } else {
+        if existing.is_some() {
+            return Err("The shared container machine is missing. Restore it to reconnect its existing context.".into());
+        }
+        let home = directories::BaseDirs::new()
+            .ok_or("Cannot locate the home directory for project bind mounts.")?;
+        let home = home
+            .home_dir()
+            .to_str()
+            .filter(|s| !s.contains(':'))
+            .ok_or("The home directory cannot be shared at its host path.")?;
+        let mut system = sysinfo::System::new();
+        system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
+        let memory_mib = (system.total_memory() / (2 * 1024 * 1024)).clamp(256, 4096);
+        run(
+            &[
+                "machine",
+                "create",
+                "--name",
+                NAME,
+                "--label",
+                &format!("{LABEL}=1"),
+                "--image",
+                IMAGE,
+                "--net",
+                "--net-backend",
+                "virtio-net",
+                "--auto-ports",
+                "--docker-socket",
+                "--cpus",
+                &crate::model::NewMachine::local_cpu_limit()
+                    .min(4)
+                    .to_string(),
+                "--mem",
+                &memory_mib.to_string(),
+                "--storage",
+                "64",
+                "-v",
+                "/var/lib/docker",
+                "-v",
+                "/var/lib/containerd",
+                "-v",
+                &format!("{home}:{home}"),
+                "--",
+                "dockerd-entrypoint.sh",
+                "dockerd",
+                "--host=unix:///var/run/docker.sock",
+            ],
+            120,
+        )?;
+    }
+    let dir = run(&["machine", "data-dir", "--name", NAME], 15)?;
+    let dir = std::str::from_utf8(&dir)
+        .map_err(|_| "Invalid shared machine directory.")?
+        .trim();
+    if !Path::new(dir).is_absolute() || dir.contains(['\n', '\r']) {
+        return Err("Invalid shared machine directory.".into());
+    }
+    let endpoint = format!("unix://{dir}/docker.sock");
+    if existing.is_some_and(|e| e != endpoint) {
+        return Err("The selected runtime does not own this container workspace.".into());
+    }
+    if !machine.is_some_and(|m| m.state == "running") {
+        // The engine otherwise snapshots the entire home tree before guest boot.
+        // Studio watches the active Docker bind sources once the daemon is ready.
+        capture(
+            runtime
+                .engine_command(&["machine", "start", "--name", NAME])?
+                .env("SMOL_NO_HOT_RELOAD", "1"),
+            Duration::from_secs(600),
+            8 << 20,
+            stop,
+        )?;
+    }
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let identity = loop {
+        let outcome = capture_process(
+            crate::docker_cli::with_executable(cli)
+                .args(["--host", &endpoint, "info", "--format", "{{.ID}}"]),
+            Duration::from_secs(8),
+            64 << 10,
+            stop,
+        )?;
+        let daemon = String::from_utf8_lossy(&outcome.stdout).trim().to_owned();
+        if outcome.success && !daemon.is_empty() {
+            break Identity { endpoint, daemon };
+        }
+        if stop.load(Ordering::Relaxed) || Instant::now() >= deadline {
+            return Err(format!(
+                "Docker did not become ready inside {NAME}. {}",
+                String::from_utf8_lossy(&outcome.stderr).trim()
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    if existing.is_some()
+        && !Identity::load()?
+            .is_some_and(|known| known.matches(&identity.endpoint, &identity.daemon))
+    {
+        return Err("The shared machine returned a different Docker daemon identity.".into());
+    }
+    if existing.is_none() {
+        identity.save()?;
+        capture(
+            crate::docker_cli::with_executable(cli).args([
+                "context",
+                "create",
+                "smol",
+                "--description",
+                "Smol Studio shared container VM",
+                "--docker",
+                &format!("host={}", identity.endpoint),
+            ]),
+            Duration::from_secs(15),
+            64 << 10,
+            stop,
+        )?;
+    }
+    crate::docker_tools::prepare_plugins()
+}

@@ -83,7 +83,7 @@ impl Machine {
     }
 
     pub(crate) fn visible_machine(&self) -> bool {
-        !self.engine_managed() && !self.managed_cluster()
+        !self.engine_managed() && !self.managed_cluster() && !crate::shared_containers::owns(self)
     }
 
     pub fn can_start(&self) -> bool {

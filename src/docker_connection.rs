@@ -46,6 +46,7 @@ pub enum State {
 #[derive(Clone, Debug)]
 pub struct Connection {
     pub state: State,
+    pub shared_vm: bool,
     pub terminal_tools_installed: bool,
     pub cli: String,
     pub endpoint: Option<String>,
@@ -66,6 +67,7 @@ impl Connection {
     }
     pub fn description(&self) -> &'static str {
         match self.state {
+            State::Ready if self.shared_vm => "Containers run in one shared Smol Linux VM.",
             State::Ready => {
                 "Studio runs containers on local Smol machines using the smol Docker context."
             }
@@ -139,6 +141,9 @@ pub(crate) fn prepare_project_builder(
             .detail
             .unwrap_or_else(|| "Local workloads are not ready yet. Try again.".into()));
     }
+    if report.shared_vm {
+        return Ok(Some("smol"));
+    }
     let Some(endpoint) = report.endpoint.filter(|s| s.starts_with("unix:///")) else {
         return Ok(None);
     };
@@ -207,7 +212,17 @@ pub fn prepare(
     runtime: &crate::runtime::Runtime,
     shutdown: &AtomicBool,
 ) -> Result<Connection, String> {
-    prepare_with(runtime, &crate::docker_cli::executable(), shutdown)
+    let connection = prepare_with(runtime, &crate::docker_cli::executable(), shutdown)?;
+    #[cfg(unix)]
+    if connection.state == State::Ready && connection.shared_vm {
+        let socket = connection
+            .endpoint
+            .as_deref()
+            .and_then(|v| v.strip_prefix("unix://"))
+            .ok_or("Invalid shared container socket.")?;
+        crate::container_mount_watch::ensure(Path::new(socket), shutdown)?;
+    }
+    Ok(connection)
 }
 
 fn prepare_with(
@@ -220,6 +235,9 @@ fn prepare_with(
             "Studio’s container tools are missing. Reinstall Studio to restore them.".into(),
         );
     }
+    // The desktop and its agent can prepare the same context at the same time.
+    static SETUP: Mutex<()> = Mutex::new(());
+    let _setup = SETUP.lock().unwrap_or_else(|e| e.into_inner());
     let contexts = capture(
         command(cli).args(["context", "ls", "--format", "{{json .}}"]),
         Duration::from_secs(10),
@@ -227,6 +245,14 @@ fn prepare_with(
         shutdown,
     )?;
     let existing = endpoint(&contexts)?;
+    if cfg!(any(target_os = "macos", target_os = "linux"))
+        && (existing.is_none()
+            || crate::shared_containers::Identity::load()?
+                .is_some_and(|id| Some(&id.endpoint) == existing.as_ref()))
+    {
+        crate::shared_containers::prepare(runtime, cli, existing.as_deref(), shutdown)?;
+        return Ok(check_with(cli, shutdown));
+    }
     let prepared = PREPARED.get_or_init(|| Mutex::new(HashSet::new()));
     if existing.is_some() {
         let report = check_with(cli, shutdown);
@@ -308,6 +334,7 @@ fn prepare_with(
 fn check_with(cli: &Path, shutdown: &AtomicBool) -> Connection {
     let mut report = Connection {
         state: State::Unavailable,
+        shared_vm: false,
         terminal_tools_installed: directories::BaseDirs::new().is_some_and(|base| {
             !crate::shell_tools::removed(base.home_dir())
                 && crate::docker_cli::bundled_directory().is_some_and(|bundle| {
@@ -349,6 +376,21 @@ fn check_with(cli: &Path, shutdown: &AtomicBool) -> Connection {
             shutdown,
         )?;
         server(&mut report, &bytes)?;
+        if let Some(identity) = crate::shared_containers::Identity::load()?
+            && Some(&identity.endpoint) == report.endpoint.as_ref()
+        {
+            report.state = State::WrongEngine;
+            let id = capture(
+                command(cli).args(["--host", &identity.endpoint, "info", "--format", "{{.ID}}"]),
+                Duration::from_secs(15),
+                64 << 10,
+                shutdown,
+            )?;
+            if identity.matches(&identity.endpoint, String::from_utf8_lossy(&id).trim()) {
+                report.state = State::Ready;
+                report.shared_vm = true;
+            }
+        }
         if report.state == State::Ready {
             report.state = State::MissingTools;
             if !crate::docker_tools::needs_install()? {
@@ -383,6 +425,15 @@ mod tests {
 root=${0%/*}
 [ "$SMOLVM_DATA_DIR" = "$root/state" ] || exit 90
 case "$*" in
+  'machine ls --json')
+    if [ -f "$root/machine" ]; then
+      printf '[{"name":"smol-studio-containers","state":"%s","labels":{"studio.smolmachines.com/containers":"1"},"cpus":4,"memory_mib":4096}]' "$(cat "$root/machine")"
+    else echo '[]'; fi ;;
+  'machine create --name smol-studio-containers '*)
+    echo created > "$root/machine"; echo create >> "$root/changes" ;;
+  'machine start --name smol-studio-containers')
+    echo running > "$root/machine"; echo start >> "$root/changes" ;;
+  'machine data-dir --name smol-studio-containers') echo "$root/shared" ;;
   'engine status --json') printf '{"socket":"%s/socket","ready":false}\n' "$root" ;;
   'engine register') printf 'register\n' >> "$root/changes"; touch "$root/registered" ;;
   *) exit 91 ;;
@@ -400,8 +451,10 @@ case "$1 $2 $3" in
     [ ! -f "$root/endpoint" ] || exit 93
     printf '%s' "${7#host=}" > "$root/endpoint"
     printf 'context-create\n' >> "$root/changes" ;;
+  "--host unix://$root/shared/docker.sock info") if [ -f "$root/replaced" ]; then echo another-daemon; else echo test-daemon-id; fi ;;
   '--context smol version')
-    if [ -f "$root/foreign" ]; then printf '{"Platform":{"Name":"Docker Desktop"}}';
+    if [ -f "$root/machine" ]; then printf '{"Platform":{"Name":"Docker Engine - Community"}}';
+    elif [ -f "$root/foreign" ]; then printf '{"Platform":{"Name":"Docker Desktop"}}';
     elif [ -f "$root/registered" ]; then printf '{"Platform":{"Name":"smolvm test"},"ApiVersion":"1.47"}';
     else exit 94; fi ;;
   *) exit 95 ;;
@@ -420,6 +473,14 @@ esac
     #[cfg(unix)]
     #[test]
     fn first_open_prepares_local_workloads_once_without_selecting_a_default() {
+        if std::env::var_os("STUDIO_FIRST_OPEN_CHILD").is_none() {
+            let config = tempfile::tempdir().unwrap();
+            assert!(Command::new(std::env::current_exe().unwrap())
+                .args(["--exact","docker_connection::tests::first_open_prepares_local_workloads_once_without_selecting_a_default"])
+                .env("STUDIO_FIRST_OPEN_CHILD","1").env("DOCKER_CONFIG",config.path())
+                .status().unwrap().success());
+            return;
+        }
         let (dir, runtime, docker) = local_fixture();
         let cancel = AtomicBool::new(false);
         for _ in 0..2 {
@@ -430,12 +491,39 @@ esac
         }
         assert_eq!(
             std::fs::read_to_string(dir.path().join("changes")).unwrap(),
-            "register\ncontext-create\n"
+            "create\nstart\ncontext-create\n"
         );
         assert_eq!(
             std::fs::read_to_string(dir.path().join("endpoint")).unwrap(),
-            format!("unix://{}/socket", dir.path().display())
+            format!("unix://{}/shared/docker.sock", dir.path().display())
         );
+        std::fs::write(dir.path().join("machine"), "stopped").unwrap();
+        assert!(prepare_with(&runtime, &docker, &cancel).unwrap().shared_vm);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("changes")).unwrap(),
+            "create\nstart\ncontext-create\nstart\n"
+        );
+        std::fs::write(dir.path().join("replaced"), "").unwrap();
+        assert_eq!(check_with(&docker, &cancel).state, State::WrongEngine);
+        assert!(prepare_with(&runtime, &docker, &cancel).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires an empty Docker configuration and isolated smolvm state"]
+    fn shared_vm_live_first_open() {
+        assert!(std::env::var_os("STUDIO_TEST_SHARED_VM").is_some());
+        let runtime = crate::runtime::Runtime::discover();
+        assert!(runtime.state_dir.as_ref().unwrap().is_absolute());
+        assert!(std::env::var_os("DOCKER_CONFIG").is_some());
+        let stop = AtomicBool::new(false);
+        for _ in 0..2 {
+            let report = prepare(&runtime, &stop).unwrap();
+            assert!(report.shared_vm, "{:?}", report.detail);
+            assert_eq!(report.state, State::Ready);
+            assert!(!crate::volume_files::is_local(&report));
+            assert_eq!(prepare_project_builder(&stop).unwrap(), Some("smol"));
+        }
     }
 
     #[cfg(unix)]

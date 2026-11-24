@@ -40,7 +40,10 @@ pub mod network;
 
 pub mod event_watch;
 
+#[cfg(unix)]
+pub mod container_mount_watch;
 pub mod docker_connection;
+mod shared_containers;
 
 pub mod command_progress;
 

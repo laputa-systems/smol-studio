@@ -1,8 +1,25 @@
 # Named volumes and file watching on macOS
 
+## Studio 1.0.0 and Docker Desktop
+
+We tested both desktop apps on the M4 Max. Each app used the same image, host directory layout and file sizes. The write rows cover nine passes per directory. Each watcher row covers twelve host edits or creates, timed after the guest reported ready. Both apps used ext4 for the named volume. Each watcher received all 36 changes. Timing the command exit adds Docker CLI and exec overhead to delivery time.
+
+|  | Smol Studio 1.0.0 | Docker Desktop 4.56.0 |
+| --- | ---: | ---: |
+| Overwrite 1,000 host-mounted files | 319.5 ms | 242.4 ms |
+| Overwrite 1,000 named-volume files | 27.1 ms | 41.8 ms |
+| Overwrite 1,000 container-layer files | 27.6 ms | 44.0 ms |
+| Create a host file → watcher acknowledgment | 12.2 ms | 12.2 ms |
+| Edit a host file → watcher acknowledgment | 12.0 ms | 12.3 ms |
+| Create a host file → watcher command exits | 59.2 ms | 25.1 ms |
+
+[Studio samples](../tests/benchmarks/engine/filesystem-shared-vm-studio.json) · [Docker Desktop samples](../tests/benchmarks/engine/filesystem-shared-vm-docker-desktop.json)
+
+## Earlier per-container VM results
+
 We ran Smol Studio 0.1.0 (smolvm 1.36.1) and Docker Desktop 4.56.0 separately on a 14-core M4 Max MacBook Pro with 36 GB of memory and macOS 26.1. Both used Docker CLI 29.1.3 and the same ARM64 Python image. Smol ran first. These timings cover the installed builds.
 
-## Small-file writes
+### Small-file writes
 
 Median time to overwrite 1,000 existing 1 KiB files. Each pass opened, truncated, wrote, and closed each file without an explicit sync. We seeded each directory once, then timed nine passes inside the container, rotating the order of the three directories.
 
@@ -12,9 +29,9 @@ Median time to overwrite 1,000 existing 1 KiB files. Each pass opened, truncated
 | Named volume | 277.6 ms | 40.1 ms |
 | Container writable layer | 24.6 ms | 40.7 ms |
 
-Smol stores named volumes in host directories so multiple machines can mount them. Linux reported virtiofs for both the Smol named volume and the bind mount. Docker’s named volume reported ext4. Moving the same writes to the container’s writable layer cut Smol’s time from 278 ms to 25 ms. That points to the shared filesystem as the main cost for this workload. The writable layer has a different lifetime from a named volume. [Smol volume implementation](https://github.com/smol-machines/smolvm/blob/v1.36.1/src/engine/volumes.rs)
+Studio 0.1.0 stored named volumes in host directories so multiple machines can mount them. Linux reported virtiofs for both the Smol named volume and the bind mount. Docker’s named volume reported ext4. Moving the same writes to the container’s writable layer cut Smol’s time from 278 ms to 25 ms. That points to the shared filesystem as the main cost for this workload. The writable layer has a different lifetime from a named volume. [Smol volume implementation](https://github.com/smol-machines/smolvm/blob/v1.36.1/src/engine/volumes.rs)
 
-## Host file changes
+### Host file changes
 
 Median of 12 trials per row. A Linux inotify watcher signaled readiness before each host write and matched the exact filename. All changes were observed. For the first two rows the guest acknowledged the event over an open TCP connection. A ping over that connection took 0.6 ms on Smol and 0.5 ms on Docker Desktop.
 

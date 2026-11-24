@@ -237,7 +237,7 @@ fn install_at(bundle: &Path, config: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn config_directory() -> Result<PathBuf, String> {
+pub(crate) fn config_directory() -> Result<PathBuf, String> {
     std::env::var_os("DOCKER_CONFIG")
         .filter(|v| !v.is_empty())
         .map(std::path::PathBuf::from)

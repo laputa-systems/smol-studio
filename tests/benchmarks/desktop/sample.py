@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 
-def snapshot(app, read_metrics):
+def snapshot(app, read_metrics, preexisting, roles):
     output = subprocess.check_output(["ps", "-axwwo", "pid=,ppid=,comm="], text=True)
     processes = {}
     for line in output.splitlines():
@@ -40,6 +40,7 @@ def snapshot(app, read_metrics):
             break
         clients.update(children)
     selected -= clients
+    selected = {pid for pid in selected if (pid, processes[pid][1]) not in preexisting}
 
     result = {}
     for pid in selected:
@@ -53,6 +54,13 @@ def snapshot(app, read_metrics):
             except ProcessLookupError:
                 continue
             raise RuntimeError(f"Cannot read counters for {name} (PID {pid})")
+        if name == "smol-studio":
+            key = (pid, counters[0])
+            if key not in roles:
+                args = subprocess.run(["ps", "-p", str(pid), "-o", "command="],
+                                      capture_output=True, text=True, check=False).stdout
+                roles[key] = "smol-studio (bind watcher)" if "--watch-container-mounts " in args else name
+            name = roles[key]
         result[pid, counters[0]] = (name, *list(counters)[1:])
     ui = "smol-studio" if app == "studio" else "Docker Desktop"
     if not any(row[0] == ui for row in result.values()):
@@ -62,20 +70,29 @@ def snapshot(app, read_metrics):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--processes", type=Path, help="Write per-executable counters")
     parser.add_argument("app", choices=("studio", "docker"))
     parser.add_argument("command", nargs="+", help="Command to measure, e.g. sleep 30")
     args = parser.parse_args()
     library = ctypes.CDLL(str(Path(__file__).with_name("metrics.dylib").resolve()))
     read_metrics = library.read_metrics
     read_metrics.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_uint64)]
-    samples = [snapshot(args.app, read_metrics)]
+    # Detached Docker helpers may outlive earlier Desktop sessions. Only
+    # subtract the specific processes recorded before launching this session.
+    preexisting = set()
+    if baseline := os.environ.get("SMOL_BENCH_BASELINE"):
+        for line in Path(baseline).read_text().splitlines():
+            pid, name = line.strip().split(None, 1)
+            preexisting.add((int(pid), name))
+    roles = {}
+    samples = [snapshot(args.app, read_metrics, preexisting, roles)]
     stop = threading.Event()
     errors = []
 
     def poll():
         while not stop.wait(0.5):
             try:
-                samples.append(snapshot(args.app, read_metrics))
+                samples.append(snapshot(args.app, read_metrics, preexisting, roles))
             except Exception as error:
                 errors.append(error)
                 return
@@ -89,10 +106,11 @@ def main():
         worker.join()
     if errors:
         raise errors[0]
-    samples.append(snapshot(args.app, read_metrics))
+    samples.append(snapshot(args.app, read_metrics, preexisting, roles))
 
     writer = csv.writer(sys.stdout)
     writer.writerow(["elapsed_s", "processes", "footprint_bytes", "cpu_delta_ns", "cpu_energy_delta_nJ"])
+    groups = {}
     previous = {}
     for t, current in samples:
         common = current.keys() & previous.keys()
@@ -101,7 +119,19 @@ def main():
             sum(current[k][1] - previous[k][1] for k in common),
             sum(current[k][3] - previous[k][3] for k in common),
         ])
+        for key, (name, cpu, memory, energy) in current.items():
+            totals = groups.setdefault(name, [0, 0, 0])
+            totals[0] += memory
+            if key in common:
+                totals[1] += cpu - previous[key][1]
+                totals[2] += energy - previous[key][3]
         previous = current
+    if args.processes:
+        with args.processes.open("x") as output:
+            grouped = csv.writer(output)
+            grouped.writerow(["executable", "mean_footprint_MiB", "cpu_ns", "cpu_energy_nJ"])
+            for name, (memory, cpu, energy) in sorted(groups.items()):
+                grouped.writerow([name, memory / len(samples) / 2**20, cpu, energy])
 
 
 if __name__ == "__main__":

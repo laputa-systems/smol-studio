@@ -37,10 +37,38 @@ def trial(path):
         }
 
 
+def publish(paths, output):
+    tables = {"trials": [], "samples": [], "processes": []}
+    for path in paths:
+        app = {"D": "Docker Desktop", "S": "Smol Studio"}.get(path.name[:1])
+        if app is None or not path.is_dir():
+            raise ValueError(f"Expected a D or S trial directory: {path}")
+        phases = list(trial(path))
+        if not phases:
+            raise ValueError(f"No benchmark samples in {path}")
+        for row in phases:
+            phase = row["phase"]
+            prefix = {"trial": path.name, "app": app, "phase": phase}
+            tables["trials"].append({**prefix, **row})
+            samples = load(path / (phase + ".csv"))
+            tables["samples"].extend({**prefix, **r} for r in samples)
+            processes = load(path / (phase + ".processes.csv"))
+            tables["processes"].extend({**prefix, **r} for r in processes)
+    output.mkdir(parents=True, exist_ok=True)
+    for name, rows in tables.items():
+        with (output / (name + ".csv")).open("w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=rows[0], lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(rows)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", nargs="+", type=Path, help="New directories for one app, or published trials.csv")
+    parser.add_argument("--publish", type=Path, help="Write combined CSVs from D and S trial directories")
     args = parser.parse_args()
+    if args.publish:
+        publish(args.paths, args.publish)
     groups = {}
     for path in args.paths:
         rows = trial(path) if path.is_dir() else load(path)

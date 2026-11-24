@@ -11,10 +11,11 @@ use std::{
     time::Duration,
 };
 
+mod archive_listing;
 pub(crate) mod folder_download;
 mod legacy_listing;
 
-fn socket(shutdown: &AtomicBool) -> Result<PathBuf, String> {
+fn socket(shutdown: &AtomicBool) -> Result<(PathBuf, bool), String> {
     let connection = crate::docker_connection::check(shutdown);
     if connection.state != crate::docker_connection::State::Ready {
         return Err(connection
@@ -28,7 +29,7 @@ fn socket(shutdown: &AtomicBool) -> Result<PathBuf, String> {
         .and_then(|p| p.strip_prefix("unix://"))
         .filter(|p| p.starts_with('/') && !p.contains('\0'))
         .ok_or("Container files require the local Smol engine connection.")?;
-    Ok(path.into())
+    Ok((path.into(), connection.shared_vm))
 }
 
 fn regular_file(path: &Path) -> Result<std::fs::Metadata, String> {
@@ -46,7 +47,7 @@ pub(crate) fn execute(request: &Request, shutdown: &AtomicBool) -> Result<Output
     if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Choose a container with a complete ID.".into());
     }
-    let socket = socket(shutdown)?;
+    let (socket, shared) = socket(shutdown)?;
     match request {
         Request::UploadFolder { guest, local, .. } => {
             let mut command = folder_upload_command(id, guest, local)?;
@@ -73,6 +74,13 @@ pub(crate) fn execute(request: &Request, shutdown: &AtomicBool) -> Result<Output
         }
         Request::List { path, .. } => {
             crate::files::validate_path(path)?;
+            if shared {
+                return Ok(Output::Files {
+                    id: id.into(),
+                    listing: legacy_listing::list(&socket, id, path, shutdown)
+                        .or_else(|_| archive_listing::list(&socket, id, path, shutdown))?,
+                });
+            }
             let mut command = Command::new(find_tool(if cfg!(windows) {
                 "smolvm.exe"
             } else {

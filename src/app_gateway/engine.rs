@@ -40,14 +40,14 @@ impl Drop for Driver {
 
 /// Owns the HTTP driver and a bounded partial NDJSON record. Dropping a
 /// subscription closes the stream; it leaves no detached reconnect task.
-pub(super) struct Events {
+pub(crate) struct Events {
     body: hyper::body::Incoming,
     _driver: Driver,
     pending: Bytes,
     line: Vec<u8>,
 }
 #[derive(Deserialize)]
-pub(super) struct Event {
+pub(crate) struct Event {
     #[serde(rename = "Type")]
     kind: String,
     #[serde(rename = "Action")]
@@ -61,6 +61,10 @@ struct Actor {
     id: String,
 }
 impl Event {
+    pub(crate) fn mounts_changed(&self) -> bool {
+        self.kind == "container"
+            && matches!(self.action.as_str(), "create" | "start" | "die" | "destroy")
+    }
     pub fn listeners_changed(&self) -> bool {
         self.kind == "smol" && self.action == "app_ports"
     }
@@ -126,7 +130,7 @@ impl Client {
     }
     /// Subscribe before taking the first inventory snapshot. Reconnects take
     /// a fresh snapshot instead of relying on retained event history.
-    pub(super) async fn events(&self) -> io::Result<Events> {
+    pub(crate) async fn events(&self) -> io::Result<Events> {
         tokio::time::timeout(Duration::from_secs(6), async {
             let request = Request::builder()
                 .uri("/events?smol_apps=true&filters=%7B%22type%22%3A%5B%22container%22%5D%7D")
@@ -158,7 +162,7 @@ impl Client {
             .await?;
         super::discovery::inventory(records)
     }
-    async fn json<T: DeserializeOwned>(&self, uri: &str, limit: usize) -> io::Result<T> {
+    pub(crate) async fn json<T: DeserializeOwned>(&self, uri: &str, limit: usize) -> io::Result<T> {
         tokio::time::timeout(Duration::from_secs(6), async {
             let request = Request::builder()
                 .uri(uri)

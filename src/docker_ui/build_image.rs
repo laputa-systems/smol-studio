@@ -105,6 +105,7 @@ mod tests {
         view.opened = true;
         view.valid = true;
         view.connection = Some(Connection {
+            shared_vm: false,
             state: State::Ready,
             terminal_tools_installed: false,
             cli: String::new(),

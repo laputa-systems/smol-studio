@@ -27,7 +27,9 @@ pub(crate) fn local_endpoint(endpoint: &str) -> bool {
 }
 
 pub fn is_local(connection: &docker_connection::Connection) -> bool {
-    connection.state == State::Ready && connection.endpoint.as_deref().is_some_and(local_endpoint)
+    connection.state == State::Ready
+        && !connection.shared_vm
+        && connection.endpoint.as_deref().is_some_and(local_endpoint)
 }
 
 pub(crate) fn mountpoint(name: &str, created: &str, bytes: &[u8]) -> Result<PathBuf, String> {

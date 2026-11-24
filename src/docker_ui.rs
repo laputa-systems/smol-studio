@@ -1128,7 +1128,8 @@ impl DockerView {
         let endpoint = self
             .connection
             .as_ref()
-            .filter(|c| c.state == smol_studio::docker_connection::State::Ready)
+            // Automatic private app URLs use the native engine's port-discovery API.
+            .filter(|c| c.state == smol_studio::docker_connection::State::Ready && !c.shared_vm)
             .and_then(|c| c.endpoint.as_deref());
         self.local_apps.update(endpoint);
     }

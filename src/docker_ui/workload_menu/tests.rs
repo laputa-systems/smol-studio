@@ -68,6 +68,7 @@ esac
     let ctx = egui::Context::default();
     let mut view = DockerView::new(&ctx);
     view.connection = Some(Connection {
+        shared_vm: false,
         state: State::Ready,
         terminal_tools_installed: false,
         cli: docker.display().to_string(),

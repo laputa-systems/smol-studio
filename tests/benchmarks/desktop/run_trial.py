@@ -24,7 +24,8 @@ print(h.hexdigest(), flush=True)
 
 def capture(app, command, path, stderr=None):
     with path.open("x") as output:
-        subprocess.run([sys.executable, str(HERE / "sample.py"), app, "--", *command],
+        subprocess.run([sys.executable, str(HERE / "sample.py"), "--processes",
+                        str(path.with_suffix(".processes.csv")), app, "--", *command],
                        stdout=output, stderr=stderr, check=True)
 
 
@@ -37,15 +38,15 @@ def main():
     if not (HERE / "metrics.dylib").is_file():
         parser.error("Compile resource.c first (see benchmarks/docker-desktop.md)")
     args.output.mkdir(parents=True, exist_ok=False)
+    context = "smol" if args.app == "studio" else "desktop-linux"
+    cli = ["docker", "--context", context]
+    if subprocess.check_output([*cli, "ps", "-q"]).strip():
+        parser.error(f"Benchmark requires zero running containers in {context}")
     if args.empty:
         time.sleep(360)
         capture(args.app, ["sleep", "30"], args.output / "empty_desktop.csv")
         return
 
-    context = "smol" if args.app == "studio" else "desktop-linux"
-    cli = ["docker", "--context", context]
-    if subprocess.check_output([*cli, "ps", "-q"]).strip():
-        parser.error(f"Benchmark requires zero running containers in {context}")
     os.environ["BENCH_IMAGE"] = IMAGE
     subprocess.run([*cli, "image", "inspect", IMAGE], stdout=subprocess.DEVNULL, check=True)
     project = "studio-bench-" + uuid.uuid4().hex[:12]

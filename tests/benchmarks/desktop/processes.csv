@@ -1,83 +1,91 @@
 trial,app,phase,executable,mean_footprint_MiB,cpu_ns,cpu_energy_nJ
-D1,Docker Desktop,idle_service,Docker Desktop,91.63656,54977834,9385869
-D1,Docker Desktop,idle_service,Docker Desktop Helper,13.29761,1018875,60351
-D1,Docker Desktop,idle_service,Docker Desktop Helper (GPU),65.18955,4737167,367176
-D1,Docker Desktop,idle_service,Docker Desktop Helper (Renderer),92.96252,1312166292,263388899
-D1,Docker Desktop,idle_service,cagent,23.86011,843708,69066
-D1,Docker Desktop,idle_service,com.apple.Virtualization.VirtualMachine,1562.60948,1086706625,897704423
-D1,Docker Desktop,idle_service,com.docker.backend,150.51842,358187125,39554904
-D1,Docker Desktop,idle_service,com.docker.build,24.9696,118250,16065
-D1,Docker Desktop,idle_service,com.docker.virtualization,35.77158,467916,117600
-D1,Docker Desktop,idle_service,docker,7.21967,7245417,746959
-D1,Docker Desktop,hash_8GiB,Docker Desktop,91.55373,3297458,3410680
-D1,Docker Desktop,hash_8GiB,Docker Desktop Helper,13.29761,49917,27378
-D1,Docker Desktop,hash_8GiB,Docker Desktop Helper (GPU),64.57897,181958,116526
-D1,Docker Desktop,hash_8GiB,Docker Desktop Helper (Renderer),92.11066,13143083,2199723
-D1,Docker Desktop,hash_8GiB,cagent,23.86011,0,0
-D1,Docker Desktop,hash_8GiB,com.apple.Virtualization.VirtualMachine,1569.5364,4586720209,4704247867
-D1,Docker Desktop,hash_8GiB,com.docker.backend,150.51842,32939958,31155270
-D1,Docker Desktop,hash_8GiB,com.docker.build,24.9696,0,0
-D1,Docker Desktop,hash_8GiB,com.docker.virtualization,35.75085,0,0
-D1,Docker Desktop,hash_8GiB,docker,4.23803,0,0
-S1,Smol Studio,idle_service,smol-studio,49.63946,2863959,301630
-S1,Smol Studio,idle_service,smolvm-bin,161.77814,133775916,9732820
-S1,Smol Studio,hash_8GiB,smol-studio,49.64156,81333,9861
-S1,Smol Studio,hash_8GiB,smolvm-bin,171.99307,4454889999,4584311442
-S2,Smol Studio,idle_service,smol-studio,49.64156,580750,44523
-S2,Smol Studio,idle_service,smolvm-bin,162.19526,132354083,8859441
-S2,Smol Studio,hash_8GiB,smol-studio,49.64156,29000,5129
-S2,Smol Studio,hash_8GiB,smolvm-bin,172.21009,4468565500,4572537749
-empty-studio,Smol Studio,empty_desktop,smol-studio,49.65719,658542,41569
-D2,Docker Desktop,idle_service,Docker Desktop,97.3322,57736416,7272931
-D2,Docker Desktop,idle_service,Docker Desktop Helper,13.40698,132917,9084
-D2,Docker Desktop,idle_service,Docker Desktop Helper (GPU),66.07961,1195375,289573
-D2,Docker Desktop,idle_service,Docker Desktop Helper (Renderer),123.32268,1466182750,269329299
-D2,Docker Desktop,idle_service,cagent,47.62646,0,0
-D2,Docker Desktop,idle_service,com.apple.Virtualization.VirtualMachine,1325.4911,387252542,33576438
-D2,Docker Desktop,idle_service,com.docker.backend,175.03824,337137708,29871089
-D2,Docker Desktop,idle_service,com.docker.build,24.29765,4600166,400708
-D2,Docker Desktop,idle_service,com.docker.virtualization,37.9478,1290958,240327
-D2,Docker Desktop,idle_service,docker,7.49634,9349583,1314870
-D2,Docker Desktop,hash_8GiB,Docker Desktop,97.37663,6139459,4823252
-D2,Docker Desktop,hash_8GiB,Docker Desktop Helper,13.40698,0,0
-D2,Docker Desktop,hash_8GiB,Docker Desktop Helper (GPU),65.11024,48125,43072
-D2,Docker Desktop,hash_8GiB,Docker Desktop Helper (Renderer),96.1801,20109834,1558423
-D2,Docker Desktop,hash_8GiB,cagent,47.62646,0,0
-D2,Docker Desktop,hash_8GiB,com.apple.Virtualization.VirtualMachine,1334.17145,4565990459,4681811430
-D2,Docker Desktop,hash_8GiB,com.docker.backend,175.03395,31682709,30587925
-D2,Docker Desktop,hash_8GiB,com.docker.build,24.29765,0,0
-D2,Docker Desktop,hash_8GiB,com.docker.virtualization,37.99733,114042,88918
-D2,Docker Desktop,hash_8GiB,docker,4.3179,0,0
-D3,Docker Desktop,idle_service,Docker Desktop,90.60529,57164666,18968765
-D3,Docker Desktop,idle_service,Docker Desktop Helper,13.27177,1712458,338584
-D3,Docker Desktop,idle_service,Docker Desktop Helper (GPU),63.86625,4990042,932884
-D3,Docker Desktop,idle_service,Docker Desktop Helper (Renderer),89.02413,1299624458,360459362
-D3,Docker Desktop,idle_service,cagent,47.62646,5500792,1454186
-D3,Docker Desktop,idle_service,com.apple.Virtualization.VirtualMachine,1362.49346,4979478750,3862814385
-D3,Docker Desktop,idle_service,com.docker.backend,156.78968,446641750,220082487
-D3,Docker Desktop,idle_service,com.docker.build,25.46148,5762375,5444610
-D3,Docker Desktop,idle_service,com.docker.virtualization,37.98578,514875,116321
-D3,Docker Desktop,idle_service,docker,8.53614,7328374,640586
-D3,Docker Desktop,hash_8GiB,Docker Desktop,89.24121,6223500,4683318
-D3,Docker Desktop,hash_8GiB,Docker Desktop Helper,13.25073,96167,60870
-D3,Docker Desktop,hash_8GiB,Docker Desktop Helper (GPU),63.67274,233958,175391
-D3,Docker Desktop,hash_8GiB,Docker Desktop Helper (Renderer),83.04471,33805625,4454533
-D3,Docker Desktop,hash_8GiB,cagent,47.62646,0,0
-D3,Docker Desktop,hash_8GiB,com.apple.Virtualization.VirtualMachine,1366.99788,4599455292,4673950445
-D3,Docker Desktop,hash_8GiB,com.docker.backend,156.40897,40557958,33959218
-D3,Docker Desktop,hash_8GiB,com.docker.build,25.61022,0,0
-D3,Docker Desktop,hash_8GiB,com.docker.virtualization,37.96955,0,0
-D3,Docker Desktop,hash_8GiB,docker,4.02275,0,0
-empty-docker,Docker Desktop,empty_desktop,Docker Desktop,74.47729,27247875,4781976
-empty-docker,Docker Desktop,empty_desktop,Docker Desktop Helper,13.25073,1026834,50195
-empty-docker,Docker Desktop,empty_desktop,Docker Desktop Helper (GPU),63.67274,2858375,188560
-empty-docker,Docker Desktop,empty_desktop,Docker Desktop Helper (Renderer),71.42947,242090333,32480776
-empty-docker,Docker Desktop,empty_desktop,cagent,48.09524,0,0
-empty-docker,Docker Desktop,empty_desktop,com.apple.Virtualization.VirtualMachine,1395.31829,997425833,913727825
-empty-docker,Docker Desktop,empty_desktop,com.docker.backend,150.82935,474772416,196323200
-empty-docker,Docker Desktop,empty_desktop,com.docker.build,25.67272,119333,19608
-empty-docker,Docker Desktop,empty_desktop,com.docker.virtualization,37.06483,919833,70335
-S3,Smol Studio,idle_service,smol-studio,42.84404,10057750,856466
-S3,Smol Studio,idle_service,smolvm-bin,161.44371,141334250,10607961
-S3,Smol Studio,hash_8GiB,smol-studio,42.70402,82542,11188
-S3,Smol Studio,hash_8GiB,smolvm-bin,171.61113,4447827334,4591940494
+D1,Docker Desktop,idle_service,Docker Desktop,99.71709266075722,65606042,18941149
+D1,Docker Desktop,idle_service,Docker Desktop Helper,13.578857421875,1753542,188963
+D1,Docker Desktop,idle_service,Docker Desktop Helper (GPU),175.8960248506986,150158083,100235473
+D1,Docker Desktop,idle_service,Docker Desktop Helper (Renderer),187.65181776193472,614459125,716294856
+D1,Docker Desktop,idle_service,cagent,24.235107421875,0,0
+D1,Docker Desktop,idle_service,com.apple.Virtualization.VirtualMachine,1359.9745442317083,402224417,100633899
+D1,Docker Desktop,idle_service,com.docker.backend,159.84439321664664,326526374,37522366
+D1,Docker Desktop,idle_service,com.docker.build,25.438255310058594,4786958,416732
+D1,Docker Desktop,idle_service,com.docker.virtualization,38.20695378230168,991250,62716
+D1,Docker Desktop,idle_service,docker,7.397252009465144,2096375,690642
+D1,Docker Desktop,hash_8GiB,Docker Desktop,99.78463406032986,4655875,4449918
+D1,Docker Desktop,hash_8GiB,Docker Desktop Helper,13.578857421875,0,0
+D1,Docker Desktop,hash_8GiB,Docker Desktop Helper (GPU),156.5859620836046,11788375,14465269
+D1,Docker Desktop,hash_8GiB,Docker Desktop Helper (Renderer),117.90403662787543,6422583,7897852
+D1,Docker Desktop,hash_8GiB,cagent,24.235107421875,0,0
+D1,Docker Desktop,hash_8GiB,com.apple.Virtualization.VirtualMachine,1369.654131571452,4549943917,4691141334
+D1,Docker Desktop,hash_8GiB,com.docker.backend,159.83087158203125,31883958,30135569
+D1,Docker Desktop,hash_8GiB,com.docker.build,25.438255310058594,0,0
+D1,Docker Desktop,hash_8GiB,com.docker.virtualization,37.372351752387154,141292,63101
+D1,Docker Desktop,hash_8GiB,docker,8.1566162109375,268209,255681
+S1,Smol Studio,idle_service,smol-studio,33.32414128230168,9777583,645302
+S1,Smol Studio,idle_service,smol-studio (bind watcher),2.9535140991210938,0,0
+S1,Smol Studio,idle_service,smolvm-bin,717.045869240394,457427875,64888406
+S1,Smol Studio,hash_8GiB,smol-studio,33.328948974609375,128709,9858
+S1,Smol Studio,hash_8GiB,smol-studio (bind watcher),2.9535140991210938,152375,99950
+S1,Smol Studio,hash_8GiB,smolvm-bin,721.1954666137696,4529454208,4649491315
+S2,Smol Studio,idle_service,smol-studio,33.328948974609375,743208,43733
+S2,Smol Studio,idle_service,smol-studio (bind watcher),3.0628890991210938,0,0
+S2,Smol Studio,idle_service,smolvm-bin,757.821173447829,288856416,43652826
+S2,Smol Studio,hash_8GiB,smol-studio,33.328948974609375,70208,11109
+S2,Smol Studio,hash_8GiB,smol-studio (bind watcher),3.0628890991210938,113542,72249
+S2,Smol Studio,hash_8GiB,smolvm-bin,759.9392623901367,4519854250,4639990521
+D2,Docker Desktop,idle_service,Docker Desktop,98.80571159949669,53225833,18365413
+D2,Docker Desktop,idle_service,Docker Desktop Helper,13.469482421875,86833,14727
+D2,Docker Desktop,idle_service,Docker Desktop Helper (GPU),165.7442591740535,115714792,100305098
+D2,Docker Desktop,idle_service,Docker Desktop Helper (Renderer),176.45227608313928,615552125,778736582
+D2,Docker Desktop,idle_service,cagent,23.578857421875,0,0
+D2,Docker Desktop,idle_service,com.apple.Virtualization.VirtualMachine,1318.884654705341,303622166,35495094
+D2,Docker Desktop,idle_service,com.docker.backend,157.2894052358774,282375834,33639787
+D2,Docker Desktop,idle_service,com.docker.build,21.797607421875,1604375,131513
+D2,Docker Desktop,idle_service,com.docker.virtualization,37.62011483999399,1027542,115018
+D2,Docker Desktop,idle_service,docker,8.433648036076473,6675957,902160
+D2,Docker Desktop,hash_8GiB,Docker Desktop,98.82975006103516,5250084,5022541
+D2,Docker Desktop,hash_8GiB,Docker Desktop Helper,13.469482421875,0,0
+D2,Docker Desktop,hash_8GiB,Docker Desktop Helper (GPU),157.2248280843099,14529958,17209771
+D2,Docker Desktop,hash_8GiB,Docker Desktop Helper (Renderer),115.15748596191406,8320291,11530124
+D2,Docker Desktop,hash_8GiB,cagent,23.578857421875,0,0
+D2,Docker Desktop,hash_8GiB,com.apple.Virtualization.VirtualMachine,1334.8537792629666,4609607292,4652537925
+D2,Docker Desktop,hash_8GiB,com.docker.backend,157.26837158203125,39011708,34462125
+D2,Docker Desktop,hash_8GiB,com.docker.build,21.797607421875,0,0
+D2,Docker Desktop,hash_8GiB,com.docker.virtualization,36.79075453016493,308666,15504
+D2,Docker Desktop,hash_8GiB,docker,8.566353691948784,0,0
+D3,Docker Desktop,idle_service,Docker Desktop,95.16718996488132,57874917,20232394
+D3,Docker Desktop,idle_service,Docker Desktop Helper,13.368520883413462,1626042,156915
+D3,Docker Desktop,idle_service,Docker Desktop Helper (GPU),115.8470235971304,79416750,66504176
+D3,Docker Desktop,idle_service,Docker Desktop Helper (Renderer),110.06646317702074,639782375,755537662
+D3,Docker Desktop,idle_service,cagent,23.564133864182693,585042,51278
+D3,Docker Desktop,idle_service,com.apple.Virtualization.VirtualMachine,1351.091431250939,2677733167,2231982202
+D3,Docker Desktop,idle_service,com.docker.backend,155.57999302790716,408303417,182114342
+D3,Docker Desktop,idle_service,com.docker.build,22.797645275409405,5404875,5858936
+D3,Docker Desktop,idle_service,com.docker.virtualization,35.53447782076322,664792,131988
+D3,Docker Desktop,idle_service,docker,7.359694554255559,10216043,1014098
+D3,Docker Desktop,hash_8GiB,Docker Desktop,94.20943756103516,5126375,4817622
+D3,Docker Desktop,hash_8GiB,Docker Desktop Helper,13.344482421875,37417,22741
+D3,Docker Desktop,hash_8GiB,Docker Desktop Helper (GPU),144.09461975097656,16968750,19431649
+D3,Docker Desktop,hash_8GiB,Docker Desktop Helper (Renderer),113.84188385009766,10788917,14667551
+D3,Docker Desktop,hash_8GiB,cagent,23.547607421875,0,0
+D3,Docker Desktop,hash_8GiB,com.apple.Virtualization.VirtualMachine,1355.6405899047852,4615641959,4588112370
+D3,Docker Desktop,hash_8GiB,com.docker.backend,156.71058197021483,43101833,36197506
+D3,Docker Desktop,hash_8GiB,com.docker.build,22.985153198242188,0,0
+D3,Docker Desktop,hash_8GiB,com.docker.virtualization,35.502386474609374,42375,28882
+D3,Docker Desktop,hash_8GiB,docker,7.44095458984375,0,0
+S3,Smol Studio,idle_service,smol-studio,31.50817136944465,7847458,787307
+S3,Smol Studio,idle_service,smol-studio (bind watcher),2.8910369873046875,0,0
+S3,Smol Studio,idle_service,smolvm-bin,532.5115385235481,270002083,45980727
+S3,Smol Studio,hash_8GiB,smol-studio,31.50080108642578,114792,13305
+S3,Smol Studio,hash_8GiB,smol-studio (bind watcher),2.8910369873046875,198709,136407
+S3,Smol Studio,hash_8GiB,smolvm-bin,538.7018384066495,4626574667,4588923252
+S-empty,Smol Studio,empty_desktop,smol-studio,34.09217012845553,41392000,8406400
+S-empty,Smol Studio,empty_desktop,smol-studio (bind watcher),3.0785140991210938,0,0
+S-empty,Smol Studio,empty_desktop,smolvm-bin,560.0955123901367,220759209,35220574
+D-empty-clean,Docker Desktop,empty_desktop,Docker Desktop,80.22250131460336,48200333,8727901
+D-empty-clean,Docker Desktop,empty_desktop,Docker Desktop Helper,13.344482421875,690584,58245
+D-empty-clean,Docker Desktop,empty_desktop,Docker Desktop Helper (GPU),60.79774475097656,2178167,161108
+D-empty-clean,Docker Desktop,empty_desktop,Docker Desktop Helper (Renderer),79.95380577674278,245441584,28341160
+D-empty-clean,Docker Desktop,empty_desktop,cagent,23.563232421875,0,0
+D-empty-clean,Docker Desktop,empty_desktop,com.apple.Virtualization.VirtualMachine,1451.7219314575195,1042990250,931475688
+D-empty-clean,Docker Desktop,empty_desktop,com.docker.backend,146.96941610483023,480658458,181088503
+D-empty-clean,Docker Desktop,empty_desktop,com.docker.build,22.985153198242188,4318959,636462
+D-empty-clean,Docker Desktop,empty_desktop,com.docker.virtualization,36.67119657076322,2519416,509774

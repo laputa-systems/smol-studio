@@ -10,7 +10,9 @@
 
 # Smol Studio
 
-**A drop-in Docker Desktop replacement for local Docker CLI and Compose workflows on macOS and Linux.** Select the `smol` Docker context to run the same commands and Compose files. You can also run Linux VMs directly in Studio.
+**A Docker Desktop replacement for local containers and Compose on macOS and Linux.** Studio runs containers together in one Smol Linux VM. New container workspaces use the `smol` Docker context for CLI and Compose. Named volumes live on the VM’s Linux disk. For a separate kernel, create a machine under **Machines → New machine**.
+
+Existing `smol` contexts keep their engine and data. The shared VM mounts your home directory at its host path for project bind mounts and forwards listening TCP ports above 1023 to host loopback. Use a published port to open a web app. To prepare the same container workspace from a terminal, run `smol-studio --prepare-containers`.
 
 Studio’s desktop interface uses GPU-accelerated rendering and requests a low-power graphics adapter.
 
@@ -20,17 +22,21 @@ Studio’s desktop interface uses GPU-accelerated rendering and requests a low-p
 
 ## Smol Studio vs. Docker Desktop
 
-We ran the same Python HTTP server on an M4 Max MacBook Pro, one app at a time. Both windows were hidden.
+On a 14-core M4 Max MacBook Pro with 36 GB of RAM, we ran the same Compose server on each desktop app.
 
-| | Smol Studio 0.1.0 | Docker Desktop 4.56.0 |
+|  | Smol Studio 1.0.0 | Docker Desktop 4.56.0 |
 | --- | ---: | ---: |
-| Memory with the server idle | 210 MiB | 1,899 MiB |
-| CPU with the server idle | 0.45% | 9.40% |
-| Start container and serve first request | 0.64 s | 0.62 s |
-| Hash 8 GiB | 4.59 s | 4.65 s |
-| CPU energy to hash 8 GiB | 4.58 J | 4.72 J |
+| Memory with the server idle | 752 MiB | 1,946 MiB |
+| CPU with the server idle | 0.96% | 5.22% |
+| Start container and serve first request | 0.72 s | 0.79 s |
+| Hash 8 GiB | 5.04 s | 4.85 s |
+| CPU energy to hash 8 GiB | 4.64 J | 4.72 J |
+| Create 1,000 named-volume files | 18.5 ms | 21.3 ms |
+| Overwrite 1,000 named-volume files | 27.3 ms | 27.1 ms |
+| Overwrite 1,000 host-mounted files | 319.5 ms | 242.4 ms |
+| Edit a host file → watcher acknowledgment | 12.0 ms | 12.3 ms |
 
-Memory includes each app’s UI, helpers, and VM. CPU is a percentage of one core. Energy is macOS’s estimate for CPU work. We didn’t measure battery life. [Reproduce the benchmark](benchmarks/docker-desktop.md#reproduce-the-comparison) · [Results and samples](benchmarks/docker-desktop.md#results)
+Memory includes each app’s UI, helpers, and VM. CPU is a percentage of one core. Energy is macOS’s estimate for CPU work. We didn’t measure battery life. [Reproduce the benchmark](benchmarks/docker-desktop.md#reproduce-the-comparison) · [Results and samples](benchmarks/docker-desktop.md#results) · [Named volumes](benchmarks/named-volumes.md) · [File watching](benchmarks/filesystem.md)
 
 ## Bring your work from Docker Desktop
 
