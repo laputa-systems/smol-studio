@@ -40,7 +40,7 @@ cd tests/benchmarks/desktop
 bash report.sh trials.csv
 ```
 
-Run the remaining commands from the same directory.
+Keep the checkout under your home directory so the Studio VM can mount the test site. Run the remaining commands from the same directory.
 
 To collect new measurements, use an Apple Silicon Mac with Xcode Command Line Tools, jq, both desktop apps, and the Docker CLI with Compose. The Bash runner reads the monotonic clock with macOS’s built-in Perl. Compile the macOS sampler once.
 

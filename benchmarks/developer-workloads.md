@@ -83,11 +83,4 @@ The test built an image containing a known file, started a fresh pod with regist
 
 The paired 1.36.1 engine launches a VM subprocess with an ownership ticket. Its matching CLI must handle the same launch command when Kubernetes starts the VM. The packager probes both binaries and rejects a mismatched pair. The tested CLI was built from SDK commit `ddfaac3ef67442b2f37e1214f91fa5d4206fb990` with Studio’s [owned-boot patch](../packaging/smol-cli-owned-boot.patch). This forwards the original ticket to the engine’s verifier.
 
-From that SDK checkout, build the CLI input with the SDK’s distribution script, then use its archive and checksum with Studio’s normal packager. SDK versions that already implement the command can use their matching distribution directly.
-
-```sh
-# In the matching SDK checkout, with absolute paths to the Studio checkout and engine archive
-git apply "$STUDIO/packaging/smol-cli-owned-boot.patch"
-COPYFILE_DISABLE=1 ENGINE_TARBALL="$ENGINE_ARCHIVE" OUT_DIR="$PWD/dist" bash scripts/build-smol-dist.sh darwin-arm64
-(cd dist && shasum -a 256 smol-1.36.1-darwin-arm64.tar.gz > smol-1.36.1-darwin-arm64.tar.gz.sha256)
-```
+The [Apple Silicon build instructions](../packaging/README.md) identify the tested engine artifact and show how to verify it, build the matching CLI, and package Studio.

@@ -1,0 +1,51 @@
+trial,app,phase,executable,mean_footprint_MiB,cpu_ns,cpu_energy_nJ
+S1-http,Smol Studio,idle_service,smol-studio,24.891540527,669375,23876
+S1-http,Smol Studio,idle_service,smol-studio (bind watcher),3.156730652,0,0
+S1-http,Smol Studio,idle_service,smolvm-bin,2074.456443787,430533125,20815933
+S1-http,Smol Studio,hash_8GiB,smol-studio,24.891540527,56708,4248
+S1-http,Smol Studio,hash_8GiB,smol-studio (bind watcher),3.156730652,261875,61782
+S1-http,Smol Studio,hash_8GiB,smolvm-bin,2075.140037537,3674142125,4362876161
+O1-http,OrbStack,idle_service,OrbStack,63.427673340,12167708,603570
+O1-http,OrbStack,idle_service,OrbStack Helper,1138.800873280,831344667,178987945
+O1-http,OrbStack,hash_8GiB,OrbStack,63.452087402,618708,591341
+O1-http,OrbStack,hash_8GiB,OrbStack Helper,626.875843048,3645609167,4361230727
+D1-http,Docker Desktop,idle_service,Docker Desktop,78.108276367,71181375,4950725
+D1-http,Docker Desktop,idle_service,Docker Desktop Helper,42.192677816,97454749,21359380
+D1-http,Docker Desktop,idle_service,Docker Desktop Helper (Renderer),90.533017476,421066834,211468967
+D1-http,Docker Desktop,idle_service,com.apple.Virtualization.VirtualMachine,1926.853796164,608734250,81978294
+D1-http,Docker Desktop,idle_service,com.docker.backend,164.744300842,386025125,96567754
+D1-http,Docker Desktop,idle_service,com.docker.build,18.364994049,52968834,9411660
+D1-http,Docker Desktop,idle_service,com.docker.virtualization,37.251286825,875208,30392
+D1-http,Docker Desktop,idle_service,docker,2.178493182,0,0
+D1-http,Docker Desktop,hash_8GiB,Docker Desktop,74.106741769,5370709,4011453
+D1-http,Docker Desktop,hash_8GiB,Docker Desktop Helper,37.613529750,5161208,5935113
+D1-http,Docker Desktop,hash_8GiB,Docker Desktop Helper (Renderer),85.604120527,9704417,15899154
+D1-http,Docker Desktop,hash_8GiB,com.apple.Virtualization.VirtualMachine,1926.847274780,3634416042,4359216658
+D1-http,Docker Desktop,hash_8GiB,com.docker.backend,165.043268476,28778792,33462920
+D1-http,Docker Desktop,hash_8GiB,com.docker.build,19.498546055,786666,687891
+D1-http,Docker Desktop,hash_8GiB,com.docker.virtualization,37.275514875,28583,22416
+O2,OrbStack,idle_service,OrbStack,61.602500916,19010542,1221605
+O2,OrbStack,idle_service,OrbStack Helper,699.518621763,528409875,141221536
+O2,OrbStack,hash_8GiB,OrbStack,62.407188416,54750,52702
+O2,OrbStack,hash_8GiB,OrbStack Helper,641.797448295,3606725875,4338082536
+S2,Smol Studio,idle_service,smol-studio,26.851175944,10264166,790744
+S2,Smol Studio,idle_service,smol-studio (bind watcher),3.078605652,0,0
+S2,Smol Studio,idle_service,smolvm-bin,543.959747314,376930792,30617707
+S2,Smol Studio,hash_8GiB,smol-studio,26.860290527,60084,2621
+S2,Smol Studio,hash_8GiB,smol-studio (bind watcher),3.078605652,227292,91610
+S2,Smol Studio,hash_8GiB,smolvm-bin,550.732208252,3592652167,4396906519
+D2,Docker Desktop,idle_service,Docker Desktop,90.830281576,226392083,74515680
+D2,Docker Desktop,idle_service,Docker Desktop Helper,40.538380941,122686542,29728759
+D2,Docker Desktop,idle_service,Docker Desktop Helper (Renderer),97.789202372,473782500,230450953
+D2,Docker Desktop,idle_service,com.apple.Virtualization.VirtualMachine,817.584999084,536751875,77063872
+D2,Docker Desktop,idle_service,com.docker.backend,157.535295963,295143333,90112697
+D2,Docker Desktop,idle_service,com.docker.build,14.120826721,1275416,294364
+D2,Docker Desktop,idle_service,com.docker.virtualization,37.284164429,1567625,141069
+D2,Docker Desktop,idle_service,docker,2.199327946,0,0
+D2,Docker Desktop,hash_8GiB,Docker Desktop,74.640223912,2548000,2454394
+D2,Docker Desktop,hash_8GiB,Docker Desktop Helper,37.318886893,1510500,722574
+D2,Docker Desktop,hash_8GiB,Docker Desktop Helper (Renderer),87.436709813,369125,243657
+D2,Docker Desktop,hash_8GiB,com.apple.Virtualization.VirtualMachine,827.734173366,3639426833,4367084606
+D2,Docker Desktop,hash_8GiB,com.docker.backend,157.717352731,28393667,28402447
+D2,Docker Desktop,hash_8GiB,com.docker.build,14.156959534,0,0
+D2,Docker Desktop,hash_8GiB,com.docker.virtualization,37.279979161,97208,91626

@@ -10,17 +10,25 @@
 
 # Smol Studio
 
-**Smol Studio is a minimalist Docker Desktop replacement that used 61% less memory and 95% less CPU energy in our M4 Max idle tests.**
+**Smol Studio, a Docker Desktop replacement for local containers and Linux VMs, used 61% less memory and 95% less CPU power than Docker Desktop in our M4 Max idle tests.**
 
-Studio runs containers and Compose in a shared smolvm microVM on macOS and Linux. Create a local cluster in **Kubernetes → New cluster**. On Apple Silicon, dedicated Linux VMs can run x86-64 images with Rosetta. Coding agents can manage containers and VMs through the Docker and Smol CLIs.
+Studio runs Docker and Compose in a shared smolvm Linux VM on macOS and Linux. You can also create a local Kubernetes cluster or a separate VM. On Apple Silicon, a dedicated VM can run x86-64 images with Rosetta. Shells and coding agents use the Docker and Smol CLIs directly. [Tested Buildx, Testcontainers, Dev Containers, and Rosetta workflows](benchmarks/developer-workloads.md)
 
 ![Smol Studio with the local dev machine running and its Console showing the Linux guest kernel](assets/machine-console.png)
 
+## Try Studio
+
+From a checkout with Rust 1.95 or newer, launch the desktop with `cargo run --locked --bin smol-studio`. Container workflows also need the Smol CLI, a Studio-compatible smolvm engine, and Docker CLI with Compose. The macOS package bundles these tools. On Linux, local VMs require access to `/dev/kvm`. [macOS build instructions](packaging/README.md)
+
+Choose **Home → Open project…**, select a folder with a Compose file, and click **Run project**. From that folder, check the services with `docker --context smol compose ps`.
+
 ## Smol Studio vs. Docker Desktop and OrbStack
+
+The tables below are from a 14-core M4 Max MacBook Pro with 36 GB of memory. In a fresh-launch check on an 8 GB M1 Mac mini, the idle HTTP server used 574 MiB with Studio, 1,261 MiB with Docker Desktop 4.99.0, and 696 MiB with OrbStack. [M1 measurements](benchmarks/m1-mini.md)
 
 ### Idle energy and resource use
 
-On the M4 Max, Studio used the least memory and CPU with an idle web server and drew the least CPU power with an idle database API.
+We measured memory with an idle HTTP server and CPU power with an idle database API. The power figure is the average of two ten-minute runs per app, using energy that macOS attributes to the app and its VM processes. Battery life requires a separate discharge test. [Power samples and host settings](benchmarks/energy.md#results)
 
 | Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | Studio vs. Docker Desktop | OrbStack 2.2.5 | Studio vs. OrbStack |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -28,13 +36,15 @@ On the M4 Max, Studio used the least memory and CPU with an idle web server and 
 | Memory with an idle HTTP server | 752 MiB | 1,946 MiB | 61% less memory | 1,016 MiB | 26% less memory |
 | CPU with an idle HTTP server (% of one core) | 0.96% | 5.22% | 82% less CPU | 1.79% | 46% less CPU |
 
+The HTTP tests used a 4 GiB VM for Studio, an 8 GiB VM for Docker Desktop, and a 16 GiB VM for OrbStack. The power test used 8 GiB for each.
+
 With no containers running, Studio used 597 MiB of memory and 0.87% of one core. Docker Desktop used 1,917 MiB and 6.07%. Each app was sampled once for 30 seconds after six idle minutes. [Empty-desktop results](benchmarks/docker-desktop.md#results)
 
 ### Application performance
 
-Studio was fastest to get Docker ready and build NGINX from scratch. After a one-file edit, Docker Desktop served the updated page first.
+Studio had the fastest median Docker startup and clean NGINX build. OrbStack served the Compose app first. Docker Desktop served the updated page first after a one-file edit.
 
-In the performance tables, **Parity** means Studio’s measured speed was within 5% of the other desktop’s.
+Speed comparisons use the times shown. **Parity** means the measured speeds differ by at most 5%.
 
 | Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | Studio vs. Docker Desktop | OrbStack 2.2.5 | Studio vs. OrbStack |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -56,7 +66,11 @@ Studio was fastest when each write to a named volume had to sync to disk. OrbSta
 | Overwrite 1,000 host-mounted files | 319.5 ms | 242.4 ms | 24% slower | 84.8 ms | 73% slower |
 | Host edit to file watcher acknowledgment | 12.0 ms | 12.3 ms | Parity | 100.4 ms | 737% faster |
 
-The power, desktop launch, and NGINX tests used 14 vCPUs and 8 GiB per VM with Kubernetes off. The remaining tests used each app’s configured VM size. [Startup and build samples](benchmarks/build-and-startup.md) · [Benchmark results and Bash reproduction commands](benchmarks/README.md)
+These tables cover the installed versions shown. The power, desktop launch, and NGINX tests used 14 vCPUs and 8 GiB per VM with Kubernetes off. [Startup and build samples](benchmarks/build-and-startup.md) · [Benchmark results and Bash reproduction commands](benchmarks/README.md)
+
+### App size on macOS
+
+The Apple Silicon app bundles on the M4 Max occupied **347 MiB for Studio**, **2,219 MiB for Docker Desktop**, and **702 MiB for OrbStack**. Studio’s bundle used **84% less disk space than Docker Desktop’s** and **51% less than OrbStack’s**. VM disks, images, and volumes are stored separately. [Size measurements and command](benchmarks/app-size.md)
 
 ## Bring your work from Docker Desktop or OrbStack
 

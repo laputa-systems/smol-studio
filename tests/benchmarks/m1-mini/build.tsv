@@ -1,0 +1,4 @@
+trial	context	launch_ms	clean_build_ms	edit_to_response_ms	engine_version	vcpus	guest_memory_bytes	clean_hits	rebuild_hits	cacheable_calls
+S1	smol	1208	7013	3791	29.10.0	8	4129820672	0	116	117
+O1	orbstack	2091	7115	3692	29.8.2	8	4179832832	0	116	117
+D1	desktop-linux	3275	7787	3851	29.9.3	8	4106539008	0	116	117
