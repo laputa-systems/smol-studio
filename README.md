@@ -20,24 +20,25 @@ Studio’s desktop interface uses GPU-accelerated rendering and requests a low-p
 
 ![Smol Studio with the local dev machine running and its Console showing the Linux guest kernel](assets/machine-console.png)
 
-## Smol Studio vs. Docker Desktop
+## Smol Studio vs. Docker Desktop and OrbStack
 
-With the same Compose server idle for 30 seconds on an M4 Max MacBook Pro, Smol Studio used **95% less estimated CPU energy, 82% less CPU, and 61% less memory** than Docker Desktop.
+We ran the same containers on a 14-core M4 Max MacBook Pro. Kubernetes was off in all three apps.
 
-|  | Smol Studio 1.0.0 | Docker Desktop 4.56.0 |
-| --- | ---: | ---: |
-| Memory with the server idle | 752 MiB | 1,946 MiB |
-| CPU with the server idle | 0.96% | 5.22% |
-| CPU energy over 30 seconds with the server idle | 0.047 J | 0.975 J |
-| Start container and serve first request | 0.72 s | 0.79 s |
-| Hash 8 GiB | 5.04 s | 4.85 s |
-| CPU energy to hash 8 GiB | 4.64 J | 4.72 J |
-| Create 1,000 named-volume files | 18.5 ms | 21.3 ms |
-| Overwrite 1,000 named-volume files | 27.3 ms | 27.1 ms |
-| Overwrite 1,000 host-mounted files | 319.5 ms | 242.4 ms |
-| Edit a host file → watcher acknowledgment | 12.0 ms | 12.3 ms |
+| Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | OrbStack 2.2.5 |
+| --- | ---: | ---: | ---: |
+| Memory with HTTP server idle | 752 MiB | 1,946 MiB | 1,016 MiB |
+| CPU with HTTP server idle (% of one core) | 0.96% | 5.22% | 1.79% |
+| Estimated CPU energy with HTTP server idle for 30 seconds | 0.047 J | 0.975 J | 0.160 J |
+| Start container and serve first request | 0.72 s | 0.79 s | 0.51 s |
+| Hash 8 GiB | 5.04 s | 4.85 s | 4.66 s |
+| Estimated CPU energy to hash 8 GiB | 4.64 J | 4.72 J | 4.66 J |
+| Create 1,000 named-volume files | 18.5 ms | 21.3 ms | 18.8 ms |
+| Overwrite 1,000 named-volume files | 27.3 ms | 27.1 ms | 17.6 ms |
+| Overwrite 1,000 host-mounted files | 319.5 ms | 242.4 ms | 84.8 ms |
+| Edit a host file → watcher acknowledgment | 12.0 ms | 12.3 ms | 100.4 ms |
+| Create a host file → watcher command exits | 59.2 ms | 25.1 ms | 22.2 ms |
 
-Memory includes each app’s UI, helpers, and VM. CPU is a percentage of one core. Energy is macOS’s estimate for CPU work. We didn’t measure battery life. [Reproduce the benchmark](benchmarks/docker-desktop.md#reproduce-the-comparison) · [Results and samples](benchmarks/docker-desktop.md#results) · [Named volumes](benchmarks/named-volumes.md) · [File watching](benchmarks/filesystem.md) · [OrbStack comparison](benchmarks/orbstack.md)
+The HTTP and filesystem tests used each installation’s VM settings. Memory and CPU energy include the desktop app, its helpers, and its VM. We didn’t measure battery life. [Docker Desktop results](benchmarks/docker-desktop.md) · [OrbStack results](benchmarks/orbstack.md) · [Named volumes](benchmarks/named-volumes.md) · [File watching](benchmarks/filesystem.md)
 
 ## Bring your work from Docker Desktop
 
