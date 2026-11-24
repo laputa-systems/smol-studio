@@ -28,6 +28,7 @@ impl Studio {
             self.runtime_path = self.runtime.executable.to_string_lossy().into_owned();
             self.settings_error = None;
             self.settings_appearance_error = None;
+            self.settings_agent_result = None;
             #[cfg(target_os = "macos")]
             {
                 self.settings_menu_error = None;
@@ -126,8 +127,9 @@ impl Studio {
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .id_salt("studio-settings-page")
+                    .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        ui.set_max_width(ui.available_width().min(680.0));
+                        ui.set_width(ui.available_width().min(820.0));
                         let heading = ui.label(design::heading("Settings", 26.0));
                         if matches!(self.settings_scroll_to, Some(Section::Appearance)) {
                             heading.scroll_to_me(Some(egui::Align::TOP));
@@ -144,33 +146,70 @@ impl Studio {
     }
 
     fn settings_content(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
-        let context = ui.ctx().clone();
-        let ctx = &context;
-        if let Some(Some(files)) = self.settings_picker.poll(ctx)
-            && let Some(file) = files.first()
-        {
-            self.runtime_path = file.path().to_string_lossy().into_owned();
-            self.settings_error = None;
-            self.settings_feedback = None;
-        }
-        let checking = self.settings_candidate.is_some();
-        let picking = self.settings_picker.is_open();
-        let changed = std::path::Path::new(self.runtime_path.trim()) != self.runtime.executable;
-        let mut connect = false;
         let target = self.settings_scroll_to.take();
+        design::card(ui.ctx()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            self.desktop_settings(ui);
+        });
+        ui.add_space(12.0);
+        if matches!(target, Some(Section::Account)) {
+            ui.scroll_to_cursor(Some(egui::Align::TOP));
+        }
+        design::card(ui.ctx()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            self.cloud.account_ui(ui);
+        });
+        ui.add_space(12.0);
+        if matches!(target, Some(Section::Runtime)) {
+            ui.scroll_to_cursor(Some(egui::Align::TOP));
+        }
+        design::card(ui.ctx()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            self.local_runtime_settings(ui, frame, matches!(target, Some(Section::Runtime)));
+        });
+        ui.add_space(12.0);
+        design::card(ui.ctx()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(design::heading("Agent tools", 18.0));
+            ui.label("Connect an MCP client to the open Studio app.");
+            if let Some(error) = &self.agent_error {
+                ui.label(error);
+            } else if ui.button("Copy agent configuration").clicked() {
+                self.settings_agent_result =
+                    Some(smol_studio::agents::configuration().map(|configuration| {
+                        ui.ctx().copy_text(configuration);
+                    }));
+            }
+            match &self.settings_agent_result {
+                Some(Ok(())) => {
+                    ui.label("Configuration copied. Paste it into your MCP client.");
+                }
+                Some(Err(error)) => {
+                    design::error_notice(ui, "Could not copy agent configuration.", error)
+                }
+                None => {}
+            }
+        });
+    }
+
+    fn desktop_settings(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        ui.label(design::heading("Appearance", 18.0));
         let previous = ctx.options(|options| options.theme_preference);
         let mut appearance = previous;
         ui.horizontal(|ui| {
             use egui::ThemePreference::{Dark, Light, System};
-            let label = ui.label(design::heading("Appearance", 16.0));
+            let label = ui.label("Theme");
             egui::ComboBox::from_id_salt("settings-theme")
                 .selected_text(match appearance {
-                    System => "System",
+                    System => "Follow system",
                     Light => "Light",
                     Dark => "Dark",
                 })
                 .show_ui(ui, |ui| {
-                    for (theme, name) in [(System, "System"), (Light, "Light"), (Dark, "Dark")] {
+                    for (theme, name) in
+                        [(System, "Follow system"), (Light, "Light"), (Dark, "Dark")]
+                    {
                         ui.selectable_value(&mut appearance, theme, name);
                     }
                 })
@@ -197,44 +236,9 @@ impl Studio {
                 Err(error) => self.settings_appearance_error = Some(error),
             }
         }
-        ui.label(
-            RichText::new("System follows your computer’s light or dark appearance automatically.")
-                .size(12.0)
-                .color(design::palette(ui).muted),
-        );
         if let Some(error) = &self.settings_appearance_error {
             design::error_notice(ui, "Could not save appearance.", error);
         }
-        ui.add_space(12.0);
-        ui.separator();
-        ui.add_space(12.0);
-        if matches!(target, Some(Section::Runtime)) {
-            ui.scroll_to_cursor(Some(egui::Align::TOP));
-        }
-        ui.label(design::heading("Local runtime", 18.0));
-        ui.label(
-            RichText::new("Studio uses the Smol CLI to manage your local machines.")
-                .size(12.0)
-                .color(design::palette(ui).muted),
-        );
-        ui.add_space(16.0);
-        ui.label(design::heading("Agent tools", 16.0));
-        ui.label("Let your coding agent run projects, manage and move local and cloud machines, monitor transfers, read logs, and obtain private app URLs through Studio.");
-        if let Some(error) = &self.agent_error {
-            ui.label(error);
-        } else if ui.button("Copy agent configuration").clicked() {
-            match smol_studio::agents::configuration() {
-                Ok(configuration) => {
-                    ctx.copy_text(configuration);
-                    self.settings_feedback = Some(
-                        "Copied MCP configuration; add it to your agent and keep Studio open."
-                            .into(),
-                    );
-                }
-                Err(error) => self.settings_error = Some(error),
-            }
-        }
-        ui.add_space(16.0);
         #[cfg(target_os = "macos")]
         {
             let mut visible = self.desktop_menu.status_visible();
@@ -260,87 +264,123 @@ impl Studio {
             if let Some(error) = &self.settings_menu_error {
                 design::error_notice(ui, "Could not save the menu-bar setting.", error);
             }
-            ui.add_space(16.0);
         }
-        design::card(ui.ctx()).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let status = if self.inventory_valid {
-                format!(
-                    "Connected · {} {}",
-                    self.machines.len(),
-                    if self.machines.len() == 1 {
-                        "machine"
-                    } else {
-                        "machines"
-                    }
-                )
-            } else {
-                "Unavailable".into()
-            };
-            design::property(ui, "Current connection", &status);
-        });
-        ui.add_space(16.0);
-        ui.label(design::heading("Smol CLI", 14.0));
-        ui.add_space(8.0);
-        design::card(ui.ctx()).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.add_enabled_ui(!checking && !picking, |ui| {
-                ui.label(
-                    RichText::new("Installation path")
-                        .size(11.5)
-                        .color(design::palette(ui).muted),
-                );
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut self.runtime_path)
-                            .desired_width(f32::INFINITY)
-                            .margin(egui::Margin::symmetric(10, 8))
-                            .hint_text("Path to smol"),
-                    )
-                    .changed()
-                {
-                    self.settings_error = None;
-                    self.settings_feedback = None;
+    }
+
+    fn local_runtime_settings(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame, open_cli: bool) {
+        let context = ui.ctx().clone();
+        let ctx = &context;
+        if let Some(Some(files)) = self.settings_picker.poll(ctx)
+            && let Some(file) = files.first()
+        {
+            self.runtime_path = file.path().to_string_lossy().into_owned();
+            self.settings_error = None;
+            self.settings_feedback = None;
+        }
+        let checking = self.settings_candidate.is_some();
+        let picking = self.settings_picker.is_open();
+        ui.label(design::heading("Local runtime", 18.0));
+        let status = if self.inventory_valid {
+            format!(
+                "Connected · {} {}",
+                self.machines.len(),
+                if self.machines.len() == 1 {
+                    "machine"
+                } else {
+                    "machines"
                 }
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Choose file…").clicked() {
-                        self.settings_picker
-                            .open_executable(frame, &self.runtime_path, ctx);
-                    }
-                    if ui.button("Use detected CLI").clicked() {
-                        self.runtime_path = Runtime::discover()
-                            .executable
-                            .to_string_lossy()
-                            .into_owned();
+            )
+        } else {
+            "Unavailable".into()
+        };
+        ui.label(
+            RichText::new(status)
+                .size(12.0)
+                .color(design::palette(ui).muted),
+        );
+        ui.add_space(8.0);
+        egui::CollapsingHeader::new("Configure Smol CLI")
+            .open(open_cli.then_some(true))
+            .show(ui, |ui| {
+                ui.add_enabled_ui(!checking && !picking, |ui| {
+                    ui.label(
+                        RichText::new("Smol CLI path")
+                            .size(11.5)
+                            .color(design::palette(ui).muted),
+                    );
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut self.runtime_path)
+                                .desired_width(f32::INFINITY)
+                                .margin(egui::Margin::symmetric(10, 8))
+                                .hint_text("Path to smol"),
+                        )
+                        .changed()
+                    {
                         self.settings_error = None;
                         self.settings_feedback = None;
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("Choose file…").clicked() {
+                            self.settings_picker
+                                .open_executable(frame, &self.runtime_path, ctx);
+                        }
+                        if ui.button("Use detected CLI").clicked() {
+                            self.runtime_path = Runtime::discover()
+                                .executable
+                                .to_string_lossy()
+                                .into_owned();
+                            self.settings_error = None;
+                            self.settings_feedback = None;
+                        }
+
                         if ui.small_button("Copy path").clicked() {
                             ctx.copy_text(self.runtime_path.clone());
                         }
                     });
                 });
             });
-        });
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new("Studio checks the CLI before saving a new connection.")
-                .size(11.5)
-                .color(design::palette(ui).muted),
-        );
-        ui.add_space(12.0);
-        #[cfg(target_os = "linux")]
-        if ui
-            .add_enabled(
-                !checking && !picking,
-                egui::Button::new("Installed Studio versions…"),
-            )
-            .clicked()
-        {
-            self.installation.open(ctx);
-        }
+        ui.add_space(6.0);
+        let changed = std::path::Path::new(self.runtime_path.trim()) != self.runtime.executable;
+        let connect = ui
+            .horizontal_wrapped(|ui| {
+                let clicked = ui
+                    .add_enabled(
+                        self.pending.is_none() && !picking && !self.runtime_path.trim().is_empty(),
+                        design::primary(
+                            ui,
+                            if changed {
+                                "Save & connect"
+                            } else {
+                                "Check connection"
+                            },
+                        ),
+                    )
+                    .clicked();
+                if checking {
+                    ui.spinner();
+                    ui.label(
+                        RichText::new("Checking CLI…")
+                            .size(11.5)
+                            .color(design::palette(ui).muted),
+                    );
+                } else if let Some(message) = &self.settings_feedback {
+                    ui.label(
+                        RichText::new(message)
+                            .size(11.5)
+                            .color(design::palette(ui).green),
+                    );
+                } else if changed {
+                    ui.label(
+                        RichText::new("Unsaved change")
+                            .size(11.5)
+                            .color(design::palette(ui).muted),
+                    );
+                }
+                clicked
+            })
+            .inner;
         if let Some(error) = &self.settings_error {
             design::error_notice(ui, "Could not use this CLI.", error);
             if std::mem::take(&mut self.settings_scroll_error) {
@@ -352,12 +392,16 @@ impl Studio {
             design::error_notice(ui, "The current CLI is unavailable.", error);
         }
         ui.collapsing("Connection details", |ui| {
-            ui.label(
-                RichText::new("Your machines keep running when you close Studio.")
-                    .size(12.0)
-                    .color(design::palette(ui).muted),
-            );
-            ui.add_space(8.0);
+            #[cfg(target_os = "linux")]
+            if ui
+                .add_enabled(
+                    !checking && !picking,
+                    egui::Button::new("Installed Studio versions…"),
+                )
+                .clicked()
+            {
+                self.installation.open(ctx);
+            }
             ui.label(
                 RichText::new("Current CLI")
                     .size(11.5)
@@ -387,52 +431,6 @@ impl Studio {
                 );
             }
         });
-        ui.add_space(12.0);
-        ui.separator();
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if checking {
-                ui.spinner();
-                ui.label(
-                    RichText::new("Checking CLI…")
-                        .size(11.5)
-                        .color(design::palette(ui).muted),
-                );
-            } else if self.settings_error.is_some() {
-                ui.label(
-                    RichText::new("Connection failed")
-                        .size(11.5)
-                        .color(design::palette(ui).red),
-                );
-            } else if let Some(message) = &self.settings_feedback {
-                ui.label(
-                    RichText::new(message)
-                        .size(11.5)
-                        .color(design::palette(ui).green),
-                );
-            } else if changed {
-                ui.label(
-                    RichText::new("Unsaved change")
-                        .size(11.5)
-                        .color(design::palette(ui).muted),
-                );
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                connect = ui
-                    .add_enabled(
-                        self.pending.is_none() && !picking && !self.runtime_path.trim().is_empty(),
-                        design::primary(
-                            ui,
-                            if changed {
-                                "Save & connect"
-                            } else {
-                                "Check connection"
-                            },
-                        ),
-                    )
-                    .clicked();
-            });
-        });
         if connect {
             let candidate = Runtime {
                 executable: self.runtime_path.trim().into(),
@@ -451,12 +449,5 @@ impl Studio {
                 }
             }
         }
-        ui.add_space(16.0);
-        ui.separator();
-        ui.add_space(12.0);
-        if matches!(target, Some(Section::Account)) {
-            ui.scroll_to_cursor(Some(egui::Align::TOP));
-        }
-        self.cloud.account_ui(ui);
     }
 }

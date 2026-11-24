@@ -544,16 +544,19 @@ impl CloudView {
         }
     }
     pub fn account_ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(design::heading("Smol Cloud", 18.0));
+        if !self.signed_in() {
+            ui.label("Sign in to create a cloud VM or move a local VM to the cloud. It can keep running when your laptop is closed.");
+            ui.label(
+                RichText::new("Local containers, Kubernetes, and VMs work without an account.")
+                    .size(12.0)
+                    .color(design::palette(ui).muted),
+            );
+        }
         self.connection_notice(ui);
-        ui.label(design::heading("Smol account", 18.0));
-        ui.label(
-            RichText::new("Your cloud machines appear alongside local machines.")
-                .size(12.0)
-                .color(design::palette(ui).muted),
-        );
-        ui.add_space(16.0);
+        ui.add_space(8.0);
         if let Some((code, url, expires)) = self.device.clone() {
-            ui.label("Finish signing in using this code:");
+            ui.label("Enter this code on the sign-in page.");
             ui.label(RichText::new(&code).monospace().size(28.0).strong());
             ui.horizontal(|ui| {
                 if ui.button("Copy code").clicked() {
@@ -580,11 +583,12 @@ impl CloudView {
                     self.tenant = None;
                     self.send(Action::Login);
                 }
-                if ui.button("Use CLI sign-in").clicked() {
-                    self.tenant = None;
-                    self.send(Action::UseCli);
-                }
-                ui.collapsing("Saved sign-in", |ui| {
+                ui.collapsing("Other sign-in options", |ui| {
+                    if ui.button("Use CLI sign-in").clicked() {
+                        self.tenant = None;
+                        self.send(Action::UseCli);
+                    }
+
                     if ui.button("Restore saved session").clicked() {
                         self.tenant = None;
                         self.send(Action::RestoreAuthorized);

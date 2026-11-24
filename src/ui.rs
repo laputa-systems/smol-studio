@@ -94,6 +94,7 @@ pub struct Studio {
     installation: crate::installation_ui::View,
     settings_error: Option<String>,
     settings_appearance_error: Option<String>,
+    settings_agent_result: Option<Result<(), String>>,
     #[cfg(target_os = "macos")]
     settings_menu_error: Option<String>,
     settings_feedback: Option<String>,
@@ -216,6 +217,7 @@ impl Studio {
             installation: crate::installation_ui::View::default(),
             settings_error: None,
             settings_appearance_error: None,
+            settings_agent_result: None,
             #[cfg(target_os = "macos")]
             settings_menu_error: None,
             settings_feedback: None,
