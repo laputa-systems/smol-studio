@@ -46,7 +46,7 @@ Cold starts use an existing workspace. Compose starts use a cached image.
 | Compose startup to first HTTP response (engine running) | 0.72 s | 0.79 s | 10% faster | 0.51 s | 29% slower |
 | Clean NGINX image build | 7.66 s | 8.22 s | 7% faster | 8.42 s | 10% faster |
 | Edit one C file, rebuild, and serve the updated page | 5.01 s | 4.33 s | 14% slower | 4.46 s | 11% slower |
-| Hash 8 GiB | 5.04 s | 4.85 s | 4% slower | 4.66 s | 8% slower |
+| [Hash 8 GiB (one-CPU limit)](benchmarks/resources/http/hash/README.md) | 5.04 s | 4.85 s | 4% slower | 4.66 s | 8% slower |
 
 ### Filesystem performance
 

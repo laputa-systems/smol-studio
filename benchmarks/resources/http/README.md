@@ -15,7 +15,7 @@ OrbStack 2.2.5 ran separately on the same host with Kubernetes off and a 16 GiB 
 | Memory with the server idle | 752 MiB (567–794) | 1,946 MiB (1,878–2,014) | 1016 MiB (1010–1070) |
 | CPU with the server idle | 0.96% (0.92–1.55) | 5.22% (4.59–12.88) | 1.79% (1.64–2.03) |
 | Start container and serve first request | 0.72 s (0.63–1.00) | 0.79 s (0.70–0.85) | 0.51 s (0.49–0.57) |
-| Hash 8 GiB | 5.04 s (4.56–5.22) | 4.85 s (4.62–4.87) | 4.66 s (4.63–4.68) |
+| [Hash 8 GiB (one-CPU limit)](hash/README.md) | 5.04 s (4.56–5.22) | 4.85 s (4.62–4.87) | 4.66 s (4.63–4.68) |
 | CPU energy to hash 8 GiB | 4.64 J (4.59–4.65) | 4.72 J (4.66–4.75) | 4.66 J (4.59–4.74) |
 | CPU energy with the server idle for 30 seconds | 0.047 J (0.044–0.066) | 0.975 J (0.968–3.264) | 0.160 J (0.071–0.170) |
 
