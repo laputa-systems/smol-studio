@@ -42,14 +42,16 @@ With no containers running, Studio used 597 MiB of memory and 0.87% of one core.
 
 ### Application performance
 
-Studio had the fastest median Docker startup and clean NGINX build. OrbStack served the Compose app first. Docker Desktop served the updated page first after a one-file edit.
+Studio had the fastest median desktop cold start and clean NGINX build. OrbStack served the Compose app first. Docker Desktop served the updated page first after a one-file edit.
+
+For a desktop cold start, the app and engine begin stopped with the workspace already set up. The Compose test starts a new container on a running engine using a cached image.
 
 Speed comparisons use the times shown. **Parity** means the measured speeds differ by at most 5%.
 
 | Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | Studio vs. Docker Desktop | OrbStack 2.2.5 | Studio vs. OrbStack |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Desktop launch to first successful `docker info` | 1.54 s | 3.09 s | 101% faster | 1.79 s | 16% faster |
-| Compose start to first HTTP response | 0.72 s | 0.79 s | 10% faster | 0.51 s | 29% slower |
+| Desktop cold start to first successful `docker info` | 1.54 s | 3.09 s | 101% faster | 1.79 s | 16% faster |
+| Compose startup to first HTTP response (engine running) | 0.72 s | 0.79 s | 10% faster | 0.51 s | 29% slower |
 | Clean NGINX image build | 7.66 s | 8.22 s | 7% faster | 8.42 s | 10% faster |
 | Edit one C file, rebuild, and serve the updated page | 5.01 s | 4.33 s | 14% slower | 4.46 s | 11% slower |
 | Hash 8 GiB | 5.04 s | 4.85 s | Parity | 4.66 s | 8% slower |

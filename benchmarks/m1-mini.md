@@ -8,12 +8,12 @@ Each cell is one observation. The HTTP and hash rows use a fresh desktop launch.
 
 | Workload | Smol Studio 1.0.0 | Docker Desktop 4.99.0 | OrbStack 2.2.5 |
 | --- | ---: | ---: | ---: |
-| Desktop launch to first successful `docker info` | 1.21 s | 3.28 s | 2.09 s |
+| Desktop cold start to first successful `docker info` | 1.21 s | 3.28 s | 2.09 s |
 | Clean NGINX image build | 7.01 s | 7.79 s | 7.12 s |
 | Edit one C file, rebuild, and serve the updated page | 3.79 s | 3.85 s | 3.69 s |
 | Memory with an idle HTTP server | 574 MiB | 1,261 MiB | 696 MiB |
 | CPU with an idle HTTP server (% of one core) | 1.28% | 5.50% | 1.82% |
-| Compose start to first HTTP response | 0.95 s | 0.57 s | 0.63 s |
+| Compose startup to first HTTP response (engine running) | 0.95 s | 0.57 s | 0.63 s |
 | Hash 8 GiB | 3.75 s | 3.77 s | 3.77 s |
 
 All three hashed 8 GiB within 0.02 seconds of each other. Studio used the least idle memory in the fresh-launch trial. Docker Desktop served the Compose app first.

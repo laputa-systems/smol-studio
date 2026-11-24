@@ -13,7 +13,7 @@ Median of three trials per desktop, in seconds. Speed percentages divide the oth
 
 | Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | Studio vs. Docker Desktop | OrbStack 2.2.5 | Studio vs. OrbStack |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Desktop launch to first successful `docker info` | 1.54 s | 3.09 s | 101% faster | 1.79 s | 16% faster |
+| Desktop cold start to first successful `docker info` | 1.54 s | 3.09 s | 101% faster | 1.79 s | 16% faster |
 | Clean NGINX image build | 7.66 s | 8.22 s | 7% faster | 8.42 s | 10% faster |
 | Edit one C file, rebuild, and serve the updated page | 5.01 s | 4.33 s | 14% slower | 4.46 s | 11% slower |
 
@@ -23,7 +23,7 @@ Every clean build had zero compiler cache hits in 117 cacheable calls. Every reb
 
 ## What we timed
 
-- **Desktop launch to Docker ready.** With both the app and its engine stopped, launch the installed app and poll its explicit local context every 100 ms until `docker info` returns the daemon ID. The workspace already exists. Studio opens to Home, so the runner also invokes its bundled `--prepare-containers` command at launch to request the engine immediately. The Mac stays booted between trials.
+- **Desktop cold start to Docker ready.** With both the app and its engine stopped, launch the installed app and poll its explicit local context every 100 ms until `docker info` returns the daemon ID. The workspace already exists. Studio opens to Home, so the runner also invokes its bundled `--prepare-containers` command at launch to request the engine immediately. The Mac stays booted between trials.
 - **Clean NGINX build.** Build the ARM64 server with four parallel compiler jobs and load the runnable image into the engine. Each trial uses a fresh BuildKit builder with an empty compiler cache. The source, toolchain, and BuildKit image are available before timing. The build has no network access.
 - **One source edit to HTTP response.** Start the clean image and verify the welcome page. Start the timer, change the server header in one C file, rebuild with the previous compiler cache, replace the container on the same published port, and stop the timer when the welcome page arrives with the new header.
 
