@@ -1,0 +1,10 @@
+executable,mean_footprint_MiB,cpu_ns,cpu_energy_nJ
+Docker Desktop,87.930010478,293926458,89710646
+Docker Desktop Helper,13.442161560,8969167,656620
+Docker Desktop Helper (GPU),38.472201029,16909750,1136495
+Docker Desktop Helper (Renderer),91.908210437,5361047750,1387294296
+cagent,23.906982422,1267375,80309
+com.apple.Virtualization.VirtualMachine,2921.487705231,4463542000,2278023449
+com.docker.backend,165.267743429,1706712957,491574301
+com.docker.build,21.479929606,15708500,4232393
+com.docker.virtualization,37.739082336,4719042,625404

@@ -74,10 +74,13 @@ def snapshot(app, read_metrics, preexisting, roles):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--interval", type=float, default=0.5, help="Seconds between snapshots")
     parser.add_argument("--processes", type=Path, help="Write per-executable counters")
     parser.add_argument("app", choices=("studio", "docker", "orbstack"))
     parser.add_argument("command", nargs="+", help="Command to measure, e.g. sleep 30")
     args = parser.parse_args()
+    if args.interval <= 0:
+        parser.error("The sample interval must be positive")
     library = ctypes.CDLL(str(Path(__file__).with_name("metrics.dylib").resolve()))
     read_metrics = library.read_metrics
     read_metrics.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_uint64)]
@@ -94,7 +97,7 @@ def main():
     errors = []
 
     def poll():
-        while not stop.wait(0.5):
+        while not stop.wait(args.interval):
             try:
                 samples.append(snapshot(args.app, read_metrics, preexisting, roles))
             except Exception as error:

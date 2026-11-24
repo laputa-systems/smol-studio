@@ -1,0 +1,25 @@
+services:
+  db:
+    image: smol-energy-postgres:arm64
+    platform: linux/arm64
+    pull_policy: never
+    cpus: 1
+    mem_limit: 256m
+    environment:
+      POSTGRES_PASSWORD: local-benchmark
+    volumes:
+      - data:/var/lib/postgresql/data
+  api:
+    image: smol-energy-postgrest:arm64
+    platform: linux/arm64
+    pull_policy: never
+    cpus: 1
+    mem_limit: 256m
+    environment:
+      PGRST_DB_URI: postgres://authenticator:local-benchmark@db:5432/postgres
+      PGRST_DB_SCHEMAS: api
+      PGRST_DB_ANON_ROLE: reader
+    ports:
+      - "127.0.0.1::3000"
+volumes:
+  data:

@@ -2,7 +2,7 @@
 
 We compared Smol Studio 1.0.0 and OrbStack 2.2.5 on the same 14-core M4 Max MacBook Pro with 36 GB of RAM, running macOS 26.1 on AC power. Both used Docker CLI 29.10.0, Compose 5.7.1, and the same cached ARM64 Python image. The Compose server had one CPU and 256 MiB of memory.
 
-Kubernetes was off in both apps. Each Compose trial started with zero running containers and measured one idle HTTP server. Over 30 seconds with the server idle, Studio used **71% less estimated CPU energy** than OrbStack (0.047 J versus 0.160 J). We did not measure laptop battery life.
+Kubernetes was off in both apps. Each Compose trial started with zero running containers and measured one idle HTTP server. Over 30 seconds with the server idle, Studio used 71% less estimated CPU energy than OrbStack (0.047 J versus 0.160 J). We did not measure laptop battery life. [Ten-minute comparison and how it relates to OrbStack’s own benchmarks](energy.md)
 
 | Workload | Smol Studio 1.0.0 | OrbStack 2.2.5 |
 | --- | ---: | ---: |
@@ -28,7 +28,7 @@ With CoreDNS and the local-path provisioner running, OrbStack used 0.927 J of es
 
 ## How we measured
 
-We reused the published Studio runs and tested OrbStack in a separate session on the same Mac. OrbStack's existing VM reported 14 CPUs and 15.66 GiB of memory. Studio's fresh VM had 4 CPUs and 4 GiB. We kept each app's window hidden. The sampler includes the GUI and VM processes, and the benchmark client's CPU time is excluded. Each hash run verified the SHA-256 digest. The reported CPU energy comes from macOS per-process estimates.
+We reused the published Studio runs and tested OrbStack in a separate session on the same Mac. OrbStack's existing VM reported 14 CPUs and 15.66 GiB of memory. Studio's fresh VM had 4 CPUs and 4 GiB. We requested a hidden window for each app. The earlier runs did not record window visibility independently. The sampler includes the GUI and VM processes, and the benchmark client's CPU time is excluded. Each hash run verified the SHA-256 digest. The reported CPU energy comes from macOS per-process estimates.
 
 The Compose rows give medians of three trials per app. Named-volume rows give medians of 18 observations across two fresh volumes. Both apps passed the cross-container sharing and persistence checks. Studio used ext4 and OrbStack used Btrfs. Host-write timings cover nine passes. Each watcher row covers twelve trials. Both apps detected all 36 changes.
 

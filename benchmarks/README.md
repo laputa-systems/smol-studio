@@ -1,5 +1,6 @@
 # Benchmarks
 
+- [Ten-minute CPU-energy comparison](energy.md) measures Studio, Docker Desktop, and OrbStack with identical VM budgets and a database-backed API.
 - [Smol Studio vs. Docker Desktop](docker-desktop.md) compares Studio 1.0.0 and Docker Desktop 4.56.0 on an M4 Max. Includes memory, CPU, startup time, CPU energy, raw samples, and reproduction steps.
 - [Smol Studio vs. OrbStack](orbstack.md) compares Compose and filesystem workloads on the M4 Max with Kubernetes off in both apps. Includes OrbStack’s earlier Kubernetes-on results.
 - [Smol container engine](container-engine.md) covers Docker compatibility, PostgreSQL throughput, and filesystem performance on an M1 Mac mini.

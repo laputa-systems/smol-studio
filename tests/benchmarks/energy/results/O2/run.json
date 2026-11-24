@@ -1,0 +1,14 @@
+{
+  "app": "orbstack",
+  "docker_info_cpu_bytes_version": "14 8392024064 29.8.2",
+  "power": "Now drawing from 'AC Power'",
+  "containers": 2,
+  "rows_seeded": 10000,
+  "query_before_and_after": [
+    {
+      "id": 10000,
+      "value": "b7a782741f667201b54880c925faec4b"
+    }
+  ],
+  "same_container_start_times": true
+}

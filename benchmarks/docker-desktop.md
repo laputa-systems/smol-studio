@@ -1,12 +1,12 @@
 # Smol Studio vs. Docker Desktop on an M4 Max
 
-We built Smol Studio 1.0.0 in release mode with its shared container VM (smolvm 1.36.1, Docker Engine 29.10.0) and ran it against Docker Desktop 4.56.0 (214940, Engine 29.1.3). The host was a 14-core M4 Max MacBook Pro with 36 GB of memory, running macOS 26.1 on AC power. We ran one desktop app at a time and kept its window hidden, as when working from a terminal.
+We built Smol Studio 1.0.0 in release mode with its shared container VM (smolvm 1.36.1, Docker Engine 29.10.0) and ran it against Docker Desktop 4.56.0 (214940, Engine 29.1.3). The host was a 14-core M4 Max MacBook Pro with 36 GB of memory, running macOS 26.1 on AC power. We tested one desktop at a time and requested a hidden window. This earlier test did not independently record on-screen window visibility.
 
 [Earlier Studio 0.1.0 measurements and samples](https://github.com/smol-machines/smol-studio/blob/b740d8bf8982fcb3a1e0174068591eca8449c237/benchmarks/docker-desktop.md)
 
 ## Results
 
-With the Compose server idle for 30 seconds, macOS estimated 0.047 J of CPU energy for Studio and 0.975 J for Docker Desktop. Studio used **95% less estimated CPU energy** in this workload.
+With the Compose server idle for 30 seconds, macOS estimated 0.047 J of CPU energy for Studio and 0.975 J for Docker Desktop. The 95% difference amounts to about 31 mW during this 30-second sample, which began five seconds after startup. The VM allocations also differed. [Ten-minute energy comparison with matched VM allocations](energy.md)
 
 The table gives medians and ranges across three trials per app. Startup begins with the desktop app running.
 

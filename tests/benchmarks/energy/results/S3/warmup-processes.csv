@@ -1,0 +1,4 @@
+executable,mean_footprint_MiB,cpu_ns,cpu_energy_nJ
+smol-studio,45.711133321,4237167,552039
+smol-studio (bind watcher),2.328468323,0,0
+smolvm-bin,2323.461288452,3112271250,465855160

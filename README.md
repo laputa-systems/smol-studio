@@ -22,10 +22,11 @@ Studio’s desktop interface uses GPU-accelerated rendering and requests a low-p
 
 ## Smol Studio vs. Docker Desktop and OrbStack
 
-We ran the same containers on a 14-core M4 Max MacBook Pro. Kubernetes was off in all three apps.
+We ran the same containers on a 14-core M4 Max MacBook Pro. Kubernetes was off in all three apps. With a database API idle for ten minutes, Studio averaged 95% less estimated CPU power than Docker Desktop and 55% less than OrbStack across two runs per app.
 
 | Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | OrbStack 2.2.5 |
 | --- | ---: | ---: | ---: |
+| Mean estimated CPU power, idle database API (10 min, runs 1 / 2) | 1.65 / 2.00 mW | 35.33 / 33.32 mW | 4.22 / 3.92 mW |
 | Memory with HTTP server idle | 752 MiB | 1,946 MiB | 1,016 MiB |
 | CPU with HTTP server idle (% of one core) | 0.96% | 5.22% | 1.79% |
 | Estimated CPU energy with HTTP server idle for 30 seconds | 0.047 J | 0.975 J | 0.160 J |
@@ -38,7 +39,7 @@ We ran the same containers on a 14-core M4 Max MacBook Pro. Kubernetes was off i
 | Edit a host file → watcher acknowledgment | 12.0 ms | 12.3 ms | 100.4 ms |
 | Create a host file → watcher command exits | 59.2 ms | 25.1 ms | 22.2 ms |
 
-The HTTP and filesystem tests used each installation’s VM settings. Memory and CPU energy include the desktop app, its helpers, and its VM. We didn’t measure battery life. [Docker Desktop results](benchmarks/docker-desktop.md) · [OrbStack results](benchmarks/orbstack.md) · [Named volumes](benchmarks/named-volumes.md) · [File watching](benchmarks/filesystem.md)
+The database API row shows both window-verified runs with matched VM sizes. The HTTP and filesystem tests used each installation’s VM settings. Memory and CPU energy include the desktop app, its helpers, and its VM. We didn’t measure battery life. [Ten-minute energy test](benchmarks/energy.md) · [Docker Desktop results](benchmarks/docker-desktop.md) · [OrbStack results](benchmarks/orbstack.md) · [Named volumes](benchmarks/named-volumes.md) · [File watching](benchmarks/filesystem.md)
 
 ## Bring your work from Docker Desktop
 

@@ -1,0 +1,142 @@
+trial,unix_time,app,source,hidden,active,visible_window_count
+D2,1795485805,Docker Desktop,AppKit,1,0,
+D2,1795485865,Docker Desktop,AppKit,1,0,
+D2,1795485925,Docker Desktop,AppKit,1,0,
+D2,1795485985,Docker Desktop,AppKit,1,0,
+D2,1795486045,Docker Desktop,AppKit,1,0,
+D2,1795486105,Docker Desktop,AppKit,1,0,
+D2,1795486165,Docker Desktop,AppKit,1,0,
+D2,1795486226,Docker Desktop,AppKit,1,0,
+D2,1795486286,Docker Desktop,AppKit,1,0,
+D2,1795486346,Docker Desktop,AppKit,1,0,
+D2,1795485755,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D2,1795485785,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D2,1795485815,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D2,1795485845,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D2,1795485875,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D2,1795485905,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D2,1795485935,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D2,1795485965,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D2,1795485995,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D2,1795486025,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D2,1795486055,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D2,1795486085,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D2,1795486115,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D2,1795486146,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D2,1795486176,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D2,1795486206,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D2,1795486236,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D2,1795486266,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D2,1795486296,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D2,1795486326,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D3,1795487308,Docker Desktop,AppKit,1,0,
+D3,1795487368,Docker Desktop,AppKit,1,0,
+D3,1795487428,Docker Desktop,AppKit,1,0,
+D3,1795487488,Docker Desktop,AppKit,1,0,
+D3,1795487548,Docker Desktop,AppKit,1,0,
+D3,1795487608,Docker Desktop,AppKit,1,0,
+D3,1795487668,Docker Desktop,AppKit,1,0,
+D3,1795487729,Docker Desktop,AppKit,1,0,
+D3,1795487789,Docker Desktop,AppKit,1,0,
+D3,1795487849,Docker Desktop,AppKit,1,0,
+D3,1795487272,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D3,1795487302,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D3,1795487332,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D3,1795487362,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D3,1795487392,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D3,1795487423,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D3,1795487453,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D3,1795487483,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D3,1795487513,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D3,1795487543,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D3,1795487573,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D3,1795487603,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D3,1795487633,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D3,1795487663,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D3,1795487693,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D3,1795487723,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D3,1795487753,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D3,1795487783,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D3,1795487813,Docker Desktop,AppKit+CoreGraphics,1,0,0
+D3,1795487843,Docker Desktop,AppKit+CoreGraphics,1,0,0
+O1,1795483580,OrbStack,AppKit,1,0,
+O1,1795483640,OrbStack,AppKit,1,0,
+O1,1795483700,OrbStack,AppKit,1,0,
+O1,1795483760,OrbStack,AppKit,1,0,
+O1,1795483820,OrbStack,AppKit,1,0,
+O1,1795483880,OrbStack,AppKit,1,0,
+O1,1795483941,OrbStack,AppKit,1,0,
+O1,1795484001,OrbStack,AppKit,1,0,
+O1,1795484061,OrbStack,AppKit,1,0,
+O1,1795484121,OrbStack,AppKit,1,0,
+O2,1795484302,OrbStack,AppKit,1,0,
+O2,1795484362,OrbStack,AppKit,1,0,
+O2,1795484422,OrbStack,AppKit,1,0,
+O2,1795484482,OrbStack,AppKit,1,0,
+O2,1795484542,OrbStack,AppKit,1,0,
+O2,1795484602,OrbStack,AppKit,1,0,
+O2,1795484662,OrbStack,AppKit,1,0,
+O2,1795484722,OrbStack,AppKit,1,0,
+O2,1795484782,OrbStack,AppKit,1,0,
+O2,1795484843,OrbStack,AppKit,1,0,
+S1,1795482858,Smol Studio,AppKit,1,0,
+S1,1795482918,Smol Studio,AppKit,1,0,
+S1,1795482979,Smol Studio,AppKit,1,0,
+S1,1795483039,Smol Studio,AppKit,1,0,
+S1,1795483099,Smol Studio,AppKit,1,0,
+S1,1795483159,Smol Studio,AppKit,1,0,
+S1,1795483219,Smol Studio,AppKit,1,0,
+S1,1795483279,Smol Studio,AppKit,1,0,
+S1,1795483339,Smol Studio,AppKit,1,0,
+S1,1795483399,Smol Studio,AppKit,1,0,
+S2,1795485023,Smol Studio,AppKit,0,0,
+S2,1795485083,Smol Studio,AppKit,0,0,
+S2,1795485143,Smol Studio,AppKit,0,0,
+S2,1795485203,Smol Studio,AppKit,0,0,
+S2,1795485263,Smol Studio,AppKit,0,0,
+S2,1795485324,Smol Studio,AppKit,0,0,
+S2,1795485384,Smol Studio,AppKit,0,0,
+S2,1795485444,Smol Studio,AppKit,0,0,
+S2,1795485504,Smol Studio,AppKit,0,0,
+S2,1795485564,Smol Studio,AppKit,0,0,
+S2,1795485293,Smol Studio,AppKit+CoreGraphics,0,1,1
+S2,1795485323,Smol Studio,AppKit+CoreGraphics,0,0,1
+S2,1795485353,Smol Studio,AppKit+CoreGraphics,0,0,1
+S2,1795485383,Smol Studio,AppKit+CoreGraphics,0,0,1
+S2,1795485413,Smol Studio,AppKit+CoreGraphics,0,0,1
+S2,1795485443,Smol Studio,AppKit+CoreGraphics,0,0,1
+S2,1795485473,Smol Studio,AppKit+CoreGraphics,0,0,1
+S2,1795485503,Smol Studio,AppKit+CoreGraphics,0,0,1
+S2,1795485533,Smol Studio,AppKit+CoreGraphics,0,0,1
+S2,1795485563,Smol Studio,AppKit+CoreGraphics,0,0,1
+S2,1795485593,Smol Studio,AppKit+CoreGraphics,0,0,1
+S3,1795486526,Smol Studio,AppKit,1,0,
+S3,1795486586,Smol Studio,AppKit,1,0,
+S3,1795486646,Smol Studio,AppKit,1,0,
+S3,1795486706,Smol Studio,AppKit,1,0,
+S3,1795486767,Smol Studio,AppKit,1,0,
+S3,1795486827,Smol Studio,AppKit,1,0,
+S3,1795486887,Smol Studio,AppKit,1,0,
+S3,1795486947,Smol Studio,AppKit,1,0,
+S3,1795487007,Smol Studio,AppKit,1,0,
+S3,1795487067,Smol Studio,AppKit,1,0,
+S3,1795486527,Smol Studio,AppKit+CoreGraphics,1,0,0
+S3,1795486557,Smol Studio,AppKit+CoreGraphics,1,0,0
+S3,1795486587,Smol Studio,AppKit+CoreGraphics,1,0,0
+S3,1795486617,Smol Studio,AppKit+CoreGraphics,1,0,0
+S3,1795486648,Smol Studio,AppKit+CoreGraphics,1,0,0
+S3,1795486678,Smol Studio,AppKit+CoreGraphics,1,0,0
+S3,1795486708,Smol Studio,AppKit+CoreGraphics,1,0,0
+S3,1795486738,Smol Studio,AppKit+CoreGraphics,1,0,0
+S3,1795486768,Smol Studio,AppKit+CoreGraphics,1,0,0
+S3,1795486798,Smol Studio,AppKit+CoreGraphics,1,0,0
+S3,1795486828,Smol Studio,AppKit+CoreGraphics,1,0,0
+S3,1795486858,Smol Studio,AppKit+CoreGraphics,1,0,0
+S3,1795486888,Smol Studio,AppKit+CoreGraphics,1,0,0
+S3,1795486918,Smol Studio,AppKit+CoreGraphics,1,0,0
+S3,1795486948,Smol Studio,AppKit+CoreGraphics,1,0,0
+S3,1795486978,Smol Studio,AppKit+CoreGraphics,1,0,0
+S3,1795487008,Smol Studio,AppKit+CoreGraphics,1,0,0
+S3,1795487038,Smol Studio,AppKit+CoreGraphics,1,0,0
+S3,1795487068,Smol Studio,AppKit+CoreGraphics,1,0,0
+S3,1795487099,Smol Studio,AppKit+CoreGraphics,1,0,0
