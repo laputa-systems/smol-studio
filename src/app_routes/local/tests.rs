@@ -499,7 +499,10 @@ fn an_occupied_bookmark_port_is_reported_and_retried_without_changing_the_url() 
         observations
             .step(&shared, &path, &AtomicBool::new(false))
             .unwrap();
-        !observations.rows.is_empty()
+        observations
+            .rows
+            .iter()
+            .any(|(_, status)| status.url == url && status.error.is_none())
     });
     assert_eq!(observations.rows[0].1.url, url);
     assert_eq!(fetch(&url).unwrap(), "app");
