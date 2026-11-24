@@ -1,0 +1,79 @@
+name: Build Apple Silicon preview
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check architecture and version
+        run: |
+          test "$(uname -sm)" = "Darwin arm64"
+          version=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Release tag must match Cargo.toml (v$version)"
+            exit 1
+          fi
+      - name: Build and verify the app
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          work=$(mktemp -d "$RUNNER_TEMP/studio-release.XXXXXX")
+          echo "DIST=$work/dist" >> "$GITHUB_ENV"
+          cd "$work"
+          gh release download runtime-darwin-arm64-a0b78c4f --repo "$GITHUB_REPOSITORY" --pattern '*.tar.gz'
+          inputs="$GITHUB_WORKSPACE/packaging/macos-arm64-inputs.sha256"
+          shasum -a 256 -c "$inputs"
+          python "$GITHUB_WORKSPACE/packaging/package.py" \
+            --cli-archive smol-1.36.1-darwin-arm64.tar.gz --cli-checksums "$inputs" \
+            --runtime-archive smolvm-1.36.1-darwin-arm64.tar.gz --checksums "$inputs" \
+            --output "$work/dist"
+          cd "$work/dist"
+          shasum -a 256 -c *.zip.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smol-studio-macos-arm64-preview
+          path: ${{ env.DIST }}/*
+          if-no-files-found: error
+          compression-level: 0
+
+  draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: smol-studio-macos-arm64-preview
+          path: dist
+      - name: Prepare draft preview release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          shasum -a 256 -c *.zip.sha256
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            test "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber *.zip *.zip.sha256
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --draft --prerelease --title "Smol Studio $GITHUB_REF_NAME preview" \
+              --notes 'Apple Silicon preview with an ad hoc signature. Apple has not notarized this build.' \
+              *.zip *.zip.sha256
+          fi
