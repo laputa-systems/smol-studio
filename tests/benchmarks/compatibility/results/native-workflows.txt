@@ -1,0 +1,33 @@
+Studio ZIP (SHA-256)
+aaae0ab047860eb766178454ff1efec96c53227110d2826ebbcb3fbcc9c84a7d  smol-studio-1.0.0-darwin-arm64.zip
+
+Kubernetes cluster creation
+{"name":"qa-final","phase":"ready","version":"v1.37.2+k3s1"}
+Image studio-qa:local is ready in cluster qa-final.
+pod/local created
+pod/local condition met
+COPY passed
+
+Kubernetes cluster restart
+{"name":"qa-final","phase":"ready","version":"v1.37.2+k3s1"}
+pod/restarted created
+pod/restarted condition met
+COPY passed
+
+Studio machine creation with Rosetta
+test runtime::tests::live_studio_rosetta_machine ... ok
+
+Docker Desktop Compose migration: source, then rebuilt Studio app
+Order total: 99
+Order total: 99
+
+Intel Linux guest: apk --print-arch, uname -m
+x86_64
+x86_64
+Mac commands over SSH from that guest: uname -s, sw_vers -productVersion
+Darwin
+26.1
+
+OrbStack Compose migration: source, then rebuilt Studio app
+Order total: 99
+Order total: 99

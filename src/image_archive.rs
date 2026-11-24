@@ -259,6 +259,42 @@ fn member_name(path: &Path) -> Result<PathBuf, String> {
     Ok(normalized)
 }
 
+// A containerd-backed Docker daemon reports the digest of the manifest or index.
+// Follow only descriptors authenticated by that digest to find its configuration(s).
+fn config_digests(
+    file: &mut File,
+    id: &str,
+    blobs: &HashMap<String, (u64, u64)>,
+) -> Result<BTreeSet<String>, String> {
+    let mut configs = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut pending = vec![id.to_owned()];
+    while let Some(digest) = pending.pop() {
+        if !seen.insert(digest.clone()) {
+            continue;
+        }
+        let Some(&(pos, size)) = blobs.get(&digest) else {
+            continue;
+        };
+        file.seek(SeekFrom::Start(pos)).map_err(|e| e.to_string())?;
+        let mut bytes = vec![0; size as usize];
+        file.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+        if format!("sha256:{:x}", Sha256::digest(&bytes)) != digest {
+            return Err("Invalid image descriptor checksum.".into());
+        }
+        let doc: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        if let Some(children) = doc["manifests"].as_array() {
+            for child in children {
+                let hash = child["digest"].as_str().ok_or("Invalid manifest digest.")?;
+                pending.push(hash.to_owned());
+            }
+        } else if let Some(config) = doc["config"]["digest"].as_str() {
+            configs.insert(config.to_owned());
+        }
+    }
+    Ok(configs)
+}
+
 /// Validate the selected image and tags without extracting or reading layer
 /// payloads: seek over blobs, then hash only the referenced configuration files.
 pub(crate) fn verify_export(file: &mut File, id: &str, tags: &[String]) -> Result<(), String> {
@@ -266,6 +302,7 @@ pub(crate) fn verify_export(file: &mut File, id: &str, tags: &[String]) -> Resul
     file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
     let mut archive = tar::Archive::new(&mut *file);
     let mut manifest = None;
+    let mut blobs = HashMap::new();
     for entry in archive.entries_with_seek().map_err(|e| e.to_string())? {
         let mut entry = entry.map_err(|e| format!("Invalid exported archive: {e}"))?;
         if entry
@@ -275,7 +312,23 @@ pub(crate) fn verify_export(file: &mut File, id: &str, tags: &[String]) -> Resul
         {
             return Err("The exported archive is truncated.".into());
         }
-        if member_name(&entry.path().map_err(|e| e.to_string())?)? == Path::new("manifest.json") {
+        let name = member_name(&entry.path().map_err(|e| e.to_string())?)?;
+        if entry.header().entry_type().is_file()
+            && entry.size() <= 4 * 1024 * 1024
+            && let Ok(hash) = name.strip_prefix("blobs/sha256")
+            && let Some(hash) = hash.to_str()
+            && hash.len() == 64
+            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            && blobs
+                .insert(
+                    format!("sha256:{hash}"),
+                    (entry.raw_file_position(), entry.size()),
+                )
+                .is_some()
+        {
+            return Err("Duplicate exported image blob.".into());
+        }
+        if name == Path::new("manifest.json") {
             if manifest.is_some()
                 || !entry.header().entry_type().is_file()
                 || entry.size() > 1024 * 1024
@@ -320,8 +373,9 @@ pub(crate) fn verify_export(file: &mut File, id: &str, tags: &[String]) -> Resul
     if configs.is_empty() || actual_tags != tags.iter().cloned().collect() {
         return Err("The exported image tags differ from the reviewed image.".into());
     }
+    let mut actual_configs = BTreeSet::new();
     file.seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-    let mut archive = tar::Archive::new(file);
+    let mut archive = tar::Archive::new(&mut *file);
     for entry in archive.entries_with_seek().map_err(|e| e.to_string())? {
         let mut entry = entry.map_err(|e| e.to_string())?;
         let name = member_name(&entry.path().map_err(|e| e.to_string())?)?;
@@ -337,11 +391,7 @@ pub(crate) fn verify_export(file: &mut File, id: &str, tags: &[String]) -> Resul
             }
             let mut bytes = Vec::new();
             entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-            if format!("sha256:{:x}", Sha256::digest(bytes)) != id {
-                return Err(
-                    "The archive contains a different image. Review the export again.".into(),
-                );
-            }
+            actual_configs.insert(format!("sha256:{:x}", Sha256::digest(bytes)));
             *found = true;
         }
     }
@@ -350,6 +400,11 @@ pub(crate) fn verify_export(file: &mut File, id: &str, tags: &[String]) -> Resul
     }
     if configs.values().any(|found| !found) {
         return Err("An exported image configuration is missing.".into());
+    }
+    if !(actual_configs.len() == 1 && actual_configs.contains(id))
+        && !actual_configs.is_subset(&config_digests(file, id, &blobs)?)
+    {
+        return Err("The archive contains a different image. Review the export again.".into());
     }
     Ok(())
 }
@@ -380,6 +435,50 @@ mod tests {
         }
         tar.finish().unwrap();
     }
+    #[test]
+    fn containerd_image_index_authenticates_the_saved_configuration() {
+        let config = b"{}";
+        let hash = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+        let manifest = serde_json::to_vec(
+            &serde_json::json!({"config":{"digest":format!("sha256:{}",hash(config))}}),
+        )
+        .unwrap();
+        let index = serde_json::to_vec(
+            &serde_json::json!({"manifests":[{"digest":format!("sha256:{}",hash(&manifest))}]}),
+        )
+        .unwrap();
+        let index_id = format!("sha256:{}", hash(&index));
+        for config_bytes in [config.as_slice(), b"changed".as_slice()] {
+            let mut file = tempfile::tempfile().unwrap();
+            {
+                let mut tar = tar::Builder::new(&mut file);
+                for (name, bytes) in [
+                    ("config.json".to_owned(), config_bytes),
+                    (
+                        "manifest.json".to_owned(),
+                        br#"[{"Config":"config.json","Layers":[],"RepoTags":["app:dev"]}]"#,
+                    ),
+                    (
+                        format!("blobs/sha256/{}", hash(&manifest)),
+                        manifest.as_slice(),
+                    ),
+                    (format!("blobs/sha256/{}", hash(&index)), index.as_slice()),
+                ] {
+                    let mut header = tar::Header::new_gnu();
+                    header.set_size(bytes.len() as u64);
+                    header.set_mode(0o644);
+                    header.set_cksum();
+                    tar.append_data(&mut header, name, bytes).unwrap();
+                }
+                tar.finish().unwrap();
+            }
+            assert_eq!(
+                verify_export(&mut file, &index_id, &["app:dev".into()]).is_ok(),
+                config_bytes == config
+            );
+        }
+    }
+
     #[test]
     fn exported_image_identity_and_all_tags_are_verified() {
         let mut file = tempfile::tempfile().unwrap();

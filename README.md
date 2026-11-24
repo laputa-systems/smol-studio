@@ -41,11 +41,11 @@ We ran the same containers on a 14-core M4 Max MacBook Pro. Kubernetes was off i
 
 The database API row shows both window-verified runs with matched VM sizes. The HTTP and filesystem tests used each installation’s VM settings. Memory and CPU energy include the desktop app, its helpers, and its VM. We didn’t measure battery life. [Ten-minute energy test](benchmarks/energy.md) · [Docker Desktop results](benchmarks/docker-desktop.md) · [OrbStack results](benchmarks/orbstack.md) · [Named volumes](benchmarks/named-volumes.md) · [File watching](benchmarks/filesystem.md)
 
-## Bring your work from Docker Desktop
+## Bring your work from Docker Desktop or OrbStack
 
-If you need the data in an existing container, choose **Home → Import from Docker Desktop…**. Select the containers and review the plan. Confirming the import stops the selected originals, copies their writable files and local volumes, and verifies the volume contents and ownership.
+If you need the data in an existing container, choose **Home → Import from Docker Desktop or OrbStack…** and select the source. Select the containers and review the plan. Confirming the import stops the selected originals, copies their writable files and local volumes, and verifies the volume contents and ownership.
 
-Start the copies from **Containers** when you’re ready. The original containers and volumes stay in Docker Desktop. Host-mounted folders stay on your computer.
+Start the copies from **Containers** when you’re ready. The original containers and volumes stay on the source engine. Host-mounted folders stay on your computer. [Tested workflows and a Compose migration walkthrough](benchmarks/developer-workloads.md)
 
 ## Development
 

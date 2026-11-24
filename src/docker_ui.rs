@@ -444,7 +444,7 @@ impl DockerView {
         }
         match &self.pending {
             Some(Action::MenuInventory) => &self.activity,
-            Some(Action::ScanDesktop) => "Scanning Docker Desktop…",
+            Some(Action::ScanDesktop(_)) => "Scanning source containers…",
             Some(Action::ReviewRegistrySignins) => "Checking registry sign-ins…",
             Some(Action::MigrateRegistrySignins(_)) => "Migrating registry sign-ins…",
             Some(Action::ImportDesktop(_)) => "Importing from Docker Desktop…",
@@ -1026,7 +1026,10 @@ impl DockerView {
                         }
                         continue;
                     }
-                    if matches!(done.action, Action::ScanDesktop | Action::ImportDesktop(_)) {
+                    if matches!(
+                        done.action,
+                        Action::ScanDesktop(_) | Action::ImportDesktop(_)
+                    ) {
                         if let Some(form) = &mut self.migration {
                             form.error = Some(e);
                             if done.action.mutates() {
@@ -1931,7 +1934,9 @@ impl DockerView {
                                 && ui
                                     .add_enabled(
                                         self.pending.is_none(),
-                                        egui::Button::new("Import from Docker Desktop…"),
+                                        egui::Button::new(
+                                            "Import from Docker Desktop or OrbStack…",
+                                        ),
                                     )
                                     .clicked()
                             {
@@ -2168,7 +2173,7 @@ impl DockerView {
                         if ui.add_enabled(self.pending.is_none(),design::primary(ui, "Open project…")).clicked() { self.open_project(frame, &ctx); }
                         if ui.add_enabled(self.pending.is_none(),egui::Button::new("Run a container…")).clicked() { self.open_run_container(runtime,None); }
                     }
-                    if self.valid && self.kind == Kind::Containers && query.is_empty() && ui.add_enabled(self.pending.is_none(), egui::Button::new("Import from Docker Desktop…")).clicked() { self.open_migration(runtime); }
+                    if self.valid && self.kind == Kind::Containers && query.is_empty() && ui.add_enabled(self.pending.is_none(), egui::Button::new("Import from Docker Desktop or OrbStack…")).clicked() { self.open_migration(runtime); }
                     if !self.valid && ui.add_enabled(self.pending.is_none(),design::primary(ui, "Refresh")).clicked(){self.refresh(runtime);}
                 });
             }

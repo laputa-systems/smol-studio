@@ -110,7 +110,7 @@ impl Runtime {
         if matches!(
             op,
             Operation::Access { .. } | Operation::ConsoleExec { .. } | Operation::SecretExec { .. }
-        ) || matches!(op, Operation::Create(m) if !m.credentials.is_empty())
+        ) || matches!(op, Operation::Create(m) if m.rosetta || !m.credentials.is_empty())
         {
             args.push("_engine".into());
         }
@@ -376,7 +376,10 @@ impl Runtime {
             Operation::Create(m) => {
                 m.validate_local()?;
                 args.extend(["create".into()]);
-                if m.credentials.is_empty() {
+                if m.rosetta {
+                    args.push("--rosetta".into());
+                }
+                if m.credentials.is_empty() && !m.rosetta {
                     args.push("--local".into());
                 } else {
                     for c in &m.credentials {
@@ -1982,6 +1985,56 @@ esac
             expected
         );
         println!("Public CLI refresh preserves user machines and omits engine-owned VMs.");
+    }
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    #[ignore = "boots an Intel Linux image through the packaged CLI on Apple Silicon"]
+    fn live_studio_rosetta_machine() {
+        let executable = std::env::var_os("SMOL_STUDIO_TEST_CLI").expect("matching Smol CLI path");
+        let directory = tempfile::Builder::new()
+            .prefix("si")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let runtime = Runtime {
+            executable: executable.into(),
+            state_dir: Some(directory.path().into()),
+        };
+        let stop = AtomicBool::new(false);
+        let name = "studio-intel".to_string();
+        runtime
+            .execute(
+                &Operation::Create(NewMachine {
+                    name: name.clone(),
+                    image: "public.ecr.aws/docker/library/alpine:3.22".into(),
+                    cpus: 1,
+                    memory_mib: 512,
+                    rosetta: true,
+                    ..Default::default()
+                }),
+                &stop,
+            )
+            .unwrap();
+        let result = (|| -> Result<(), String> {
+            runtime.execute(&Operation::Start(name.clone()), &stop)?;
+            let output = runtime.execute(
+                &Operation::ConsoleExec {
+                    name: name.clone(),
+                    command: "test \"$(apk --print-arch)\" = x86_64 && uname -m".into(),
+                },
+                &stop,
+            )?;
+            if !matches!(output, Payload::Output { ref text, .. } if text.lines().any(|line| line.trim()=="x86_64"))
+            {
+                return Err(format!("Unexpected Intel guest output: {output:?}"));
+            }
+            Ok(())
+        })();
+        runtime
+            .execute(&Operation::Stop(name.clone()), &stop)
+            .unwrap();
+        runtime.execute(&Operation::Delete(name), &stop).unwrap();
+        result.unwrap();
     }
 
     #[test]

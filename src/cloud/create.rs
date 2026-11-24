@@ -3,6 +3,9 @@ use smol_cloud::types::{CreateMachine, Network, Resources, Source};
 
 pub fn validate(draft: &NewMachine) -> Result<(), String> {
     draft.validate()?;
+    if draft.rosetta {
+        return Err("Rosetta is available on local Apple Silicon Macs only.".into());
+    }
     if draft.gpu || draft.gpu_vram_mib.is_some() {
         return Err("Studio supports Vulkan configuration on local machines only.".into());
     }

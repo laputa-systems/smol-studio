@@ -106,17 +106,27 @@ fn main() -> eframe::Result {
         }
         Err(e) => eprintln!("{e}"),
     }
+    let mut cluster_build = None;
     let mut prepare_containers = false;
     let mut relaunch = false;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--build-for-kubernetes") => {
+                let name = args.next().and_then(|arg| arg.into_string().ok());
+                let tag = args.next().and_then(|arg| arg.into_string().ok());
+                let (Some(name), Some(tag), Some(folder)) = (name, tag, args.next()) else {
+                    eprintln!("Expected --build-for-kubernetes CLUSTER IMAGE:TAG FOLDER");
+                    std::process::exit(2);
+                };
+                cluster_build = Some((name, tag, std::path::PathBuf::from(folder)));
+            }
             Some("--prepare-containers") => prepare_containers = true,
             Some("--relaunch") => relaunch = true,
             Some("--cli") => runtime.executable = path_argument(&mut args, "--cli"),
             Some("--help" | "-h") => {
                 println!(
-                    "Smol Studio\n\nUsage: smol-studio [--cli PATH] [--prepare-containers]\n       smol-studio --mcp\n\nThe Smol CLI is found beside Studio, on PATH, or through SMOL_STUDIO_CLI.\nAgent tools connect to the open desktop through MCP stdio.\nClosing Studio leaves machines running."
+                    "Smol Studio\n\nUsage: smol-studio [--cli PATH] [--prepare-containers]\n       smol-studio [--cli PATH] --build-for-kubernetes CLUSTER IMAGE:TAG FOLDER\n       smol-studio --mcp\n\nThe Smol CLI is found beside Studio, on PATH, or through SMOL_STUDIO_CLI.\nAgent tools connect to the open desktop through MCP stdio.\nClosing Studio leaves machines running."
                 );
                 #[cfg(target_os = "linux")]
                 println!(
@@ -133,6 +143,21 @@ fn main() -> eframe::Result {
                 std::process::exit(2);
             }
         }
+    }
+    if let Some((name, tag, folder)) = cluster_build {
+        if prepare_containers || relaunch {
+            eprintln!("Choose one Studio operation.");
+            std::process::exit(2);
+        }
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        if let Err(error) =
+            smol_studio::kubernetes::build_for_cluster(&runtime, &name, &tag, &folder, &stop)
+        {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        println!("Image {tag} is ready in cluster {name}.");
+        return Ok(());
     }
     if prepare_containers {
         let stop = std::sync::atomic::AtomicBool::new(false);

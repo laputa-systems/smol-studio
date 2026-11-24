@@ -1,0 +1,91 @@
+# Switching a development project to Studio
+
+We tested Studio 1.0.0 on an M4 Max MacBook Pro with macOS 26.1. The macOS package includes Smol CLI and smolvm 1.36.1, Docker CLI 29.10.0, Compose 5.7.1, Buildx 0.39.0, and kubectl 1.37.2. The Docker Desktop and OrbStack controls used the same project, clients and image digests.
+
+| Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | OrbStack 2.2.5 |
+| --- | --- | --- | --- |
+| Buildx with a dedicated BuildKit container, uncached Dockerfile COPY and RUN, load the image, run and check its contents | Passed | Passed | Passed |
+| Repeat the build with the same cache, load and run the image again | Passed | Passed | Passed |
+| Testcontainers starts PostgreSQL, connects through its published port, queries it, and stops the container | Passed | Passed | Passed |
+| Dev Containers opens the workspace, runs its post-create command, executes in the container, and writes into the host workspace | Passed | Passed | Passed |
+
+To repeat the container checks, run the following on a Mac with Docker CLI, Buildx, Node.js, npm, and jq. We used Node.js 26.13.1, Testcontainers 12.2.2 for PostgreSQL, and Dev Container CLI 0.91.0. The Bash runner installs the test clients in a temporary directory under your home folder. It uses a dedicated builder and removes its test containers, builder, image tag and workspace on exit. The [recorded results](../tests/benchmarks/compatibility/results/) include the package manifest, compatibility checks, and output from the migration, VM, and Kubernetes tests.
+
+```sh
+bash tests/benchmarks/compatibility/run.sh smol
+bash tests/benchmarks/compatibility/run.sh desktop-linux
+bash tests/benchmarks/compatibility/run.sh orbstack
+```
+
+## Move a Compose project with database records
+
+We imported a running two-service project from OrbStack. It had a named PostgreSQL volume, a health check, a Compose network, and an app built from a Dockerfile. The app queried the database by its Compose service name. Its check returned the same total before migration and after rebuilding in Studio. [Compose project and application check](../tests/fixtures/orbstack-compose/)
+
+To reproduce, start Studio’s container workspace. From the repository root, create a fresh project on the source runtime and insert two orders.
+
+```sh
+project=studio-migration-example
+file=tests/fixtures/orbstack-compose/compose.yaml
+docker --context orbstack compose -p "$project" -f "$file" up -d --build --wait
+docker --context orbstack compose -p "$project" -f "$file" exec -T db \
+  psql -X -U postgres -v ON_ERROR_STOP=1 -c \
+  'CREATE TABLE orders(id int primary key, quantity int); INSERT INTO orders VALUES (1,42),(2,57);'
+docker --context orbstack compose -p "$project" -f "$file" exec -T app check-orders
+```
+
+Choose **Home → Import from Docker Desktop or OrbStack… → OrbStack**. Select the project’s `app` and `db` containers, review the plan, and confirm the import. Studio stops the originals before copying their data. The import checks the volume contents and ownership. Keep the same project name when rebuilding.
+
+```sh
+docker --context smol compose -p "$project" -f "$file" up -d --build --wait
+docker --context smol compose -p "$project" -f "$file" exec -T app check-orders
+# Order total: 99
+```
+
+We repeated the project migration from Docker Desktop and checked the rebuilt app against its copied database there as well. The review identifies settings that need a manual migration, including privileged containers and static container IPs. Kubernetes-managed containers stay with their cluster.
+
+## Run an Intel Linux program on Apple Silicon
+
+On an Apple Silicon Mac with Rosetta installed, open **Machines → New machine → On this computer**, choose an image that publishes an amd64 variant and enable **Run Intel Linux binaries (Rosetta)**. Create and start the machine. In an Alpine guest, run `apk --print-arch`. The live test created the VM through Studio’s machine-creation code, started it, and observed `x86_64` from inside the guest. [Live Rosetta test](../src/runtime.rs)
+
+## Run a Mac command from Linux
+
+Use SSH from a network-enabled VM to a Mac account that allows Remote Login. Install the OpenSSH client in the guest, authorize that VM’s public key on the Mac, and verify the Mac’s SSH host key. From Linux, run the command with your Mac’s username and reachable hostname or IP.
+
+```sh
+ssh your-user@your-mac /usr/bin/uname -s
+# Darwin
+ssh your-user@your-mac /usr/bin/sw_vers -productVersion
+# 26.1 on the test Mac
+```
+
+Our test used a temporary SSH service and a VM-specific key restricted to these two commands. A VM can run only the commands its Mac account and authorized key permit.
+
+## Build an image for a Kubernetes pod
+
+From the repository root, use Studio’s shell tools and a running local Smol cluster named `dev`. With the container workspace ready, build the test Dockerfile into the cluster. Studio builds the image with Buildx and loads it into the cluster. Use that tag in a pod with `imagePullPolicy: Never` to require the local image. A registry account and push are unnecessary.
+
+```sh
+smol-studio --build-for-kubernetes dev example/app:dev tests/fixtures/kubernetes-local-image
+smol kubernetes kubeconfig dev --output "$PWD/dev-kubeconfig"
+kubectl --kubeconfig "$PWD/dev-kubeconfig" run example --restart=Never \
+  --image=example/app:dev --image-pull-policy=Never
+kubectl --kubeconfig "$PWD/dev-kubeconfig" wait pod/example \
+  --for=jsonpath='{.status.phase}'=Succeeded --timeout=90s
+kubectl --kubeconfig "$PWD/dev-kubeconfig" logs example
+# COPY passed
+```
+
+The test built an image containing a known file, started a fresh pod with registry pulls disabled, waited for the pod to succeed, and checked its log for the file contents. After stopping and restarting the cluster, a second pod ran the same local image and returned the same contents. Ordinary Docker builds stay in the Docker engine until you import them or build for the cluster.
+
+## Packaging the macOS build
+
+The paired 1.36.1 engine launches a VM subprocess with an ownership ticket. Its matching CLI must handle the same launch command when Kubernetes starts the VM. The packager probes both binaries and rejects a mismatched pair. The tested CLI was built from SDK commit `ddfaac3ef67442b2f37e1214f91fa5d4206fb990` with Studio’s [owned-boot patch](../packaging/smol-cli-owned-boot.patch). This forwards the original ticket to the engine’s verifier.
+
+From that SDK checkout, build the CLI input with the SDK’s distribution script, then use its archive and checksum with Studio’s normal packager. SDK versions that already implement the command can use their matching distribution directly.
+
+```sh
+# In the matching SDK checkout, with absolute paths to the Studio checkout and engine archive
+git apply "$STUDIO/packaging/smol-cli-owned-boot.patch"
+COPYFILE_DISABLE=1 ENGINE_TARBALL="$ENGINE_ARCHIVE" OUT_DIR="$PWD/dist" bash scripts/build-smol-dist.sh darwin-arm64
+(cd dist && shasum -a 256 smol-1.36.1-darwin-arm64.tar.gz > smol-1.36.1-darwin-arm64.tar.gz.sha256)
+```

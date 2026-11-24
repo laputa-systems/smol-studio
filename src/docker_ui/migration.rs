@@ -1,5 +1,5 @@
 use super::*;
-use smol_studio::docker_migration::{Imported, Plan, Selection};
+use smol_studio::docker_migration::{Imported, Plan, Selection, Source};
 use std::{
     collections::BTreeSet,
     sync::{Arc, atomic::Ordering},
@@ -7,6 +7,7 @@ use std::{
 
 #[derive(Default)]
 pub(super) struct Form {
+    source: Source,
     pub plan: Option<Arc<Plan>>,
     pub selected: BTreeSet<String>,
     pub error: Option<String>,
@@ -16,7 +17,7 @@ impl DockerView {
     pub(super) fn open_migration(&mut self, runtime: &Runtime) {
         self.connection_open = false;
         self.migration = Some(Form::default());
-        self.submit(runtime, Action::ScanDesktop);
+        self.submit(runtime, Action::ScanDesktop(Source::DockerDesktop));
     }
     pub(super) fn migration_dialog(&mut self, ctx: &egui::Context, runtime: &Runtime) {
         if self.registry_signins.is_some() {
@@ -32,7 +33,7 @@ impl DockerView {
         let mut registry_access = false;
         let mut apply = None;
         let mut close = false;
-        let mut window = egui::Window::new("Import from Docker Desktop")
+        let mut window = egui::Window::new("Import containers")
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
@@ -41,7 +42,17 @@ impl DockerView {
             window = window.open(&mut open);
         }
         window.show(ctx, |ui| {
-            ui.label("Bring your local containers and their data into Smol.");
+            ui.add_enabled_ui(!busy && form.imported.is_none(), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Import from");
+                    for source in [Source::DockerDesktop, Source::OrbStack] {
+                        if ui.selectable_value(&mut form.source, source, source.name()).changed() {
+                            scan = true;
+                        }
+                    }
+                });
+            });
+            if scan { return; }
             ui.add_space(12.0);
             egui::ScrollArea::vertical().id_salt("desktop-migration")
                 .max_height((ctx.content_rect().height()-250.0).clamp(120.0,460.0))
@@ -50,13 +61,13 @@ impl DockerView {
                     design::card(ui.ctx()).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(RichText::new(format!("Imported {} containers", imported.names.len())).strong());
-                        ui.label("Your copies are ready in Containers. Start them there when you're ready. The originals remain stopped in Docker Desktop.");
+                        ui.label("Your copies are ready in Containers. Start them there when you're ready. The originals remain stopped on the source engine.");
                         ui.add_space(8.0);
                         ui.label(RichText::new("Import receipt").small());
                         ui.add(egui::Label::new(imported.receipt.display().to_string()).wrap().selectable(true));
                     });
                 } else if let Some(plan) = &form.plan {
-                    if plan.workloads.is_empty() { ui.label("No containers found in Docker Desktop."); }
+                    if plan.workloads.is_empty() { ui.label("No containers found on the source engine."); }
                     for w in &plan.workloads {
                         design::card(ui.ctx()).show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -71,7 +82,7 @@ impl DockerView {
                         ui.add_space(6.0);
                     }
                     ui.add_space(8.0);
-                    ui.label("Selected containers will stop in Docker Desktop. Smol copies their writable files, image settings and local volumes, then verifies volume contents and ownership. Host folders stay in place. Compose networks and aliases are recreated with new IP addresses.");
+                    ui.label("Selected containers will stop on the source engine. Smol copies their writable files, image settings and local volumes, then verifies volume contents and ownership. Host folders stay in place. Compose networks and aliases are recreated with new IP addresses.");
                     ui.add_space(6.0);
                     ui.label("Imported containers stay stopped for review. Original containers and data are retained. Your default Docker context stays unchanged.");
                     ui.label(RichText::new("Host networks, static IPs, privileged containers and non-default storage drivers need manual migration. Image tags and build caches are not copied; each container gets its own snapshot.").small().color(design::palette(ui).muted));
@@ -81,7 +92,7 @@ impl DockerView {
                 if let Some(error) = &form.error {ui.add_space(10.0);design::error_notice(ui,"Import needs attention",error);}
             });
             ui.add_space(12.0);
-            if !busy {
+            if !busy && form.source == Source::DockerDesktop {
                 ui.collapsing("Private registry access", |ui| {
                     ui.label("If you use private images, you can preserve registry credentials saved in Docker Desktop; this is not required to browse local resources or import containers.");
                     registry_access = ui.button("Import saved registry access…").clicked();
@@ -124,12 +135,13 @@ impl DockerView {
             form.plan = None;
             form.selected.clear();
         }
+        let source = form.source;
         self.migration = Some(form);
         if registry_access {
             self.open_registry_signins(runtime);
         }
         if scan {
-            self.submit(runtime, Action::ScanDesktop);
+            self.submit(runtime, Action::ScanDesktop(source));
         }
         if let Some(selection) = apply {
             self.submit(runtime, Action::ImportDesktop(selection));

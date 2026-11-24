@@ -48,7 +48,16 @@ class CapabilitiesTests(unittest.TestCase):
                              ([['engine', 'files', '--socket', 'studio-probe.sock', '--container',
                                 'studio-probe', 'list', '/', '--json', '--help']] +
                               [['machine', 'create', '--gpu', '--gpu-vram', '512', '--help']] * 2
-                              if os.name == 'posix' else []))
+                              if os.name == 'posix' else []) + [['_boot-vm-owned', '--help']] * 2)
+
+    def test_boot_protocol_must_match_the_engine(self):
+        def probe(args, **kwargs):
+            if args[1] == '_boot-vm-owned':
+                return subprocess.CompletedProcess(args, 0 if 'engine' in args[0] else 2)
+            return subprocess.CompletedProcess(args, 0)
+        with patch('runtime_bundle.subprocess.run', side_effect=probe):
+            with self.assertRaisesRegex(ValueError, 'owned VM boot'):
+                validate_studio_capabilities(Path('/bundle/runtime'), Path('/bundle/engine'))
 
     def test_missing_cli_or_engine_capability_rejects_the_bundle(self):
         for codes in [[0] * index + [2] for index in range(11 if os.name == 'posix' else 8)]:

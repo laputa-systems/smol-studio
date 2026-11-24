@@ -244,6 +244,8 @@ impl Editor {
                             });
                             #[cfg(any(target_os = "macos", target_os = "linux"))]
                             self.gpu(ui);
+                            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                            ui.checkbox(&mut self.draft.rosetta, "Run Intel Linux binaries (Rosetta)");
                         });
                         ui.add_space(16.0);
                         ui.label(design::heading("Connectivity", 14.0));

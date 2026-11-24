@@ -1,0 +1,4 @@
+smol	buildx_uncached_copy_load_run	pass
+smol	buildx_cached_copy_load_run	pass
+smol	testcontainers_postgres_query	pass
+smol	devcontainer_up_postcreate_exec	pass

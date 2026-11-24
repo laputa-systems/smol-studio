@@ -116,7 +116,7 @@ impl DockerView {
                 && ui
                     .add_enabled(
                         self.pending.is_none(),
-                        egui::Button::new("Import from Docker Desktop…"),
+                        egui::Button::new("Import from Docker Desktop or OrbStack…"),
                     )
                     .clicked()
             {

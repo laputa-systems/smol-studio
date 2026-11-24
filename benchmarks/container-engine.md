@@ -6,7 +6,7 @@ On November 13, 2026, one M1 Mac mini (8 cores, 8 GiB, macOS 27.0.1) ran Docker 
 
 Each fresh Compose trial started Postgres, Redis, and a Python service with a bind mount, a named volume, health checks, and a published port. The host waited for an HTTP response confirming that the app could connect to Postgres and ping Redis. Both engines passed all three trials. Median time to readiness was 2.59 s for Docker Desktop and 2.95 s for Smol.
 
-Both engines also completed five Testcontainers PostgreSQL query trials and three Dev Containers setup, command, and cleanup trials. The Smol build failed a Buildx Dockerfile `COPY` test. A subsequent engine change addressed the permissions issue. These results describe the tested revision. [Recorded trials](../tests/benchmarks/engine/compatibility.csv) · [Buildx fix](https://github.com/smol-machines/smolvm/pull/2178)
+Both engines also completed five Testcontainers PostgreSQL query trials and three Dev Containers setup, command, and cleanup trials. The Smol build failed a Buildx Dockerfile `COPY` test. A subsequent engine change addressed the permissions issue. These results describe the tested revision. Studio 1.0.0 subsequently passed the uncached and cached Buildx cases through its packaged Docker context. [Desktop workload checks](developer-workloads.md) [Recorded trials](../tests/benchmarks/engine/compatibility.csv) · [Buildx fix](https://github.com/smol-machines/smolvm/pull/2178)
 
 ## Speed
 

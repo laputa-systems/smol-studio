@@ -153,6 +153,7 @@ pub struct NewMachine {
     pub image: String,
     pub cpus: u16,
     pub memory_mib: u32,
+    pub rosetta: bool,
     pub gpu: bool,
     pub gpu_vram_mib: Option<u32>,
     pub network: bool,
@@ -170,6 +171,7 @@ impl Default for NewMachine {
             image: String::new(),
             cpus: Self::local_cpu_limit().min(4),
             memory_mib: 8192,
+            rosetta: false,
             gpu: false,
             gpu_vram_mib: None,
             network: true,
@@ -191,6 +193,9 @@ impl NewMachine {
 
     pub fn validate_local(&self) -> Result<(), String> {
         self.validate_with_cpu_limit(Self::local_cpu_limit())?;
+        if self.rosetta && !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            return Err("Intel translation requires an Apple Silicon Mac.".into());
+        }
         if self.gpu && !cfg!(any(target_os = "macos", target_os = "linux")) {
             return Err("Vulkan machines require a macOS or Linux host.".into());
         }

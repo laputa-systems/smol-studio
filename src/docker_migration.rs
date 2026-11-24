@@ -1,4 +1,4 @@
-//! Reviewed, local Docker Desktop imports. Source objects are never deleted.
+//! Reviewed, local desktop container imports. Source objects are never deleted.
 //! Containers stay stopped until the user starts them in Smol; interrupted jobs
 //! retain their copies and a durable receipt rather than guessing at rollback.
 use crate::{command_progress::Progress, docker::docker_command, runtime::capture};
@@ -21,6 +21,29 @@ const LABEL: &str = "com.smolmachines.studio.import";
 const LIMIT: u64 = 16 * 1024 * 1024;
 const QUICK: Duration = Duration::from_secs(60);
 const TRANSFER: Duration = Duration::from_secs(3600);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Source {
+    #[default]
+    DockerDesktop,
+    OrbStack,
+}
+
+impl Source {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::DockerDesktop => "Docker Desktop",
+            Self::OrbStack => "OrbStack",
+        }
+    }
+
+    fn context(self) -> &'static str {
+        match self {
+            Self::DockerDesktop => "desktop-linux",
+            Self::OrbStack => "orbstack",
+        }
+    }
+}
 
 #[derive(Clone, Debug)]
 struct Endpoint {
@@ -49,6 +72,7 @@ impl fmt::Debug for Workload {
 }
 #[derive(Clone)]
 pub struct Plan {
+    source_kind: Source,
     pub workloads: Vec<Workload>,
     source: Endpoint,
     target: Endpoint,
@@ -117,7 +141,7 @@ fn local_endpoint(host: &str) -> bool {
         host.starts_with("npipe:////./pipe/") && !host.contains(['\n', '\r', '\0'])
     }
 }
-fn endpoint(context: &str, desktop: bool, stop: &AtomicBool) -> Result<Endpoint, String> {
+fn endpoint(context: &str, source: Option<Source>, stop: &AtomicBool) -> Result<Endpoint, String> {
     let bytes = capture(
         docker_command().args(["context", "inspect", context]),
         QUICK,
@@ -125,12 +149,14 @@ fn endpoint(context: &str, desktop: bool, stop: &AtomicBool) -> Result<Endpoint,
         stop,
     )
     .map_err(|_| {
-        if desktop {
-            "Start Docker Desktop with Linux containers, then scan again."
+        if let Some(source) = source {
+            format!(
+                "Start {} with Linux containers, then scan again.",
+                source.name()
+            )
         } else {
-            "Set up the Smol Docker connection first."
+            "Set up the Smol Docker connection first.".into()
         }
-        .to_owned()
     })?;
     let v: Value = serde_json::from_slice(&bytes).map_err(|_| "Invalid Docker context.")?;
     let host = v[0]["Endpoints"]["docker"]["Host"]
@@ -147,21 +173,29 @@ fn endpoint(context: &str, desktop: bool, stop: &AtomicBool) -> Result<Endpoint,
         arch: String::new(),
     };
     let info = json_call(&endpoint, &["info", "--format", "{{json .}}"], stop).map_err(|_| {
-        if desktop {
-            "Start Docker Desktop with Linux containers, then scan again."
+        if let Some(source) = source {
+            format!(
+                "Start {} with Linux containers, then scan again.",
+                source.name()
+            )
         } else {
-            "Smol's Docker connection is unavailable."
+            "Smol's Docker connection is unavailable.".into()
         }
-        .to_owned()
     })?;
     if value(&info, "OSType") != "linux" {
         return Err("Only Linux containers can be imported.".into());
     }
-    if desktop {
-        if !value(&info, "OperatingSystem").contains("Docker Desktop") {
-            return Err(
-                "The desktop-linux context does not identify itself as Docker Desktop.".into(),
-            );
+    if let Some(source) = source {
+        let os = value(&info, "OperatingSystem");
+        let matches = match source {
+            Source::OrbStack => os == "OrbStack",
+            Source::DockerDesktop => os.contains("Docker Desktop"),
+        };
+        if !matches {
+            return Err(format!(
+                "The {context} context does not identify itself as {}.",
+                source.name()
+            ));
         }
     } else {
         let version = json_call(
@@ -225,8 +259,12 @@ fn volume_names(v: &Value) -> Vec<String> {
 }
 
 pub fn scan(stop: &AtomicBool) -> Result<Plan, String> {
-    let source = endpoint("desktop-linux", true, stop)?;
-    let target = endpoint("smol", false, stop)?;
+    scan_source(Source::DockerDesktop, stop)
+}
+
+pub fn scan_source(source_kind: Source, stop: &AtomicBool) -> Result<Plan, String> {
+    let source = endpoint(source_kind.context(), Some(source_kind), stop)?;
+    let target = endpoint("smol", None, stop)?;
     if source.id == target.id || source.host == target.host {
         return Err("Source and destination must be different engines.".into());
     }
@@ -321,6 +359,7 @@ pub fn scan(stop: &AtomicBool) -> Result<Plan, String> {
     }
     workloads.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(Plan {
+        source_kind,
         source,
         target,
         workloads,
@@ -332,6 +371,11 @@ pub fn scan(stop: &AtomicBool) -> Result<Plan, String> {
 // A conservative allow-list: never silently drop a non-default Docker setting.
 fn unsupported(v: &Value) -> Vec<String> {
     let mut errors = Vec::new();
+    if v["Config"]["Labels"]["io.kubernetes.pod.name"].is_string() {
+        errors.push(
+            "Kubernetes manages this container. Deploy its workload to a cluster instead.".into(),
+        );
+    }
     if v["State"]["Paused"] == true
         || v["State"]["Restarting"] == true
         || v["State"]["Dead"] == true
@@ -374,7 +418,16 @@ fn unsupported(v: &Value) -> Vec<String> {
             "Runtime" => x == "runc",
             "IpcMode" | "CgroupnsMode" => x == "private",
             "ConsoleSize" => x == &json!([0, 0]),
-            "LogConfig" => matches!(value(x, "Type"), "local" | "json-file") && empty(&x["Config"]),
+            "LogConfig" => {
+                matches!(value(x, "Type"), "local" | "json-file")
+                    && (empty(&x["Config"])
+                        || x["Config"].as_object().is_some_and(|opts| {
+                            opts.iter().all(|(k, v)| {
+                                matches!(k.as_str(), "max-size" | "max-file" | "compress")
+                                    && v.is_string()
+                            })
+                        }))
+            }
             "MaskedPaths" => x.as_array().is_some_and(|a| {
                 a.iter().all(|p| {
                     [
@@ -531,6 +584,15 @@ fn create_args(w: &Workload, tag: &str, job: &str) -> Vec<String> {
     .collect();
     let c = &w.inspect["Config"];
     let h = &w.inspect["HostConfig"];
+    if let Some(driver) = h["LogConfig"]["Type"].as_str().filter(|s| !s.is_empty()) {
+        args.extend(["--log-driver".into(), driver.into()]);
+        for (key, value) in h["LogConfig"]["Config"].as_object().into_iter().flatten() {
+            args.extend([
+                "--log-opt".into(),
+                format!("{key}={}", value.as_str().unwrap_or_default()),
+            ]);
+        }
+    }
     for (key, flag) in [("Hostname", "--hostname"), ("Domainname", "--domainname")] {
         if !empty(&c[key]) {
             args.extend([flag.into(), value(c, key).into()]);
@@ -702,7 +764,7 @@ pub fn apply(
     unchanged(&plan.source, stop)?;
     unchanged(&plan.target, stop)?;
     let _lease = ImportLease::new(&plan.target)?;
-    let fresh = scan(stop)?;
+    let fresh = scan_source(plan.source_kind, stop)?;
     if fresh.source.host != plan.source.host
         || fresh.target.host != plan.target.host
         || fresh.source.id != plan.source.id
@@ -833,8 +895,8 @@ pub fn apply(
                 stop,
             )?;
             let mut archive = archive;
-            // Docker's containerd store can identify an image by its manifest;
-            // Smol identifies it by the configuration. Verify the saved bytes.
+            // Containerd-backed engines can report the manifest ID. Classic stores
+            // report the config ID. Pin both identities across the transfer.
             let config_id = saved_config_id(&mut archive, &tag)?;
             if value(&one(&plan.source, "image", &tag, stop)?, "Id") != image {
                 return Err("The source snapshot tag changed during export.".into());
@@ -845,7 +907,9 @@ pub fn apply(
             let mut cmd = command(&plan.target);
             cmd.args(["image", "load"]);
             progress.capture_with_input(cmd, Stdio::from(archive), TRANSFER, stop)?;
-            if value(&one(&plan.target, "image", &tag, stop)?, "Id") != config_id {
+            let loaded = one(&plan.target, "image", &tag, stop)?;
+            let loaded_id = value(&loaded, "Id");
+            if loaded_id != config_id && loaded_id != image {
                 return Err("Imported image identity did not match its snapshot.".into());
             }
             for name in &w.volumes {
@@ -953,7 +1017,7 @@ pub fn apply(
                 && (selection.ids.contains(value(&v, "Id"))
                     || volume_names(&v).iter().any(|n| volume_set.contains(n)))
             {
-                return Err("A Docker Desktop container started during import. The copy cannot be considered consistent; keep it stopped and review both copies.".into());
+                return Err("A source container started during import. The copy cannot be considered consistent; keep it stopped and review both copies.".into());
             }
         }
         receipt["stage"] = json!("complete; imported containers are stopped");
@@ -1158,12 +1222,17 @@ fn archive_fingerprint(mut file: File, stop: &AtomicBool) -> Result<VolumeFinger
 mod tests {
     use super::*;
     #[test]
-    #[ignore = "requires Docker Desktop and an isolated smol context with caller-owned fixtures"]
+    #[ignore = "requires a local source engine and an isolated smol context with caller-owned fixtures"]
     fn import_owned_desktop_fixture() {
         let name = std::env::var("STUDIO_MIGRATION_FIXTURE").expect("set an owned container name");
         assert!(name.starts_with("studio-migration-"));
         let stop = AtomicBool::new(false);
-        let plan = scan(&stop).expect("scan");
+        let source = match std::env::var("STUDIO_MIGRATION_SOURCE").as_deref() {
+            Ok("orbstack") => Source::OrbStack,
+            Ok("desktop-linux") | Err(std::env::VarError::NotPresent) => Source::DockerDesktop,
+            _ => panic!("unknown migration source"),
+        };
+        let plan = scan_source(source, &stop).expect("scan");
         let names: Vec<_> = name.split(',').map(str::to_owned).collect();
         let mut ids = BTreeSet::new();
         for name in &names {
@@ -1232,6 +1301,7 @@ mod tests {
         };
         let mut selection = Selection {
             plan: Arc::new(Plan {
+                source_kind: Source::DockerDesktop,
                 workloads: vec![w, other],
                 source: ep.clone(),
                 target: ep,
@@ -1249,6 +1319,9 @@ mod tests {
         let mut v = sample();
         v["Config"]["Hostname"] = json!("db");
         v["HostConfig"]["NanoCpus"] = json!(1_500_000_000u64);
+        v["HostConfig"]["LogConfig"] =
+            json!({"Type":"json-file","Config":{"max-file":"5","max-size":"20m"}});
+        assert!(unsupported(&v).is_empty());
         v["HostConfig"]["PortBindings"] =
             json!({"5432/tcp":[{"HostIp":"127.0.0.1","HostPort":"55432"}]});
         let w = Workload {
@@ -1264,6 +1337,9 @@ mod tests {
         };
         let args = create_args(&w, "smol-import/job:0", "job");
         assert!(args.windows(2).any(|a| a == ["--cpus", "1.500000000"]));
+        assert!(args.windows(2).any(|a| a == ["--log-driver", "json-file"]));
+        assert!(args.windows(2).any(|a| a == ["--log-opt", "max-file=5"]));
+        assert!(args.windows(2).any(|a| a == ["--log-opt", "max-size=20m"]));
         assert!(
             args.windows(2)
                 .any(|a| a == ["--publish", "127.0.0.1:55432:5432/tcp"])

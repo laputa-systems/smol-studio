@@ -42,15 +42,26 @@ def validate_studio_capabilities(cli: Path, engine: Path):
     environment = {key: value for key, value in os.environ.items()
                    if not key.startswith(('SMOL', 'DOCKER_', 'BUILDX_', 'DYLD_'))}
     # --help checks command availability without reading accounts or booting VMs.
-    for executable, arguments, capability in probes:
+    def supports(executable, arguments, capability):
         try:
             result = subprocess.run([str(executable), *arguments], env=environment,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.PIPE, timeout=15, check=False)
         except (OSError, subprocess.TimeoutExpired) as error:
             raise ValueError(f'The bundled runtime cannot provide {capability}.') from error
-        if result.returncode:
+        return result.returncode == 0
+
+    for executable, arguments, capability in probes:
+        if not supports(executable, arguments, capability):
             raise ValueError(f'The bundled runtime lacks {capability}; build a matching CLI and engine before packaging Studio.')
+
+    # Kubernetes re-executes the CLI itself for a VM launch. Engine releases
+    # that issue a launch ticket require the CLI to consume that same ticket.
+    boot = ['_boot-vm-owned', '--help']
+    if supports(engine / ('smolvm' + suffix), boot, 'VM launch tickets') and not supports(
+            cli / ('smol' + suffix), boot, 'VM launch tickets'):
+        raise ValueError('The bundled CLI lacks the engine’s owned VM boot command. '
+                         'Build a matching CLI before packaging (see benchmarks/developer-workloads.md).')
 
 
 def _host_appledouble(member, archive):

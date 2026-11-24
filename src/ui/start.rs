@@ -33,7 +33,7 @@ impl Studio {
                             ui.label(design::heading("Bring your work from Docker Desktop", 17.0));
                             ui.label("Choose containers and their data to copy into Smol. Review the import before anything changes.");
                             ui.add_space(10.0);
-                            if ui.add_enabled(!self.docker.navigating(), egui::Button::new("Import from Docker Desktop…")).clicked() {
+                            if ui.add_enabled(!self.docker.navigating(), egui::Button::new("Import from Docker Desktop or OrbStack…")).clicked() {
                                 self.workspace = Workspace::Containers;
                                 self.docker.import_desktop(&self.runtime);
                             }

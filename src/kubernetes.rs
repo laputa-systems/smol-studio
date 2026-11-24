@@ -526,6 +526,58 @@ pub(crate) fn list(runtime: &Runtime, cancel: &AtomicBool) -> Result<Vec<Cluster
     Ok(clusters)
 }
 
+fn import_archive(
+    runtime: &Runtime,
+    name: &str,
+    archive: &std::path::Path,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let mut command = runtime.command_args(args(&["kubernetes", "import-images", name]))?;
+    command.arg(archive).arg("--cancellation-stdin");
+    crate::runtime::capture_cooperative(&mut command, Duration::from_secs(1810), 256 * 1024, cancel)
+        .map_err(|error| {
+            if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                "Image import stopped; content already imported may remain in the cluster.".into()
+            } else {
+                error
+            }
+        })
+        .map(|_| ())
+}
+
+pub fn build_for_cluster(
+    runtime: &Runtime,
+    name: &str,
+    tag: &str,
+    folder: &std::path::Path,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    cluster_name(name)?;
+    let cluster: Cluster = decode(&run(
+        runtime,
+        args(&["kubernetes", "status", name]),
+        Duration::from_secs(30),
+        cancel,
+    )?)?;
+    if cluster.name != name || !cluster.ready() {
+        return Err(format!(
+            "Start cluster {name} before building an image for it."
+        ));
+    }
+    let folder = folder.canonicalize().map_err(|e| e.to_string())?;
+    let mut command = crate::docker::build_command(&folder, tag, cancel)?;
+    command.args(["--output", "type=docker,dest=-", "."]);
+    let archive = tempfile::NamedTempFile::new().map_err(|e| e.to_string())?;
+    let output = archive.reopen().map_err(|e| e.to_string())?;
+    crate::command_progress::Progress::new(|| {}).capture_to_file(
+        command,
+        output,
+        Duration::from_secs(1800),
+        cancel,
+    )?;
+    import_archive(runtime, name, archive.path(), cancel)
+}
+
 pub fn execute(runtime: &Runtime, action: &Action, cancel: &AtomicBool) -> Result<Output, String> {
     let mut timeout = Duration::from_secs(60);
     let argv = match action {
@@ -552,22 +604,7 @@ pub fn execute(runtime: &Runtime, action: &Action, cancel: &AtomicBool) -> Resul
             }
             let progress = crate::command_progress::Progress::new(|| {});
             crate::image_archive::apply(&plan, &progress, cancel)?;
-            let mut command = runtime.command_args(args(&["kubernetes", "import-images", name]))?;
-            command.arg(&archive).arg("--cancellation-stdin");
-            crate::runtime::capture_cooperative(
-                &mut command,
-                Duration::from_secs(1810),
-                256 * 1024,
-                cancel,
-            )
-            .map_err(|error| {
-                if cancel.load(std::sync::atomic::Ordering::Acquire) {
-                    "Image import stopped; content already imported may remain in the cluster."
-                        .into()
-                } else {
-                    error
-                }
-            })?;
+            import_archive(runtime, name, &archive, cancel)?;
             return Ok(Output::ImageImported { tags: plan.tags });
         }
         Action::Refresh { selected } => {
