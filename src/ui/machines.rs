@@ -117,8 +117,7 @@ impl Studio {
                         ui.close();
                     }
                     if !self.cloud.signed_in() && ui.button("Connect your account…").clicked() {
-                        self.open_settings();
-                        self.account_settings = true;
+                        self.open_settings_section(settings::Section::Account);
                         ui.close();
                     }
                 });
@@ -254,16 +253,14 @@ impl Studio {
                     .color(design::palette(ui).muted),
             );
             if ui.button("Connect account…").clicked() {
-                self.open_settings();
-                self.account_settings = true;
+                self.open_settings_section(settings::Section::Account);
             }
             ui.add_space(8.0);
         }
         if self.location != Location::Cloud && !self.inventory_valid {
             ui.label("Local runtime unavailable");
             if ui.button("Runtime settings").clicked() {
-                self.open_settings();
-                self.account_settings = false;
+                self.open_settings_section(settings::Section::Runtime);
             }
         }
         let position = rows.iter().position(|row| match &row.target {

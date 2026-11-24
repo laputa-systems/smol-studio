@@ -69,7 +69,7 @@ pub struct Studio {
     selected_cloud: bool,
     selected_row_position: Option<usize>,
     location: Location,
-    account_settings: bool,
+    settings_scroll_to: Option<settings::Section>,
     state_filter: Option<String>,
     query: String,
     tab: Tab,
@@ -191,7 +191,7 @@ impl Studio {
             selected_cloud: false,
             selected_row_position: None,
             location: Location::All,
-            account_settings: false,
+            settings_scroll_to: None,
             state_filter: None,
             query: String::new(),
             tab: Tab::Overview,
@@ -583,10 +583,7 @@ impl Studio {
             }
             Destination::Kubernetes => self.workspace = Workspace::Kubernetes,
             Destination::Machines => self.workspace = Workspace::Machines,
-            Destination::Account => {
-                self.open_settings();
-                self.account_settings = true;
-            }
+            Destination::Account => self.open_settings_section(settings::Section::Account),
             Destination::Settings => self.open_settings(),
             Destination::Docker(
                 kind @ (smol_studio::docker::Kind::Containers | smol_studio::docker::Kind::Images),
@@ -1761,7 +1758,7 @@ impl eframe::App for Studio {
             }
             Workspace::Kubernetes => {
                 if self.kubernetes.ui(ui, &self.runtime, frame) {
-                    self.open_settings();
+                    self.open_settings_section(settings::Section::Runtime);
                 }
             }
             Workspace::Machines => {

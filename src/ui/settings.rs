@@ -1,5 +1,12 @@
 use super::*;
 
+#[derive(Clone, Copy)]
+pub(super) enum Section {
+    Appearance,
+    Runtime,
+    Account,
+}
+
 impl Studio {
     pub(super) fn installation_mutating(&self) -> bool {
         #[cfg(target_os = "linux")]
@@ -12,6 +19,11 @@ impl Studio {
         }
     }
     pub(super) fn open_settings(&mut self) {
+        self.open_settings_section(Section::Appearance);
+    }
+
+    pub(super) fn open_settings_section(&mut self, section: Section) {
+        self.settings_scroll_to = Some(section);
         if self.workspace != Workspace::Settings && self.settings_candidate.is_none() {
             self.runtime_path = self.runtime.executable.to_string_lossy().into_owned();
             self.settings_error = None;
@@ -116,7 +128,10 @@ impl Studio {
                     .id_salt("studio-settings-page")
                     .show(ui, |ui| {
                         ui.set_max_width(ui.available_width().min(680.0));
-                        ui.label(design::heading("Settings", 26.0));
+                        let heading = ui.label(design::heading("Settings", 26.0));
+                        if matches!(self.settings_scroll_to, Some(Section::Appearance)) {
+                            heading.scroll_to_me(Some(egui::Align::TOP));
+                        }
                         ui.add_space(18.0);
                         #[cfg(target_os = "linux")]
                         if self.installation.open {
@@ -142,20 +157,25 @@ impl Studio {
         let picking = self.settings_picker.is_open();
         let changed = std::path::Path::new(self.runtime_path.trim()) != self.runtime.executable;
         let mut connect = false;
+        let target = self.settings_scroll_to.take();
         let previous = ctx.options(|options| options.theme_preference);
         let mut appearance = previous;
         ui.horizontal(|ui| {
-            ui.label(design::heading("Appearance", 16.0));
-            ui.add_space(12.0);
-            design::segmented(
-                ui,
-                &mut appearance,
-                &[
-                    (egui::ThemePreference::System, "System"),
-                    (egui::ThemePreference::Light, "Light"),
-                    (egui::ThemePreference::Dark, "Dark"),
-                ],
-            );
+            use egui::ThemePreference::{Dark, Light, System};
+            let label = ui.label(design::heading("Appearance", 16.0));
+            egui::ComboBox::from_id_salt("settings-theme")
+                .selected_text(match appearance {
+                    System => "System",
+                    Light => "Light",
+                    Dark => "Dark",
+                })
+                .show_ui(ui, |ui| {
+                    for (theme, name) in [(System, "System"), (Light, "Light"), (Dark, "Dark")] {
+                        ui.selectable_value(&mut appearance, theme, name);
+                    }
+                })
+                .response
+                .labelled_by(label.id);
         });
         if appearance != previous {
             let saved =
@@ -188,19 +208,9 @@ impl Studio {
         ui.add_space(12.0);
         ui.separator();
         ui.add_space(12.0);
-        ui.add_enabled_ui(!checking && !picking, |ui| {
-            design::segmented(
-                ui,
-                &mut self.account_settings,
-                &[(false, "Runtime"), (true, "Account")],
-            );
-        });
-        ui.add_space(16.0);
-        if self.account_settings {
-            self.cloud.account_ui(ui);
-            return;
+        if matches!(target, Some(Section::Runtime)) {
+            ui.scroll_to_cursor(Some(egui::Align::TOP));
         }
-        ui.add_space(8.0);
         ui.label(design::heading("Local runtime", 18.0));
         ui.label(
             RichText::new("Studio uses the Smol CLI to manage your local machines.")
@@ -441,5 +451,12 @@ impl Studio {
                 }
             }
         }
+        ui.add_space(16.0);
+        ui.separator();
+        ui.add_space(12.0);
+        if matches!(target, Some(Section::Account)) {
+            ui.scroll_to_cursor(Some(egui::Align::TOP));
+        }
+        self.cloud.account_ui(ui);
     }
 }
