@@ -77,7 +77,7 @@ smol machine exec --name dev -- mac /usr/bin/uname -s
 
 ## Build an image for a Kubernetes pod
 
-Build a tagged image with ordinary Docker in the shared workspace. While a local cluster is configured, Studio keeps an archive of each tagged image for Kubernetes. **Kubernetes → Deploy app** waits for the build and deploys it by digest.
+Build a tagged image with ordinary Docker in the shared workspace. While a local cluster is configured, Studio keeps an archive of each tagged image for Kubernetes. **Containers → Kubernetes → Deploy app** waits for the build and deploys it by digest.
 
 For a script that reuses a tag, have Studio print the exact reference when the cluster has it.
 

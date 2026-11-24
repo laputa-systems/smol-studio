@@ -623,6 +623,27 @@ impl Studio {
             || (self.workspace == Workspace::Containers && self.docker.modal_open())
     }
 
+    fn docker_nav_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        kind: smol_studio::docker::Kind,
+        icon: Icon,
+        label: &str,
+        description: &str,
+    ) {
+        let selected = matches!(self.workspace, Workspace::WorkloadInventory(active, _) if active == kind)
+            || (self.workspace == Workspace::Containers && self.docker.destination() == kind);
+        ui.add_enabled_ui(!self.docker.navigating(), |ui| {
+            if design::nav(ui, selected, icon, label)
+                .on_hover_text(description)
+                .clicked()
+                && !selected
+            {
+                self.navigate(crate::navigation_ui::Destination::Docker(kind));
+            }
+        });
+    }
+
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         use smol_studio::docker::Kind;
         egui::Panel::left("navigation")
@@ -705,6 +726,22 @@ impl Studio {
                         {
                             self.workspace = Workspace::Machines;
                         }
+                        ui.add_space(12.0);
+                        design::nav_group(ui, "Containers");
+                        self.docker_nav_row(
+                            ui,
+                            Kind::Containers,
+                            Icon::Containers,
+                            "Containers",
+                            "Local containers and image-based cloud workloads",
+                        );
+                        self.docker_nav_row(
+                            ui,
+                            Kind::Images,
+                            Icon::Image,
+                            "Images",
+                            "Local images and image references used in Smol Cloud",
+                        );
                         if design::nav(
                             ui,
                             self.workspace == Workspace::Kubernetes,
@@ -714,51 +751,17 @@ impl Studio {
                         .on_hover_text("Clusters, workloads and services")
                         .clicked()
                         {
-                            self.workspace = Workspace::Kubernetes;
+                            self.navigate(crate::navigation_ui::Destination::Kubernetes);
                         }
-                        let container_pages = [
-                            (
-                                Kind::Containers,
-                                Icon::Containers,
-                                "Containers",
-                                "Local containers and image-based cloud workloads",
-                            ),
-                            (
-                                Kind::Images,
-                                Icon::Image,
-                                "Images",
-                                "Local images and image references used in Smol Cloud",
-                            ),
-                        ];
-                        let storage_pages = [(
+                        ui.add_space(12.0);
+                        design::nav_group(ui, "Storage");
+                        self.docker_nav_row(
+                            ui,
                             Kind::Volumes,
                             Icon::Volume,
                             "Volumes",
                             "Persistent data on this computer",
-                        )];
-                        for (section, pages) in [
-                            ("Containers", container_pages.as_slice()),
-                            ("Storage", storage_pages.as_slice()),
-                        ] {
-                            ui.add_space(12.0);
-                            design::nav_group(ui, section);
-                            ui.add_enabled_ui(!self.docker.navigating(), |ui| {
-                                for &(kind, icon, label, description) in pages {
-                                    let selected = matches!(self.workspace, Workspace::WorkloadInventory(active, _) if active == kind)
-                                        || (self.workspace == Workspace::Containers
-                                            && self.docker.destination() == kind);
-                                    if design::nav(ui, selected, icon, label)
-                                        .on_hover_text(description)
-                                        .clicked()
-                                        && !selected
-                                    {
-                                        self.navigate(crate::navigation_ui::Destination::Docker(
-                                            kind,
-                                        ));
-                                    }
-                                }
-                            });
-                        }
+                        );
                     });
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.add_space(4.0);
