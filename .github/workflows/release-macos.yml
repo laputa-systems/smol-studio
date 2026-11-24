@@ -6,7 +6,7 @@ on:
     tags: ['v*']
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -28,54 +28,40 @@ jobs:
             echo "::error::Release tag must match Cargo.toml (v$version)"
             exit 1
           fi
-      - name: Build and verify the app
+      - name: Fetch pinned runtime archives
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           work=$(mktemp -d "$RUNNER_TEMP/studio-release.XXXXXX")
-          echo "DIST=$work/dist" >> "$GITHUB_ENV"
+          echo "WORK=$work" >> "$GITHUB_ENV"
           cd "$work"
           export PATH="$PATH:/opt/homebrew/bin"
           gh release download runtime-darwin-arm64-a0b78c4f --repo "$GITHUB_REPOSITORY" --pattern '*.tar.gz'
+      - name: Build and verify the app
+        run: |
+          cd "$WORK"
           inputs="$GITHUB_WORKSPACE/packaging/macos-arm64-inputs.sha256"
           shasum -a 256 -c "$inputs"
           python "$GITHUB_WORKSPACE/packaging/package.py" \
             --cli-archive smol-1.36.1-darwin-arm64.tar.gz --cli-checksums "$inputs" \
             --runtime-archive smolvm-1.36.1-darwin-arm64.tar.gz --checksums "$inputs" \
-            --output "$work/dist"
-          cd "$work/dist"
+            --output "$WORK/dist"
+          cd "$WORK/dist"
           shasum -a 256 -c *.zip.sha256
-      - uses: actions/upload-artifact@v4
-        with:
-          name: smol-studio-macos-arm64-preview
-          path: ${{ env.DIST }}/*
-          if-no-files-found: error
-          compression-level: 0
-
-  draft:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
-    runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: smol-studio-macos-arm64-preview
-          path: dist
-      - name: Prepare draft preview release
+      - name: Upload preview to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           export PATH="$PATH:/opt/homebrew/bin"
-          cd dist
-          shasum -a 256 -c *.zip.sha256
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            test "$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true
-            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber *.zip *.zip.sha256
+          cd "$WORK/dist"
+          notes='Apple Silicon preview with an ad hoc signature. Apple has not notarized this build.'
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_EVENT_NAME" == push ]]; then
+            tag="$GITHUB_REF_NAME"
+            flags=(--verify-tag --draft)
           else
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-              --draft --prerelease --title "Smol Studio $GITHUB_REF_NAME preview" \
-              --notes 'Apple Silicon preview with an ad hoc signature. Apple has not notarized this build.' \
-              *.zip *.zip.sha256
+            tag="preview-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            flags=(--target "$GITHUB_SHA")
           fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" "${flags[@]}" \
+            --prerelease --latest=false --title "Smol Studio $tag (Apple Silicon)" \
+            --notes "$notes" *.zip *.zip.sha256
