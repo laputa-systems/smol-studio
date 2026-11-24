@@ -8,6 +8,7 @@ use std::{
 #[derive(Default)]
 pub(super) struct Form {
     source: Source,
+    bookmark: String,
     pub plan: Option<Arc<Plan>>,
     pub selected: BTreeSet<String>,
     pub error: Option<String>,
@@ -42,6 +43,22 @@ impl DockerView {
             window = window.open(&mut open);
         }
         window.show(ctx, |ui| {
+            if form.source == Source::OrbStack {
+                ui.collapsing("Update a local bookmark", |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut form.bookmark)
+                        .hint_text("https://service.project.orb.local/path")
+                        .desired_width(f32::INFINITY));
+                    if !form.bookmark.is_empty() {
+                        match smol_studio::app_gateway::bookmark::migrate(form.bookmark.trim()) {
+                            Ok(url) => {
+                                ui.label(url.as_str());
+                                if ui.button("Copy Studio URL").clicked() { ctx.copy_text(url.to_string()); }
+                            }
+                            Err(error) => { ui.label(error); }
+                        }
+                    }
+                });
+            }
             ui.add_enabled_ui(!busy && form.imported.is_none(), |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Import from");

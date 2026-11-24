@@ -1,0 +1,3 @@
+Docker daemon architecture: aarch64
+orbstack linux/amd64 x86_64
+orbstack linux/arm64 aarch64

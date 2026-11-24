@@ -1,0 +1,28 @@
+M4 Max MacBook Pro, 36 GB, macOS 26.1, Rosetta installed.
+Studio 1.0.0 source changes in this commit, packaged Smol CLI and smolvm 1.36.1,
+Docker CLI 29.10.0, K3s v1.37.2+k3s1. Each desktop ran separately.
+Docker Desktop 4.56.0 with kubeadm v1.34.1. OrbStack 2.2.5 with v1.36.5+orb1.
+
+container-architectures.sh, one run per desktop:
+                    Docker daemon    linux/amd64    linux/arm64
+Smol Studio         aarch64          x86_64         aarch64
+Docker Desktop      aarch64          x86_64         aarch64
+OrbStack            aarch64          x86_64         aarch64
+
+local-kubernetes-image.sh built two revisions under one tag.
+Each build was followed by a fresh pod with imagePullPolicy=Never.
+The second pod must print revision 2 to pass the rebuild check.
+                                  Pod 1          Pod 2
+Studio, immediate tag             revision 1     revision 1 (failed)
+Studio, wait for exact digest     revision 1     revision 2
+Docker Desktop, immediate tag     revision 1     revision 2
+OrbStack, immediate tag           revision 1     revision 2
+
+Studio Deploy app created a Deployment pinned to the expected digest. The
+Kubernetes image list reported the same tag as Ready (studio-deploy-app.txt).
+
+Guest mac /usr/bin/uname -s over SSH: Darwin
+Bookmark input: http://api.dev.orb.local:8080/v1?q=1#log
+Bookmark output: https://p8080.api.dev.smol.localhost/v1?q=1#log
+
+The shared-workspace directory contains the command outputs.

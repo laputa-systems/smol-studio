@@ -106,12 +106,45 @@ fn main() -> eframe::Result {
         }
         Err(e) => eprintln!("{e}"),
     }
+    let mut wait_image = None;
+    let mut install_mac = None;
     let mut cluster_build = None;
     let mut prepare_containers = false;
     let mut relaunch = false;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--migrate-orbstack-url") => {
+                let input = args.next().and_then(|v| v.into_string().ok());
+                let Some(input) = input.filter(|_| std::env::args_os().count() == 3) else {
+                    eprintln!("Expected --migrate-orbstack-url URL");
+                    std::process::exit(2);
+                };
+                match smol_studio::app_gateway::bookmark::migrate(&input) {
+                    Ok(url) => println!("{url}"),
+                    Err(error) => {
+                        eprintln!("{error}");
+                        std::process::exit(1);
+                    }
+                }
+                return Ok(());
+            }
+            Some("--install-mac-command") => {
+                let Some(name) = args.next().and_then(|v| v.into_string().ok()) else {
+                    eprintln!("Expected --install-mac-command VM");
+                    std::process::exit(2);
+                };
+                install_mac = Some(name);
+            }
+            Some("--wait-for-kubernetes-image") => {
+                let cluster = args.next().and_then(|arg| arg.into_string().ok());
+                let image = args.next().and_then(|arg| arg.into_string().ok());
+                let (Some(cluster), Some(image)) = (cluster, image) else {
+                    eprintln!("Expected --wait-for-kubernetes-image CLUSTER IMAGE:TAG");
+                    std::process::exit(2);
+                };
+                wait_image = Some((cluster, image));
+            }
             Some("--build-for-kubernetes") => {
                 let name = args.next().and_then(|arg| arg.into_string().ok());
                 let tag = args.next().and_then(|arg| arg.into_string().ok());
@@ -126,7 +159,7 @@ fn main() -> eframe::Result {
             Some("--cli") => runtime.executable = path_argument(&mut args, "--cli"),
             Some("--help" | "-h") => {
                 println!(
-                    "Smol Studio\n\nUsage: smol-studio [--cli PATH] [--prepare-containers]\n       smol-studio [--cli PATH] --build-for-kubernetes CLUSTER IMAGE:TAG FOLDER\n       smol-studio --mcp\n\nThe Smol CLI is found beside Studio, on PATH, or through SMOL_STUDIO_CLI.\nAgent tools connect to the open desktop through MCP stdio.\nClosing Studio leaves machines running."
+                    "Smol Studio\n\nUsage: smol-studio [--cli PATH] [--prepare-containers]\n       smol-studio [--cli PATH] --build-for-kubernetes CLUSTER IMAGE:TAG FOLDER\n       smol-studio [--cli PATH] --wait-for-kubernetes-image CLUSTER IMAGE:TAG\n       smol-studio [--cli PATH] --install-mac-command VM\n       smol-studio --migrate-orbstack-url URL\n       smol-studio --mcp\n\nThe Smol CLI is found beside Studio, on PATH, or through SMOL_STUDIO_CLI.\nAgent tools connect to the open desktop through MCP stdio.\nClosing Studio leaves machines running."
                 );
                 #[cfg(target_os = "linux")]
                 println!(
@@ -143,6 +176,39 @@ fn main() -> eframe::Result {
                 std::process::exit(2);
             }
         }
+    }
+    if let Some((cluster, tag)) = wait_image {
+        if install_mac.is_some() || cluster_build.is_some() || prepare_containers || relaunch {
+            eprintln!("Choose one Studio operation.");
+            std::process::exit(2);
+        }
+        match smol_studio::kubernetes::wait_for_image(
+            &runtime,
+            &cluster,
+            &tag,
+            &std::sync::atomic::AtomicBool::new(false),
+        ) {
+            Ok(reference) => println!("{reference}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+    if let Some(name) = install_mac {
+        if cluster_build.is_some() || prepare_containers || relaunch {
+            eprintln!("Choose one Studio operation.");
+            std::process::exit(2);
+        }
+        if let Err(e) = smol_studio::machine_access::install_mac_command(&runtime, &name) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        println!(
+            "Installed /usr/local/bin/mac. Configure the guest SSH host smol-mac for your Mac account."
+        );
+        return Ok(());
     }
     if let Some((name, tag, folder)) = cluster_build {
         if prepare_containers || relaunch {

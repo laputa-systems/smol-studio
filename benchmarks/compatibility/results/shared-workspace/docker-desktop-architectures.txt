@@ -1,0 +1,3 @@
+Docker daemon architecture: aarch64
+desktop-linux linux/amd64 x86_64
+desktop-linux linux/arm64 aarch64

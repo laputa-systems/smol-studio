@@ -1,0 +1,17 @@
+#!/bin/sh
+# OpenSSH passes a single string to the remote login shell. Quote each argument
+# independently, including empty arguments and embedded quotes or newlines.
+if [ "$#" -eq 0 ]; then
+    exec ssh -o StrictHostKeyChecking=yes smol-mac
+fi
+command=
+for arg do
+    command="$command '"
+    while :; do
+        case $arg in
+            *"'"*) command="$command${arg%%"'"*}'\\''"; arg=${arg#*"'"} ;;
+            *) command="$command$arg'"; break ;;
+        esac
+    done
+done
+exec ssh -o StrictHostKeyChecking=yes smol-mac "$command"

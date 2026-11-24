@@ -13,7 +13,7 @@
 
 ## Reproduce
 
-Each report includes the workload, versions, and reproduction steps. The ten-minute power and desktop filesystem comparisons ran on the M4 Max only. [M1 reproduction steps](m1-mini/README.md#reproduce)
+The host runners use Bash. The filesystem, HTTP, and historical API workloads run Python inside their test containers. The ten-minute power and desktop filesystem comparisons ran on the M4 Max only. [M1 reproduction steps](m1-mini/README.md#reproduce)
 
 To recompute the published M4 Max HTTP and hash medians for all three desktops, run this from the repository root with Bash and jq.
 

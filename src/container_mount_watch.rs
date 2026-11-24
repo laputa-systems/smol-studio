@@ -26,7 +26,11 @@ fn lock(socket: &Path) -> io::Result<fs::File> {
         .open(socket.with_file_name("studio-bind-watch.lock"))
 }
 
-pub(crate) fn ensure(socket: &Path, stop: &AtomicBool) -> Result<(), String> {
+pub(crate) fn ensure(
+    runtime: &crate::runtime::Runtime,
+    socket: &Path,
+    stop: &AtomicBool,
+) -> Result<(), String> {
     let check = lock(socket).map_err(|e| e.to_string())?;
     match check.try_lock_exclusive() {
         Ok(()) => FileExt::unlock(&check).map_err(|e| e.to_string())?,
@@ -34,6 +38,10 @@ pub(crate) fn ensure(socket: &Path, stop: &AtomicBool) -> Result<(), String> {
         Err(e) => return Err(e.to_string()),
     }
     let mut cmd = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    cmd.env("SMOL_STUDIO_CLI", &runtime.executable);
+    if let Some(dir) = &runtime.state_dir {
+        cmd.env("SMOLVM_DATA_DIR", dir);
+    }
     #[cfg(not(test))]
     cmd.arg("--watch-container-mounts").arg(socket);
     #[cfg(test)]
@@ -190,7 +198,7 @@ fn notify_guest(socket: &Path, pending: &BTreeMap<PathBuf, u32>) -> io::Result<(
 
 async fn watch_mounts(socket: &Path) -> io::Result<()> {
     let client = Client::new(socket.to_owned())?;
-    let mut events = client.events().await?;
+    let mut events = client.workspace_events().await?;
     let (tx, mut rx) = tokio::sync::mpsc::channel::<notify::Result<Event>>(256);
     let home = directories::BaseDirs::new()
         .ok_or_else(|| io::Error::other("Missing home directory"))?
@@ -211,11 +219,17 @@ async fn watch_mounts(socket: &Path) -> io::Result<()> {
         Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
         Err(e) => return Err(e),
     }
+    let publisher = crate::container_image_feed::Publisher::start(
+        socket.to_owned(),
+        crate::runtime::Runtime::discover(),
+    );
     let result: io::Result<()> = async {
         loop {
             tokio::select! {
                 event = events.next() => {
-                    if event?.mounts_changed() {
+                    let event = event?;
+                    if event.images_changed() { publisher.changed(); }
+                    if event.mounts_changed() {
                         watches.refresh(&client).await?;
                     }
                 }

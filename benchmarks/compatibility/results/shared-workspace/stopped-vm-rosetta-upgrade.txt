@@ -1,0 +1,21 @@
+Created machine: legacy-arm
+  CPUs: 4, Memory: 8192 MiB
+
+Use 'smolvm machine start --name legacy-arm' to start the machine
+Then use 'smolvm machine exec --name legacy-arm -- <command>' to run commands
+Starting machine 'legacy-arm'...
+Pulling public.ecr.aws/docker/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab...
+Pulling image public.ecr.aws/docker/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab...Pulling image public.ecr.aws/docker/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab... done.
+Machine 'legacy-arm' running (PID: 79801)
+aarch64
+Stopping machine 'legacy-arm'...
+Stopped machine: legacy-arm
+Updated machine 'legacy-arm':
+  rosetta: enabled
+
+Start with: smolvm machine start --name legacy-arm
+Starting machine 'legacy-arm'...
+Machine 'legacy-arm' running (PID: 79823)
+aarch64
+Stopping machine 'legacy-arm'...
+Stopped machine: legacy-arm

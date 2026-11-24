@@ -1,0 +1,77 @@
+#0 building with "smol" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 199B done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for public.ecr.aws/docker/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+#2 DONE 0.3s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [internal] load build context
+#4 transferring context: 45B done
+#4 DONE 0.0s
+
+#5 [1/2] FROM public.ecr.aws/docker/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+#5 resolve public.ecr.aws/docker/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab done
+#5 extracting sha256:26089ff12bb135aa8812e1bf486b799444fdf6cac9f60bf694ac523fbb8ad19a 0.0s done
+#5 DONE 0.1s
+
+#6 [2/2] COPY payload /payload
+#6 DONE 0.0s
+
+#7 exporting to image
+#7 exporting layers 0.0s done
+#7 exporting manifest sha256:efd5574fd89f17f6b832d2edfeec179a705c461cb64fd1fb0d2ca289b0d89e74 done
+#7 exporting config sha256:16bb420897bca03903719e0d1ee2c1e7c764fdd02a52fd1840aa8dc4c4224378 done
+#7 exporting attestation manifest sha256:febc20f8e2523459866bb5381d3ba4fecae46ed4ab9f28c0fd766bff8ce26ccb done
+#7 exporting manifest list sha256:aa4b17c4dc80c55f875ad375b59f239ee5d64eb3280e39165fa88bdb96564e3c done
+#7 naming to docker.io/example/studio-image-1795543381-72955:dev done
+#7 unpacking to docker.io/example/studio-image-1795543381-72955:dev done
+#7 DONE 0.0s
+
+View build details: docker-desktop://dashboard/build/smol/smol/z71ohfksn6jli3p3vms6tv4gf
+pod/studio-image-1795543381-72955-1 created
+pod/studio-image-1795543381-72955-1 condition met
+smol pod 1 returned revision 1
+#0 building with "smol" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 199B done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for public.ecr.aws/docker/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+#2 DONE 0.0s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [internal] load build context
+#4 transferring context: 45B done
+#4 DONE 0.0s
+
+#5 [1/2] FROM public.ecr.aws/docker/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+#5 resolve public.ecr.aws/docker/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab done
+#5 CACHED
+
+#6 [2/2] COPY payload /payload
+#6 DONE 0.0s
+
+#7 exporting to image
+#7 exporting layers 0.0s done
+#7 exporting manifest sha256:901a7fff9ede8387bd2f1725bd854ac7578db98f68405bac8b63ac1abf0b5c9f done
+#7 exporting config sha256:088afcf0f75b0fb4770c9a3e9732b06cc9c70ef8d61b9addf199f47ca6d35c00 done
+#7 exporting attestation manifest sha256:6fcc7c050973efd5fd357b3e291579cd20e9154afc49f0f1c85343a9b466a6dd done
+#7 exporting manifest list sha256:7805b8145eb5a7051c2c58d942c5b9944b565e0d75ad9e792ce96811f5bae678 done
+#7 naming to docker.io/example/studio-image-1795543381-72955:dev done
+#7 unpacking to docker.io/example/studio-image-1795543381-72955:dev done
+#7 DONE 0.0s
+
+View build details: docker-desktop://dashboard/build/smol/smol/jna5nn7th6n3smmi91850o39o
+pod/studio-image-1795543381-72955-2 created
+pod/studio-image-1795543381-72955-2 condition met
+smol pod 2 returned revision 1

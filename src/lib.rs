@@ -41,6 +41,8 @@ pub mod network;
 pub mod event_watch;
 
 #[cfg(unix)]
+mod container_image_feed;
+#[cfg(unix)]
 pub mod container_mount_watch;
 pub mod docker_connection;
 mod shared_containers;

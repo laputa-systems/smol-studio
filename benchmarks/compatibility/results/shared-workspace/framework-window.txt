@@ -1,0 +1,4 @@
+[17:54:45.652959]  -> xdg_toplevel#30.set_title("Smol Studio")
+[17:54:46.087365]  -> wl_surface#33.attach(wl_buffer#90, 0, 0)
+PRETTY_NAME="EndeavourOS"
+7.2.14-arch1-1 x86_64

@@ -314,6 +314,13 @@ pub(crate) fn detail(
     if !details.cluster.ready() {
         return Ok(details);
     }
+    #[cfg(unix)]
+    if let Some(images) = details.local_images.as_mut()
+        && images.mode == ImageMode::Automatic
+        && let Err(error) = add_shared_images(runtime, &details.cluster, images, cancel)
+    {
+        details.images_error = Some(error);
+    }
     let resources = kubectl(
         runtime,
         name,
@@ -578,6 +585,227 @@ pub fn build_for_cluster(
     import_archive(runtime, name, archive.path(), cancel)
 }
 
+fn shared_endpoint(cancel: &AtomicBool) -> Option<String> {
+    let connection = crate::docker_connection::check(cancel);
+    (connection.state == crate::docker_connection::State::Ready && connection.shared_vm)
+        .then_some(connection.endpoint)
+        .flatten()
+}
+
+#[cfg(unix)]
+fn add_shared_images(
+    runtime: &Runtime,
+    cluster: &Cluster,
+    images: &mut LocalImages,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let Some(endpoint) = shared_endpoint(cancel) else {
+        return Ok(());
+    };
+    let inventory = crate::container_image_feed::tagged_images(&endpoint, cancel)?;
+    if inventory.is_empty() {
+        return Ok(());
+    }
+    let mut cmd = runtime.engine_command(&[
+        "machine",
+        "exec",
+        "--name",
+        &cluster.machine,
+        "--",
+        "env",
+        "K3S_DATA_DIR=/workspace/.smol/kubernetes/data",
+        "/workspace/.smol/kubernetes/k3s",
+        "crictl",
+        "images",
+        "-o",
+        "json",
+    ])?;
+    let doc: Value = decode(&capture(
+        &mut cmd,
+        Duration::from_secs(15),
+        4 << 20,
+        cancel,
+    )?)?;
+    let rows = doc["images"]
+        .as_array()
+        .ok_or("Invalid Kubernetes image inventory.")?;
+    let mut ready = std::collections::BTreeSet::new();
+    for row in rows {
+        for tag in row["repoTags"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            let tag = tag.strip_prefix("docker.io/").unwrap_or(tag);
+            for reference in row["repoDigests"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                if let Some((_, digest)) = reference.rsplit_once('@') {
+                    ready.insert((tag, digest));
+                }
+            }
+        }
+    }
+    let mut by_tag: BTreeMap<_, _> = images
+        .images
+        .drain(..)
+        .map(|row| (row.tag.clone(), row))
+        .collect();
+    for (id, tags) in inventory {
+        for tag in tags {
+            let short = tag.strip_prefix("docker.io/").unwrap_or(&tag);
+            let normalized = if short.contains('/') {
+                short.to_owned()
+            } else {
+                format!("library/{short}")
+            };
+            let state = if ready.contains(&(normalized.as_str(), id.as_str())) {
+                ImageState::Ready
+            } else {
+                ImageState::Importing
+            };
+            by_tag.insert(
+                tag.clone(),
+                LocalImage {
+                    tag,
+                    id: id.clone(),
+                    state,
+                },
+            );
+        }
+    }
+    images.images = by_tag.into_values().collect();
+    Ok(())
+}
+
+/// Resolve a tag against Studio's verified shared daemon. Kubernetes must see
+/// that same descriptor before a deployment can safely reuse a mutable tag.
+fn shared_descriptor(reference: &str, cancel: &AtomicBool) -> Result<Option<String>, String> {
+    crate::storage::validate_reference(reference)?;
+    let Some(endpoint) = shared_endpoint(cancel) else {
+        return Ok(None);
+    };
+    let out = crate::runtime::capture_process(
+        crate::docker_cli::command().args([
+            "--host",
+            &endpoint,
+            "image",
+            "inspect",
+            "--format",
+            "{{json .Descriptor}}",
+            reference,
+        ]),
+        Duration::from_secs(15),
+        64 << 10,
+        cancel,
+    )?;
+    if !out.success {
+        let detail = String::from_utf8_lossy(&out.stderr);
+        if detail.contains("No such image") || detail.contains("No such object") {
+            return Ok(None);
+        }
+        return Err(detail.trim().into());
+    }
+    let descriptor: Value = decode(&out.stdout)?;
+    let digest = descriptor["digest"]
+        .as_str()
+        .ok_or("Docker did not return an image descriptor.")?;
+    crate::storage::validate_image_id(digest)?;
+    Ok(Some(digest.to_owned()))
+}
+
+fn cluster_image_reference(
+    runtime: &Runtime,
+    name: &str,
+    tag: &str,
+    digest: &str,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    cluster_name(name)?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(120);
+    let cluster = loop {
+        let cluster: Cluster = decode(&run(
+            runtime,
+            args(&["kubernetes", "status", name]),
+            Duration::from_secs(30),
+            cancel,
+        )?)?;
+        check_cluster(&cluster)?;
+        if cluster.name != name {
+            return Err("The runtime returned a different cluster.".into());
+        }
+        if cluster.ready() {
+            break cluster;
+        }
+        if !matches!(cluster.phase.as_str(), "starting" | "running")
+            || std::time::Instant::now() >= deadline
+        {
+            return Err(format!(
+                "Cluster {name} is {}. Start it and wait for Ready.",
+                cluster.phase
+            ));
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    };
+    let repository = tag.split('@').next().unwrap_or(tag);
+    let repository = match repository.rsplit_once(':') {
+        Some((name, suffix)) if !suffix.contains('/') => name,
+        _ => repository,
+    };
+    let reference = format!("{repository}@{digest}");
+    // Read the guest CRI directly. Node.status.images is a delayed, truncated list.
+    loop {
+        let mut cmd = runtime.engine_command(&[
+            "machine",
+            "exec",
+            "--name",
+            &cluster.machine,
+            "--",
+            "env",
+            "K3S_DATA_DIR=/workspace/.smol/kubernetes/data",
+            "/workspace/.smol/kubernetes/k3s",
+            "crictl",
+            "inspecti",
+            "-o",
+            "go-template",
+            "--template",
+            "{{.status.id}}",
+            &reference,
+        ])?;
+        let result =
+            crate::runtime::capture_process(&mut cmd, Duration::from_secs(15), 64 << 10, cancel)?;
+        if result.success {
+            crate::storage::validate_image_id(String::from_utf8_lossy(&result.stdout).trim())?;
+            return Ok(reference);
+        }
+        let error = String::from_utf8_lossy(&result.stderr);
+        if !error.contains("no such image") {
+            return Err(format!("Cannot check the cluster image: {}", error.trim()));
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(format!(
+                "Cluster {name} has not loaded {tag} at {digest}. Check the shared workspace or use Build for Kubernetes."
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+}
+
+pub fn wait_for_image(
+    runtime: &Runtime,
+    name: &str,
+    tag: &str,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    let digest = shared_descriptor(tag, cancel)?
+        .ok_or("The image must be tagged in Studio’s shared Docker workspace.")?;
+    cluster_image_reference(runtime, name, tag, &digest, cancel)
+}
+
 pub fn execute(runtime: &Runtime, action: &Action, cancel: &AtomicBool) -> Result<Output, String> {
     let mut timeout = Duration::from_secs(60);
     let argv = match action {
@@ -651,6 +879,16 @@ pub fn execute(runtime: &Runtime, action: &Action, cancel: &AtomicBool) -> Resul
         } => {
             cluster_name(app)?;
             crate::storage::validate_reference(image)?;
+            let pinned = if image.contains('@') {
+                None
+            } else if let Some(digest) = shared_descriptor(image, cancel)? {
+                Some(cluster_image_reference(
+                    runtime, cluster, image, &digest, cancel,
+                )?)
+            } else {
+                None
+            };
+            let image = pinned.as_deref().unwrap_or(image);
             kubectl(
                 runtime,
                 cluster,
@@ -857,4 +1095,51 @@ esac
         }
         assert!(resource_name("my-pod-42").is_ok());
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+#[ignore = "requires an owned running cluster and a tagged image in the matching shared workspace"]
+fn live_deploy_pins_shared_build_and_reports_it_ready() {
+    let cluster = std::env::var("SMOL_STUDIO_TEST_CLUSTER").unwrap();
+    let tag = std::env::var("SMOL_STUDIO_TEST_IMAGE").unwrap();
+    let runtime = Runtime::discover();
+    let cancel = AtomicBool::new(false);
+    let app = format!("studio-deploy-test-{}", std::process::id());
+    execute(
+        &runtime,
+        &Action::Deploy {
+            cluster: cluster.clone(),
+            app: app.clone(),
+            image: tag.clone(),
+        },
+        &cancel,
+    )
+    .unwrap();
+    let observed = kubectl(
+        &runtime,
+        &cluster,
+        &[
+            "get",
+            "deployment",
+            &app,
+            "-o",
+            "jsonpath={.spec.template.spec.containers[0].image}",
+        ],
+        &cancel,
+    );
+    let snapshot = detail(&runtime, &cluster, &cancel);
+    kubectl(&runtime, &cluster, &["delete", "deployment", &app], &cancel).unwrap();
+    let expected = wait_for_image(&runtime, &cluster, &tag, &cancel).unwrap();
+    assert_eq!(String::from_utf8(observed.unwrap()).unwrap(), expected);
+    let details = snapshot.unwrap();
+    assert!(details.images_error.is_none(), "{:?}", details.images_error);
+    assert!(
+        details
+            .local_images
+            .unwrap()
+            .images
+            .iter()
+            .any(|image| image.tag == tag && image.state == ImageState::Ready)
+    );
 }

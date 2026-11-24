@@ -61,6 +61,13 @@ struct Actor {
     id: String,
 }
 impl Event {
+    pub(crate) fn images_changed(&self) -> bool {
+        self.kind == "image"
+            && matches!(
+                self.action.as_str(),
+                "create" | "tag" | "untag" | "delete" | "pull" | "load" | "import" | "commit"
+            )
+    }
     pub(crate) fn mounts_changed(&self) -> bool {
         self.kind == "container"
             && matches!(self.action.as_str(), "create" | "start" | "die" | "destroy")
@@ -131,9 +138,17 @@ impl Client {
     /// Subscribe before taking the first inventory snapshot. Reconnects take
     /// a fresh snapshot instead of relying on retained event history.
     pub(crate) async fn events(&self) -> io::Result<Events> {
+        self.subscribe("/events?smol_apps=true&filters=%7B%22type%22%3A%5B%22container%22%5D%7D")
+            .await
+    }
+    pub(crate) async fn workspace_events(&self) -> io::Result<Events> {
+        self.subscribe("/events?filters=%7B%22type%22%3A%5B%22container%22%2C%22image%22%5D%7D")
+            .await
+    }
+    async fn subscribe(&self, uri: &str) -> io::Result<Events> {
         tokio::time::timeout(Duration::from_secs(6), async {
             let request = Request::builder()
-                .uri("/events?smol_apps=true&filters=%7B%22type%22%3A%5B%22container%22%5D%7D")
+                .uri(uri)
                 .header(header::HOST, "smol.local")
                 .body(Empty::new())
                 .map_err(io::Error::other)?;

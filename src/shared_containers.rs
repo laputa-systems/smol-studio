@@ -82,6 +82,8 @@ pub(crate) fn prepare(
     let machines: Vec<Machine> = serde_json::from_slice(&inventory)
         .map_err(|e| format!("Cannot read the local machine inventory: {e}"))?;
     let machine = machines.iter().find(|m| m.name == NAME);
+    let rosetta = cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        && Path::new("/Library/Apple/usr/libexec/oah/RosettaLinux/rosetta").is_file();
     if let Some(machine) = machine {
         if !owns(machine) {
             return Err(format!(
@@ -102,42 +104,49 @@ pub(crate) fn prepare(
         let mut system = sysinfo::System::new();
         system.refresh_memory_specifics(sysinfo::MemoryRefreshKind::nothing().with_ram());
         let memory_mib = (system.total_memory() / (2 * 1024 * 1024)).clamp(256, 4096);
-        run(
-            &[
-                "machine",
-                "create",
-                "--name",
-                NAME,
-                "--label",
-                &format!("{LABEL}=1"),
-                "--image",
-                IMAGE,
-                "--net",
-                "--net-backend",
-                "virtio-net",
-                "--auto-ports",
-                "--docker-socket",
-                "--cpus",
-                &crate::model::NewMachine::local_cpu_limit()
-                    .min(4)
-                    .to_string(),
-                "--mem",
-                &memory_mib.to_string(),
-                "--storage",
-                "64",
-                "-v",
-                "/var/lib/docker",
-                "-v",
-                "/var/lib/containerd",
-                "-v",
-                &format!("{home}:{home}"),
-                "--",
-                "dockerd-entrypoint.sh",
-                "dockerd",
-                "--host=unix:///var/run/docker.sock",
-            ],
-            120,
-        )?;
+        let label = format!("{LABEL}=1");
+        let cpus = crate::model::NewMachine::local_cpu_limit()
+            .min(4)
+            .to_string();
+        let memory = memory_mib.to_string();
+        let mount = format!("{home}:{home}");
+        let mut args = vec![
+            "machine",
+            "create",
+            "--name",
+            NAME,
+            "--label",
+            &label,
+            "--image",
+            IMAGE,
+            "--net",
+            "--net-backend",
+            "virtio-net",
+            "--auto-ports",
+            "--docker-socket",
+            "--cpus",
+            &cpus,
+            "--mem",
+            &memory,
+            "--storage",
+            "64",
+            "-v",
+            "/var/lib/docker",
+            "-v",
+            "/var/lib/containerd",
+            "-v",
+            &mount,
+        ];
+        if rosetta {
+            args.extend(["--rosetta", "--oci-platform", "linux/arm64"]);
+        }
+        args.extend([
+            "--",
+            "dockerd-entrypoint.sh",
+            "dockerd",
+            "--host=unix:///var/run/docker.sock",
+        ]);
+        run(&args, 120)?;
     }
     let dir = run(&["machine", "data-dir", "--name", NAME], 15)?;
     let dir = std::str::from_utf8(&dir)
@@ -149,6 +158,9 @@ pub(crate) fn prepare(
     let endpoint = format!("unix://{dir}/docker.sock");
     if existing.is_some_and(|e| e != endpoint) {
         return Err("The selected runtime does not own this container workspace.".into());
+    }
+    if machine.is_some_and(|m| m.state == "stopped") && rosetta {
+        run(&["machine", "update", "--name", NAME, "--rosetta"], 30)?;
     }
     if !machine.is_some_and(|m| m.state == "running") {
         // The engine otherwise snapshots the entire home tree before guest boot.

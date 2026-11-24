@@ -2,6 +2,7 @@
 //! trust, open privileged ports, or start an independent service.
 
 pub mod access;
+pub mod bookmark;
 pub mod certificates;
 #[cfg(all(unix, any(target_os = "macos", test)))]
 pub mod desktop;

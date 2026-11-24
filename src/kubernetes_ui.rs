@@ -1237,6 +1237,9 @@ fn local_images_ui(ui: &mut egui::Ui, details: &Details, fresh: bool) {
         }
         return;
     };
+    if let Some(error) = &details.images_error {
+        ui.label(error);
+    }
     let ready = snapshot
         .images
         .iter()
@@ -1258,9 +1261,9 @@ fn local_images_ui(ui: &mut egui::Ui, details: &Details, fresh: bool) {
             if !fresh { ui.label("Showing the last image snapshot."); }
             match snapshot.mode {
                 ImageMode::Automatic => {
-                    ui.label("Build a local image and load it into this cluster:");
+                    ui.label("Tagged builds from the shared Docker workspace sync automatically. Deploy app waits for the matching build.");
                     ui.horizontal_wrapped(|ui| {
-                        let command = format!("smol-studio --build-for-kubernetes {} my-app:dev .", details.cluster.name);
+                        let command = "docker --context smol build -t my-app:dev .".to_owned();
                         ui.code(&command);
                         if ui.small_button("Copy").clicked() { ui.ctx().copy_text(command); }
                     });

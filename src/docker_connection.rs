@@ -220,7 +220,7 @@ pub fn prepare(
             .as_deref()
             .and_then(|v| v.strip_prefix("unix://"))
             .ok_or("Invalid shared container socket.")?;
-        crate::container_mount_watch::ensure(Path::new(socket), shutdown)?;
+        crate::container_mount_watch::ensure(runtime, Path::new(socket), shutdown)?;
     }
     Ok(connection)
 }
@@ -431,6 +431,7 @@ case "$*" in
     else echo '[]'; fi ;;
   'machine create --name smol-studio-containers '*)
     echo created > "$root/machine"; echo create >> "$root/changes" ;;
+  'machine update --name smol-studio-containers --rosetta') test "$(cat "$root/machine")" = stopped ;;
   'machine start --name smol-studio-containers')
     echo running > "$root/machine"; echo start >> "$root/changes" ;;
   'machine data-dir --name smol-studio-containers') echo "$root/shared" ;;

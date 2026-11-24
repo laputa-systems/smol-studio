@@ -1,0 +1,21 @@
+Docker daemon architecture: aarch64
+Unable to find image 'public.ecr.aws/docker/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab' locally
+public.ecr.aws/docker/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab: Pulling from docker/library/alpine
+871d48e9bf6b: Pulling fs layer
+871d48e9bf6b: Download complete
+55971c3da804: Download complete
+3544a6103257: Download complete
+871d48e9bf6b: Pull complete
+Digest: sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+Status: Downloaded newer image for public.ecr.aws/docker/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+smol linux/amd64 x86_64
+Unable to find image 'public.ecr.aws/docker/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab' locally
+public.ecr.aws/docker/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab: Pulling from docker/library/alpine
+26089ff12bb1: Pulling fs layer
+26089ff12bb1: Download complete
+40a5ef3f0b2d: Download complete
+5c0fef94180a: Download complete
+26089ff12bb1: Pull complete
+Digest: sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+Status: Image is up to date for public.ecr.aws/docker/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+smol linux/arm64 aarch64

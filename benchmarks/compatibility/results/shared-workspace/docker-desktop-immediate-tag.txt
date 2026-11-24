@@ -1,0 +1,77 @@
+serviceaccount/default condition met
+#0 building with "desktop-linux" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 199B done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for public.ecr.aws/docker/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+#2 DONE 0.2s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [internal] load build context
+#4 transferring context: 45B done
+#4 DONE 0.0s
+
+#5 [1/2] FROM public.ecr.aws/docker/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+#5 resolve public.ecr.aws/docker/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab 0.0s done
+#5 DONE 0.0s
+
+#6 [2/2] COPY payload /payload
+#6 CACHED
+
+#7 exporting to image
+#7 exporting layers done
+#7 exporting manifest sha256:2d8434a612292d909d38449e25543a7bb0f1e1a80d34acb614717e640523f0c3 done
+#7 exporting config sha256:c513b76f893787c865b3266ae685a240f905d20d15b15d2e3325404ba44b8035 done
+#7 exporting attestation manifest sha256:2664f3a7f0cf3b4bcf2b1122e9b34765ad77890711710814e5139becef1a5fa6 done
+#7 exporting manifest list sha256:b3df85b4ee4ac7d6a851c8d479f36aa8961db1f4b17ea39a7eea75f2ed2f33f5 done
+#7 naming to docker.io/example/studio-image-1795543658-78326:dev done
+#7 unpacking to docker.io/example/studio-image-1795543658-78326:dev done
+#7 DONE 0.1s
+
+View build details: docker-desktop://dashboard/build/desktop-linux/desktop-linux/u0osnqq3sywqk8rtu7tgm44yr
+pod/studio-image-1795543658-78326-1 created
+pod/studio-image-1795543658-78326-1 condition met
+desktop-linux pod 1 returned revision 1
+#0 building with "desktop-linux" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 199B done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for public.ecr.aws/docker/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+#2 DONE 0.0s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [internal] load build context
+#4 transferring context: 45B done
+#4 DONE 0.0s
+
+#5 [1/2] FROM public.ecr.aws/docker/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+#5 resolve public.ecr.aws/docker/library/alpine@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab done
+#5 CACHED
+
+#6 [2/2] COPY payload /payload
+#6 DONE 0.0s
+
+#7 exporting to image
+#7 exporting layers 0.0s done
+#7 exporting manifest sha256:5b8d79e610f37b5e75a56696e3f475106c7b73e5bc9ebb9b23bcbf9b5820f8d8 done
+#7 exporting config sha256:dd4c63400b117d62e3ded2ce07d7e9ddd91e0eb856dd816b9f81fc16497d9578 done
+#7 exporting attestation manifest sha256:a904a7bfe2bab2fdc99e9671315488076301ce4a55195c21323bacb3cd70749e done
+#7 exporting manifest list sha256:a1a596d97572987662a31f1210e3f3d157b043aec62d1a1b92975890516d7eca done
+#7 naming to docker.io/example/studio-image-1795543658-78326:dev done
+#7 unpacking to docker.io/example/studio-image-1795543658-78326:dev done
+#7 DONE 0.1s
+
+View build details: docker-desktop://dashboard/build/desktop-linux/desktop-linux/ww1zrn4vn6bq38ftjl7lo26bu
+pod/studio-image-1795543658-78326-2 created
+pod/studio-image-1795543658-78326-2 condition met
+desktop-linux pod 2 returned revision 2

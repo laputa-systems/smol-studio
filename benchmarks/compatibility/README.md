@@ -19,12 +19,14 @@ bash benchmarks/compatibility/run.sh orbstack
 
 ## Differences when switching from OrbStack
 
-| Workflow | Smol Studio 1.0.0 | OrbStack on macOS |
+| Workflow | Studio from this checkout | OrbStack on macOS |
 | --- | --- | --- |
-| Run an Intel image on Apple Silicon | Enable Rosetta in a dedicated local VM. The default shared Docker workspace runs ARM64 images. | The Docker engine can run Intel images with Rosetta. [Container docs](https://docs.orbstack.dev/docker/) |
-| Use a local image in Kubernetes | Build for the target cluster or import the image into it. | The cluster can use locally built Docker images immediately. [Kubernetes docs](https://docs.orbstack.dev/kubernetes/) |
-| Run a Mac command from a Linux VM | Use SSH with Remote Login and an authorized key. | Prefix the command with `mac`. [Command docs](https://docs.orbstack.dev/machines/commands) |
-| Open a local web service by name | Studio’s local gateway uses `*.smol.localhost`. Update bookmarks that use OrbStack names. | Compose services use `service.project.orb.local`. [Domain docs](https://docs.orbstack.dev/docker/domains) |
+| Intel containers on Apple Silicon | The shared Docker workspace runs ARM64 and Intel images when Rosetta is installed. | Both architectures run in the Docker workspace. [Containers](https://docs.orbstack.dev/docker/) |
+| Local Docker builds in Kubernetes | Tagged images sync in the background. **Deploy app** waits for the exact build. A raw pod using a just-rebuilt tag can start the previous image. | A pod started immediately after a rebuild ran the new image in our test. [Kubernetes](https://docs.orbstack.dev/kubernetes/) |
+| Mac commands from Linux | Install the guest `mac` command and configure SSH to a Mac account with Remote Login. | The guest includes `mac`. [Commands](https://docs.orbstack.dev/machines/commands) |
+| Local web bookmarks | **Import containers → OrbStack → Update a local bookmark** converts the URL to `*.smol.localhost`. Copy it into your browser bookmark. | Compose addresses use `service.project.orb.local`. [Domains](https://docs.orbstack.dev/docker/domains) |
+
+Existing Studio installations need to restart their shared workspace once to pick up the updated image publisher. The checks in this section use the updated Studio source with the 1.0.0 package’s runtime and clients. The older package results are [recorded separately](results/native-workflows.txt).
 
 ## Move a Compose project with database records
 
@@ -54,39 +56,49 @@ We repeated the project migration from Docker Desktop and checked the rebuilt ap
 
 ## Run an Intel Linux image on Apple Silicon
 
-On an Apple Silicon Mac with Rosetta installed, open **Machines → New machine → On this computer**, choose an image that publishes an amd64 variant and enable **Run Intel Linux binaries (Rosetta)**. Create and start the machine. In an Alpine guest, run `apk --print-arch`. The live test created the VM through Studio’s machine-creation code, started it, and observed `x86_64` from inside the guest. [Live Rosetta test](../../src/runtime.rs)
+Install Rosetta on the Mac and run `smol-studio --prepare-containers`. Existing shared workspaces pick up Rosetta the next time Studio starts the stopped VM. Save running work before stopping it. The Docker daemon stays ARM64.
 
-The default shared Docker workspace in Studio 1.0.0 starts without Rosetta. On the same M4 Max, it pulled the amd64 Alpine image successfully, then returned `exec format error` when starting the container. [Recorded commands and output](results/native-workflows.txt)
+```sh
+docker --context smol run --rm --platform linux/amd64 alpine uname -m
+# x86_64
+```
+
+We also ran the ARM64 variant and checked the daemon architecture on Studio, Docker Desktop, and OrbStack. [Pinned test](container-architectures.sh) · [M4 Max results](results/workspace-compatibility.txt)
 
 ## Run a Mac command from Linux
 
-Use SSH from a network-enabled VM to a Mac account that allows Remote Login. Install the OpenSSH client in the guest, authorize that VM’s public key on the Mac, and verify the Mac’s SSH host key. From Linux, run the command with your Mac’s username and reachable hostname or IP.
+Enable Remote Login for your Mac account. In the VM, install an OpenSSH client and configure a host named `smol-mac` in `~/.ssh/config` with your Mac’s reachable hostname and username. Authorize the guest’s public key on the Mac, then run `ssh smol-mac` in the guest and verify the host fingerprint. Install the shortcut from the host.
 
 ```sh
-ssh your-user@your-mac /usr/bin/uname -s
+smol-studio --install-mac-command dev
+smol machine exec --name dev -- mac /usr/bin/uname -s
 # Darwin
-ssh your-user@your-mac /usr/bin/sw_vers -productVersion
-# 26.1 on the test Mac
 ```
-
-Our test used a temporary SSH service and a VM-specific key restricted to these two commands. A VM can run only the commands its Mac account and authorized key permit.
 
 ## Build an image for a Kubernetes pod
 
-With Studio’s shell tools on your PATH and the container workspace ready, run these commands from the repository root. In Studio, open **Kubernetes → New cluster**, name it `dev`, and choose **Create cluster**. Once it is ready, build and run the test image. You can also create the cluster from the terminal with `smol kubernetes create dev`. Studio builds the image with Buildx and loads it into the cluster. Use that tag in a pod with `imagePullPolicy: Never` to require the local image. A registry account and push are unnecessary.
+Build a tagged image with ordinary Docker in the shared workspace. While a local cluster is configured, Studio keeps an archive of each tagged image for Kubernetes. **Kubernetes → Deploy app** waits for the build and deploys it by digest.
+
+For a script that reuses a tag, have Studio print the exact reference when the cluster has it.
 
 ```sh
-smol-studio --build-for-kubernetes dev example/app:dev tests/fixtures/kubernetes-local-image
-smol kubernetes kubeconfig dev --output "$PWD/dev-kubeconfig"
-kubectl --kubeconfig "$PWD/dev-kubeconfig" run example --restart=Never \
-  --image=example/app:dev --image-pull-policy=Never
-kubectl --kubeconfig "$PWD/dev-kubeconfig" wait pod/example \
-  --for=jsonpath='{.status.phase}'=Succeeded --timeout=90s
-kubectl --kubeconfig "$PWD/dev-kubeconfig" logs example
-# COPY passed
+docker --context smol build -t example/app:dev tests/fixtures/kubernetes-local-image
+image=$(smol-studio --wait-for-kubernetes-image dev example/app:dev)
+kubectl --context smol-dev run example --restart=Never --image="$image" --image-pull-policy=Never
 ```
 
-The test built an image containing a known file, started a fresh pod with registry pulls disabled, waited for the pod to succeed, and checked its log for the file contents. After stopping and restarting the cluster, a second pod ran the same local image and returned the same contents. Ordinary Docker builds stay in the Docker engine until you import them or build for the cluster.
+Choose **Use dev in terminal** in Studio first. The [reproduction script](local-kubernetes-image.sh) builds twice under one tag and reads each pod’s output. Run it once per desktop with the matching cluster running.
+
+```sh
+bash benchmarks/compatibility/local-kubernetes-image.sh smol smol-dev
+STUDIO_CLUSTER=dev bash benchmarks/compatibility/local-kubernetes-image.sh smol smol-dev
+bash benchmarks/compatibility/local-kubernetes-image.sh desktop-linux docker-desktop
+bash benchmarks/compatibility/local-kubernetes-image.sh orbstack orbstack
+```
+
+## Linux desktop
+
+Studio 1.0.0 opened and rendered a Wayland window on a Framework Laptop 13 Pro (Intel Core Ultra Series 3) running EndeavourOS. This check covered desktop startup. [Window trace and kernel version](results/shared-workspace/framework-window.txt)
 
 ## Packaging the macOS build
 
