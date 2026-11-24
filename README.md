@@ -12,7 +12,7 @@
 
 **Smol Studio is a minimalist Docker Desktop replacement that used 61% less memory and 95% less CPU energy in our M4 Max idle tests.**
 
-Studio runs containers and Compose in a shared smolvm microVM on macOS and Linux. For local Kubernetes, create a cluster with `smol kubernetes create dev`. On Apple Silicon, dedicated Linux VMs can run x86-64 images with Rosetta. Coding agents can manage containers and VMs through the Docker and Smol CLIs.
+Studio runs containers and Compose in a shared smolvm microVM on macOS and Linux. Create a local cluster in **Kubernetes → New cluster**. On Apple Silicon, dedicated Linux VMs can run x86-64 images with Rosetta. Coding agents can manage containers and VMs through the Docker and Smol CLIs.
 
 ![Smol Studio with the local dev machine running and its Console showing the Linux guest kernel](assets/machine-console.png)
 

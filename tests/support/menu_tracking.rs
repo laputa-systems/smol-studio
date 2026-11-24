@@ -96,6 +96,7 @@ impl eframe::App for Probe {
             self.menu.workloads(Snapshot {
                 virtual_machines: vec![entry],
                 containers: vec![],
+                contexts: Default::default(),
             });
             let virtual_machines = d.menu.itemAtIndex(1).unwrap().submenu().unwrap();
             assert!(

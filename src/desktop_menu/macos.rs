@@ -197,6 +197,7 @@ pub struct DesktopMenu {
     enabled: Cell<Option<(bool, bool, bool)>>,
     virtual_machines: Retained<NSMenu>,
     containers: Retained<NSMenu>,
+    contexts: Retained<NSMenu>,
     workload_target: RefCell<Option<Retained<StudioMenuTarget>>>,
     workload_snapshot: RefCell<Snapshot>,
     workload_actions: RefCell<Vec<Action>>,
@@ -283,6 +284,7 @@ impl DesktopMenu {
             ("Home", "0", Key::Num0),
             (super::model::ACTIVITY_MONITOR_TITLE, "9", Key::Num9),
             ("Virtual Machines", "1", Key::Num1),
+            ("Kubernetes", "8", Key::Num8),
             ("Containers", "2", Key::Num2),
             ("Images", "4", Key::Num4),
             ("Volumes", "5", Key::Num5),
@@ -298,7 +300,7 @@ impl DesktopMenu {
             let entry = add(&view, title, key, Command::Key(code, false));
             if matches!(
                 code,
-                Key::Num0 | Key::Num1 | Key::Num3 | Key::Num7 | Key::Num9
+                Key::Num0 | Key::Num1 | Key::Num3 | Key::Num7 | Key::Num8 | Key::Num9
             ) {
                 navigation.push(entry);
             } else {
@@ -320,6 +322,7 @@ impl DesktopMenu {
         add(&status_menu, "Open Smol Studio", "", Command::Show);
         let virtual_machines = submenu(mtm, &status_menu, super::model::VIRTUAL_MACHINES_SECTION);
         let containers = submenu(mtm, &status_menu, "Containers");
+        let contexts = submenu(mtm, &status_menu, "Kubernetes terminal connection");
         navigation.push(add(
             &status_menu,
             super::model::ACTIVITY_MONITOR_TITLE,
@@ -380,6 +383,7 @@ impl DesktopMenu {
             enabled: Cell::new(None),
             virtual_machines,
             containers,
+            contexts,
             workload_target: RefCell::new(None),
             workload_snapshot: RefCell::new(Snapshot::default()),
             workload_actions: RefCell::new(vec![]),
@@ -523,6 +527,38 @@ impl DesktopMenu {
                 menu.addItem(&empty);
             }
             populate(mtm, menu, entries, &mut commands, &mut wired);
+        }
+        self.contexts.removeAllItems();
+        let open = item(mtm, "Open Kubernetes…", "", Some(sel!(studioMenuAction:)));
+        open.setTag(commands.len() as isize);
+        open.setEnabled(self.enabled.get().is_some_and(|v| v.0));
+        commands.push(Command::ShowKey(Key::Num8));
+        wired.push(open.clone());
+        self.contexts.addItem(&open);
+        self.contexts.addItem(&NSMenuItem::separatorItem(mtm));
+        if let Some(message) = &snapshot.contexts.notice {
+            let notice = item(mtm, message, "", None);
+            notice.setEnabled(false);
+            self.contexts.addItem(&notice);
+        }
+        for choice in snapshot.contexts.choices.iter().take(200) {
+            let entry = item(mtm, &choice.title, "", Some(sel!(studioMenuAction:)));
+            entry.setTag(commands.len() as isize);
+            entry.setEnabled(choice.enabled);
+            entry.setState(if choice.checked { 1 } else { 0 });
+            commands.push(Command::Workload(choice.action.clone()));
+            wired.push(entry.clone());
+            self.contexts.addItem(&entry);
+        }
+        if snapshot.contexts.choices.len() > 200 {
+            let notice = item(
+                mtm,
+                "More connections in Kubernetes → Command-line tools",
+                "",
+                None,
+            );
+            notice.setEnabled(false);
+            self.contexts.addItem(&notice);
         }
         let allocated = StudioMenuTarget::alloc(mtm).set_ivars(BridgeState {
             active: Cell::new(true),

@@ -8,6 +8,7 @@ pub enum Destination {
     ActivityMonitor,
     Machines,
     Networking,
+    Kubernetes,
     Docker(Kind),
     Account,
     Help,
@@ -15,10 +16,11 @@ pub enum Destination {
 }
 
 impl Destination {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Home,
         Self::ActivityMonitor,
         Self::Machines,
+        Self::Kubernetes,
         Self::Docker(Kind::Containers),
         Self::Docker(Kind::Images),
         Self::Networking,
@@ -37,6 +39,7 @@ impl Destination {
             ),
             Self::Home => ("Home", Icon::Project, Key::Num0),
             Self::Machines => ("Virtual Machines", Icon::Machine, Key::Num1),
+            Self::Kubernetes => ("Kubernetes", Icon::Network, Key::Num8),
             Self::Docker(Kind::Containers) => ("Containers", Icon::Containers, Key::Num2),
             Self::Docker(Kind::Images) => ("Images", Icon::Image, Key::Num4),
             Self::Docker(Kind::Volumes) => ("Volumes", Icon::Volume, Key::Num5),
@@ -246,11 +249,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn switcher_omits_kubernetes_and_releases_its_shortcut() {
-        assert!(
-            Destination::ALL
-                .iter()
-                .all(|d| d.details().0 != "Kubernetes" && d.details().2 != Key::Num8)
-        );
+    fn kubernetes_has_a_unique_workspace_shortcut() {
+        let matches: Vec<_> = Destination::ALL
+            .into_iter()
+            .filter(|destination| {
+                destination.shortcut() == egui::KeyboardShortcut::new(Modifiers::COMMAND, Key::Num8)
+            })
+            .collect();
+        assert!(matches.as_slice() == [Destination::Kubernetes]);
     }
 }

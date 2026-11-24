@@ -64,10 +64,9 @@ Our test used a temporary SSH service and a VM-specific key restricted to these 
 
 ## Build an image for a Kubernetes pod
 
-With Studio’s shell tools on your PATH and the container workspace ready, run these commands from the repository root. Skip the first command if your local `dev` cluster is already running. Studio builds the image with Buildx and loads it into the cluster. Use that tag in a pod with `imagePullPolicy: Never` to require the local image. A registry account and push are unnecessary.
+With Studio’s shell tools on your PATH and the container workspace ready, run these commands from the repository root. In Studio, open **Kubernetes → New cluster**, name it `dev`, and choose **Create cluster**. Once it is ready, build and run the test image. You can also create the cluster from the terminal with `smol kubernetes create dev`. Studio builds the image with Buildx and loads it into the cluster. Use that tag in a pod with `imagePullPolicy: Never` to require the local image. A registry account and push are unnecessary.
 
 ```sh
-smol kubernetes create dev
 smol-studio --build-for-kubernetes dev example/app:dev tests/fixtures/kubernetes-local-image
 smol kubernetes kubeconfig dev --output "$PWD/dev-kubeconfig"
 kubectl --kubeconfig "$PWD/dev-kubeconfig" run example --restart=Never \

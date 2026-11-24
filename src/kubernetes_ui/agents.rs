@@ -1,14 +1,8 @@
-use eframe::egui;
+use super::*;
 use serde_json::Value;
 use smol_studio::agents::{Operation, Request};
-use smol_studio::runtime::Runtime;
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-    mpsc,
-};
 
-struct Pending {
+pub(super) struct Pending {
     runtime: Runtime,
     request: Option<Request>,
     receiver: mpsc::Receiver<Result<Value, String>>,
@@ -26,20 +20,11 @@ impl Drop for Pending {
     }
 }
 
-#[derive(Default)]
-pub struct KubernetesAgent {
-    agent: Option<Pending>,
-    activity: String,
-}
-impl KubernetesAgent {
-    pub fn status(&self) -> &str {
-        &self.activity
-    }
-
+impl KubernetesView {
     pub fn agent_active(&self) -> bool {
         self.agent.is_some()
     }
-    pub fn mutating(&self) -> bool {
+    pub fn agent_progress_active(&self) -> bool {
         self.agent.as_ref().is_some_and(|a| a.mutating)
     }
 
@@ -53,10 +38,8 @@ impl KubernetesAgent {
     }
 
     pub fn submit_agent(&mut self, ctx: &egui::Context, runtime: &Runtime, request: Request) {
-        if self.agent_active() {
-            request.complete(Err(
-                "Another Kubernetes operation is running. Retry when it finishes.".into(),
-            ));
+        if !self.foreground_available() || self.modal_open() || self.host_contexts.mutating() {
+            request.complete(Err("Studio is busy with another Kubernetes operation or dialog; retry when it finishes.".into()));
             return;
         }
         let Operation::Kubernetes(operation) = &request.operation else {
@@ -64,8 +47,14 @@ impl KubernetesAgent {
             return;
         };
         let operation = operation.clone();
+        // Reuse the normal runtime reset and cancel only an existing observer.
+        self.logic(ctx, runtime, false);
+        self.pending = None;
         let mutating = !operation.is_observation();
         if mutating {
+            self.valid = false;
+            self.error = None;
+            self.refresh_error = false;
             self.activity = operation.label();
         }
         let (sender, receiver) = mpsc::sync_channel(1);
@@ -87,7 +76,7 @@ impl KubernetesAgent {
         });
     }
 
-    pub fn poll_agent(&mut self, runtime: &Runtime) {
+    pub(super) fn poll_agent(&mut self, ctx: &egui::Context, runtime: &Runtime) {
         if self.agent.as_ref().is_some_and(|a| a.runtime != *runtime) {
             self.agent = None;
             return;
@@ -108,12 +97,21 @@ impl KubernetesAgent {
         };
         let mut pending = self.agent.take().unwrap();
         if pending.mutating {
+            self.last_refresh = None;
+            self.error = match &result {
+                Err(error) => Some(error.clone()),
+                Ok(value) => value["warning"]
+                    .as_str()
+                    .or_else(|| value["inventory_error"].as_str())
+                    .map(str::to_owned),
+            };
             self.activity = if result.is_ok() {
                 "Kubernetes agent operation finished"
             } else {
                 "Kubernetes agent operation needs attention"
             }
             .into();
+            self.host_contexts.refresh(ctx);
         }
         pending.request.take().unwrap().complete(result);
     }

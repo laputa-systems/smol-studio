@@ -85,20 +85,22 @@ impl Studio {
         Snapshot {
             virtual_machines,
             containers: self.docker.workload_menu(&self.runtime, enabled),
+            contexts: self.kubernetes.context_menu(enabled),
         }
     }
 
     pub(super) fn receive_workload_menu(&mut self, ctx: &egui::Context) {
         if self.desktop_menu.take_workload_refresh() {
-            self.refresh_workload_menu();
+            self.refresh_workload_menu(ctx);
         }
         for action in self.desktop_menu.take_workload_actions() {
             self.workload_menu_action(ctx, action);
         }
     }
 
-    fn refresh_workload_menu(&mut self) {
+    fn refresh_workload_menu(&mut self, ctx: &egui::Context) {
         if !self.modal_open() {
+            self.kubernetes.refresh_contexts(ctx);
             self.refresh_inventory();
             self.docker.refresh_workload_menu(&self.runtime);
             self.cloud.refresh_workload_menu();
@@ -110,6 +112,13 @@ impl Studio {
         // changes, inventory completions and modal guards have been processed.
         if !self.workload_menu().permits(&action) {
             return false;
+        }
+        if let Target::KubernetesContext(selection) = &action.target {
+            if action.verb != Verb::SelectContext {
+                return false;
+            }
+            self.kubernetes.select_context(ctx, selection.clone());
+            return true;
         }
         if let Target::MachineApp { request, .. } = &action.target {
             match action.verb {
@@ -136,7 +145,7 @@ impl Studio {
                 | Target::Container(_, value)
                 | Target::Project(_, value) => value,
                 Target::Cloud { id, .. } => id,
-                Target::App { .. } | Target::MachineApp { .. } => {
+                Target::App { .. } | Target::MachineApp { .. } | Target::KubernetesContext(_) => {
                     return false;
                 }
             };
@@ -185,7 +194,7 @@ impl Studio {
                 self.docker
                     .workload_menu_action(ctx, &self.runtime, &action);
             }
-            Target::App { .. } | Target::MachineApp { .. } => {
+            Target::App { .. } | Target::MachineApp { .. } | Target::KubernetesContext(_) => {
                 return false;
             }
         }

@@ -206,6 +206,7 @@ fn app_actions_bind_the_current_generation_and_choose_the_container_address_firs
         Snapshot {
             containers: vec![entry],
             virtual_machines: vec![],
+            contexts: Default::default(),
         }
     };
     let first = snapshot(&links, true);

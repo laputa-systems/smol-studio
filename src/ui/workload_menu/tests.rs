@@ -137,8 +137,8 @@ echo kill >> "$SMOLVM_DATA_DIR/actions"
     // while the main workspace and its selection remain unchanged.
     app.workspace = Workspace::ActivityMonitor;
     fs::write(root.join("state"), "running").unwrap();
-    app.refresh_workload_menu();
-    app.refresh_workload_menu();
+    app.refresh_workload_menu(&ctx);
+    app.refresh_workload_menu(&ctx);
     assert!(
         !app.workload_menu().permits(&action(Verb::Start)),
         "cached lifecycle state is disabled during the read"
