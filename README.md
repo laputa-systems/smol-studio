@@ -18,9 +18,9 @@ Studio runs containers and Compose in a shared smolvm microVM on macOS and Linux
 
 ## Smol Studio vs. Docker Desktop and OrbStack
 
-On the M4 Max, Studio used less memory and did less background CPU work at idle, consuming less CPU energy than Docker Desktop or OrbStack, and all three hashed 8 GiB in about five seconds.
-
 ### Idle energy and resource use
+
+On the M4 Max, Studio used the least memory and CPU with an idle web server and drew the least CPU power with an idle database API.
 
 | Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | Studio vs. Docker Desktop | OrbStack 2.2.5 | Studio vs. OrbStack |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -32,23 +32,27 @@ With no containers running, Studio used 597 MiB of memory and 0.87% of one core.
 
 ### Application performance
 
+Studio was fastest to get Docker ready and build NGINX from scratch. After a one-file edit, Docker Desktop served the updated page first.
+
 | Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | Studio vs. Docker Desktop | OrbStack 2.2.5 | Studio vs. OrbStack |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Desktop launch to first successful `docker info` | 1.54 s | 3.09 s | 50% less time | 1.79 s | 14% less time |
-| Compose start to first HTTP response | 0.72 s | 0.79 s | 9% less time | 0.51 s | 41% longer |
-| Clean NGINX image build | 7.66 s | 8.22 s | 7% less time | 8.42 s | 9% less time |
-| One C file edit to updated HTTP response | 5.01 s | 4.33 s | 16% longer | 4.46 s | 12% longer |
-| Hash 8 GiB | 5.04 s | 4.85 s | 4% longer | 4.66 s | 8% longer |
+| Desktop launch to first successful `docker info` | 1.54 s | 3.09 s | 101% faster | 1.79 s | 16% faster |
+| Compose start to first HTTP response | 0.72 s | 0.79 s | 10% faster | 0.51 s | 29% slower |
+| Clean NGINX image build | 7.66 s | 8.22 s | 7% faster | 8.42 s | 10% faster |
+| Edit one C file, rebuild, and serve the updated page | 5.01 s | 4.33 s | 14% slower | 4.46 s | 11% slower |
+| Hash 8 GiB | 5.04 s | 4.85 s | 4% slower | 4.66 s | 8% slower |
 
 ### Filesystem performance
 
+Studio was fastest when each write to a named volume had to sync to disk. OrbStack was fastest at overwriting host-mounted files. Studio and Docker Desktop both detected a host edit in about 12 ms.
+
 | Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | Studio vs. Docker Desktop | OrbStack 2.2.5 | Studio vs. OrbStack |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Create 1,000 files in a named volume | 18.5 ms | 21.3 ms | 13% less time | 18.8 ms | 2% less time |
-| Overwrite 1,000 files in a named volume | 27.3 ms | 27.1 ms | 1% longer | 17.6 ms | 55% longer |
-| Overwrite and sync each of 100 files in a named volume | 56.7 ms | 74.3 ms | 24% less time | 92.7 ms | 39% less time |
-| Overwrite 1,000 host-mounted files | 319.5 ms | 242.4 ms | 32% longer | 84.8 ms | 277% longer |
-| Host edit to file watcher acknowledgment | 12.0 ms | 12.3 ms | 2% less time | 100.4 ms | 88% less time |
+| Create 1,000 files in a named volume | 18.5 ms | 21.3 ms | 15% faster | 18.8 ms | 2% faster |
+| Overwrite 1,000 files in a named volume | 27.3 ms | 27.1 ms | 1% slower | 17.6 ms | 36% slower |
+| Overwrite and sync each of 100 files in a named volume | 56.7 ms | 74.3 ms | 31% faster | 92.7 ms | 63% faster |
+| Overwrite 1,000 host-mounted files | 319.5 ms | 242.4 ms | 24% slower | 84.8 ms | 73% slower |
+| Host edit to file watcher acknowledgment | 12.0 ms | 12.3 ms | 3% faster | 100.4 ms | 737% faster |
 
 The power, desktop launch, and NGINX tests used 14 vCPUs and 8 GiB per VM with Kubernetes off. The remaining tests used each app’s configured VM size. [Startup and build samples](benchmarks/build-and-startup.md) · [Full results and reproduction steps](benchmarks/README.md)
 
