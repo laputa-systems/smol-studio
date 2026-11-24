@@ -10,7 +10,7 @@
 
 # Smol Studio
 
-**A Docker Desktop replacement for local containers and Compose on macOS and Linux.** Studio runs containers together in one Smol Linux VM. New container workspaces use the `smol` Docker context for CLI and Compose. Named volumes live on the VM’s Linux disk. For a separate kernel, create a machine under **Machines → New machine**.
+**A Docker Desktop replacement for local containers and Compose on macOS and Linux.** Studio is built on smolvm, our microVM runtime optimized for low resource use. Containers share one Linux kernel, and Studio watches for file changes only in host paths mounted by running containers. New container workspaces use the `smol` Docker context for CLI and Compose. Named volumes live on the VM’s Linux disk. For a separate kernel, create a machine under **Machines → New machine**.
 
 Existing `smol` contexts keep their engine and data. The shared VM mounts your home directory at its host path for project bind mounts and forwards listening TCP ports above 1023 to host loopback. Use a published port to open a web app. To prepare the same container workspace from a terminal, run `smol-studio --prepare-containers`.
 
@@ -22,7 +22,7 @@ Studio’s desktop interface uses GPU-accelerated rendering and requests a low-p
 
 ## Smol Studio vs. Docker Desktop
 
-Smol Studio used **95% less estimated CPU energy** than Docker Desktop while the same Compose server sat idle for 30 seconds on an M4 Max MacBook Pro.
+With the same Compose server idle for 30 seconds on an M4 Max MacBook Pro, Smol Studio used **95% less estimated CPU energy, 82% less CPU, and 61% less memory** than Docker Desktop.
 
 |  | Smol Studio 1.0.0 | Docker Desktop 4.56.0 |
 | --- | ---: | ---: |
