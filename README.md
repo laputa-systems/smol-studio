@@ -70,7 +70,13 @@ These tables cover the installed versions shown. The power, desktop launch, and 
 
 ### App size on macOS
 
-The Apple Silicon app bundles on the M4 Max occupied **347 MiB for Studio**, **2,219 MiB for Docker Desktop**, and **702 MiB for OrbStack**. Studio’s bundle used **84% less disk space than Docker Desktop’s** and **51% less than OrbStack’s**. VM disks, images, and volumes are stored separately. [Size measurements and command](benchmarks/app-size.md)
+| App | Installed bundle size | Space saved with Studio |
+| --- | ---: | ---: |
+| Smol Studio 1.0.0 | 347 MiB | — |
+| Docker Desktop 4.56.0 | 2,219 MiB | 84% |
+| OrbStack 2.2.5 | 702 MiB | 51% |
+
+Measured on the M4 Max. VM disks, images, and volumes are stored separately. [Size measurements and command](benchmarks/app-size.md)
 
 ## Bring your work from Docker Desktop or OrbStack
 
