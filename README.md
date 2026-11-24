@@ -18,11 +18,11 @@ On Apple Silicon, dedicated Linux VMs can run x86-64 images with Rosetta. Coding
 
 ## Smol Studio vs. Docker Desktop and OrbStack
 
-With a database API idle on an M4 Max MacBook Pro, Studio averaged 95% less estimated CPU power than Docker Desktop and 55% less than OrbStack. OrbStack served the first request fastest. Studio took the longest to overwrite host-mounted files.
+On an M4 Max, Studio used the least memory with an idle HTTP server. With a database API idle for ten minutes, macOS attributed 95% less CPU energy to Studio than to Docker Desktop and 55% less than to OrbStack. All three hashed 8 GiB in about five seconds. Studio took 4% longer than Docker Desktop and 8% longer than OrbStack.
 
 | Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | OrbStack 2.2.5 |
 | --- | ---: | ---: | ---: |
-| Estimated CPU power, idle database API (two 10-minute runs) | 1.8 mW | 34.3 mW | 4.1 mW |
+| Average CPU power from macOS counters, idle database API (two 10-minute runs) | 1.8 mW | 34.3 mW | 4.1 mW |
 | Memory with an idle HTTP server | 752 MiB | 1,946 MiB | 1,016 MiB |
 | CPU with an idle HTTP server (% of one core) | 0.96% | 5.22% | 1.79% |
 | Compose start to first HTTP response | 0.72 s | 0.79 s | 0.51 s |
