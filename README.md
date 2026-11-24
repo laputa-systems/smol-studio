@@ -18,24 +18,16 @@ On Apple Silicon, dedicated Linux VMs can run x86-64 images with Rosetta. Coding
 
 ## Smol Studio vs. Docker Desktop and OrbStack
 
-We ran the same containers on a 14-core M4 Max MacBook Pro. Kubernetes was off in all three apps. With a database API idle for ten minutes, Studio averaged 95% less estimated CPU power than Docker Desktop and 55% less than OrbStack across two runs per app.
+With a database API idle on an M4 Max MacBook Pro, Studio averaged 95% less estimated CPU power than Docker Desktop and 55% less than OrbStack. OrbStack served the first request fastest. Studio took the longest to overwrite host-mounted files.
 
 | Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | OrbStack 2.2.5 |
 | --- | ---: | ---: | ---: |
-| Mean estimated CPU power, idle database API (10 min, runs 1 / 2) | 1.65 / 2.00 mW | 35.33 / 33.32 mW | 4.22 / 3.92 mW |
-| Memory with HTTP server idle | 752 MiB | 1,946 MiB | 1,016 MiB |
-| CPU with HTTP server idle (% of one core) | 0.96% | 5.22% | 1.79% |
-| Estimated CPU energy with HTTP server idle for 30 seconds | 0.047 J | 0.975 J | 0.160 J |
-| Start container and serve first request | 0.72 s | 0.79 s | 0.51 s |
-| Hash 8 GiB | 5.04 s | 4.85 s | 4.66 s |
-| Estimated CPU energy to hash 8 GiB | 4.64 J | 4.72 J | 4.66 J |
-| Create 1,000 named-volume files | 18.5 ms | 21.3 ms | 18.8 ms |
-| Overwrite 1,000 named-volume files | 27.3 ms | 27.1 ms | 17.6 ms |
+| Estimated CPU power, idle database API (two 10-minute runs) | 1.8 mW | 34.3 mW | 4.1 mW |
+| Memory with an idle HTTP server | 752 MiB | 1,946 MiB | 1,016 MiB |
+| Compose start to first HTTP response | 0.72 s | 0.79 s | 0.51 s |
 | Overwrite 1,000 host-mounted files | 319.5 ms | 242.4 ms | 84.8 ms |
-| Edit a host file → watcher acknowledgment | 12.0 ms | 12.3 ms | 100.4 ms |
-| Create a host file → watcher command exits | 59.2 ms | 25.1 ms | 22.2 ms |
 
-The database API row shows both window-verified runs with matched VM sizes. The HTTP and filesystem tests used each installation’s VM settings. Memory and CPU energy include the desktop app, its helpers, and its VM. We didn’t measure battery life. [Ten-minute energy test](benchmarks/energy.md) · [Docker Desktop results](benchmarks/docker-desktop.md) · [OrbStack results](benchmarks/orbstack.md) · [Named volumes](benchmarks/named-volumes.md) · [File watching](benchmarks/filesystem.md)
+Kubernetes was off throughout. The power test used identical VM sizes. The other tests used each app’s configured VM size. [Full results and reproduction steps](benchmarks/README.md)
 
 ## Bring your work from Docker Desktop or OrbStack
 
