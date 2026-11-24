@@ -20,21 +20,23 @@ Studio runs containers and Compose in a shared smolvm microVM on macOS and Linux
 
 On the M4 Max, Studio used less memory and did less background CPU work at idle, consuming less CPU energy than Docker Desktop or OrbStack, and all three hashed 8 GiB in about five seconds.
 
-| Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | OrbStack 2.2.5 |
-| --- | ---: | ---: | ---: |
-| Average CPU power from macOS counters, idle database API (two 10-minute runs) | 1.8 mW | 34.3 mW | 4.1 mW |
-| Memory with an idle HTTP server | 752 MiB | 1,946 MiB | 1,016 MiB |
-| CPU with an idle HTTP server (% of one core) | 0.96% | 5.22% | 1.79% |
-| Desktop launch to first successful `docker info` | 1.54 s | 3.09 s | 1.79 s |
-| Compose start to first HTTP response | 0.72 s | 0.79 s | 0.51 s |
-| Clean NGINX image build | 7.66 s | 8.22 s | 8.42 s |
-| One C file edit to updated HTTP response | 5.01 s | 4.33 s | 4.46 s |
-| Hash 8 GiB | 5.04 s | 4.85 s | 4.66 s |
-| Create 1,000 files in a named volume | 18.5 ms | 21.3 ms | 18.8 ms |
-| Overwrite 1,000 files in a named volume | 27.3 ms | 27.1 ms | 17.6 ms |
-| Overwrite and sync each of 100 files in a named volume | 56.7 ms | 74.3 ms | 92.7 ms |
-| Overwrite 1,000 host-mounted files | 319.5 ms | 242.4 ms | 84.8 ms |
-| Host edit to file watcher acknowledgment | 12.0 ms | 12.3 ms | 100.4 ms |
+| Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | OrbStack 2.2.5 | Studio vs. Docker Desktop / OrbStack |
+| --- | ---: | ---: | ---: | ---: |
+| Average CPU power from macOS counters, idle database API (two 10-minute runs) | 1.8 mW | 34.3 mW | 4.1 mW | −95% / −56% |
+| Memory with an idle HTTP server | 752 MiB | 1,946 MiB | 1,016 MiB | −61% / −26% |
+| CPU with an idle HTTP server (% of one core) | 0.96% | 5.22% | 1.79% | −82% / −46% |
+| Desktop launch to first successful `docker info` | 1.54 s | 3.09 s | 1.79 s | −50% / −14% |
+| Compose start to first HTTP response | 0.72 s | 0.79 s | 0.51 s | −9% / +41% |
+| Clean NGINX image build | 7.66 s | 8.22 s | 8.42 s | −7% / −9% |
+| One C file edit to updated HTTP response | 5.01 s | 4.33 s | 4.46 s | +16% / +12% |
+| Hash 8 GiB | 5.04 s | 4.85 s | 4.66 s | +4% / +8% |
+| Create 1,000 files in a named volume | 18.5 ms | 21.3 ms | 18.8 ms | −13% / −2% |
+| Overwrite 1,000 files in a named volume | 27.3 ms | 27.1 ms | 17.6 ms | +1% / +55% |
+| Overwrite and sync each of 100 files in a named volume | 56.7 ms | 74.3 ms | 92.7 ms | −24% / −39% |
+| Overwrite 1,000 host-mounted files | 319.5 ms | 242.4 ms | 84.8 ms | +32% / +277% |
+| Host edit to file watcher acknowledgment | 12.0 ms | 12.3 ms | 100.4 ms | −2% / −88% |
+
+Percentages use the values shown. A minus sign means Studio used less power, memory, CPU, or time.
 
 With no containers running, Studio used 597 MiB of memory and 0.87% of one core. Docker Desktop used 1,917 MiB and 6.07%. Each app was sampled once for 30 seconds after six idle minutes. [Empty-desktop results](benchmarks/docker-desktop.md#results)
 

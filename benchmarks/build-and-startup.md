@@ -11,11 +11,13 @@ Studio 1.0.0 used smolvm 1.36.1. Docker Desktop was 4.56.0 and OrbStack was 2.2.
 
 Median of three trials per desktop, in seconds. Lower is faster.
 
-| Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | OrbStack 2.2.5 |
-| --- | ---: | ---: | ---: |
-| Desktop launch to first successful `docker info` | 1.54 s | 3.09 s | 1.79 s |
-| Clean NGINX image build | 7.66 s | 8.22 s | 8.42 s |
-| One C file edit to updated HTTP response | 5.01 s | 4.33 s | 4.46 s |
+| Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | OrbStack 2.2.5 | Studio vs. Docker Desktop / OrbStack |
+| --- | ---: | ---: | ---: | ---: |
+| Desktop launch to first successful `docker info` | 1.54 s | 3.09 s | 1.79 s | −50% / −14% |
+| Clean NGINX image build | 7.66 s | 8.22 s | 8.42 s | −7% / −9% |
+| One C file edit to updated HTTP response | 5.01 s | 4.33 s | 4.46 s | +16% / +12% |
+
+Percentages use the times shown. A minus sign means Studio took less time.
 
 Studio had the lowest median launch time, but its three launches ranged from 1.21 to 2.49 seconds. OrbStack ranged from 1.66 to 1.87 seconds and Docker Desktop from 3.04 to 3.09 seconds.
 
