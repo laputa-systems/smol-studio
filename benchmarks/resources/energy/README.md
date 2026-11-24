@@ -10,9 +10,9 @@ We ran PostgreSQL and PostgREST in each desktop app and measured CPU energy whil
 | Docker Desktop | 21.20 J | 35.33 mW | 20.00 J | 33.32 mW |
 | OrbStack | 2.54 J | 4.22 mW | 2.35 J | 3.92 mW |
 
-The original Docker Desktop trial (D1) averaged 43.10 mW. Window visibility was not recorded during that run. Studio’s original repeat (S2) averaged 2.11 mW with its window observed on screen. Both are included in the raw data. The table uses S1/S3, D2/D3 and O1/O2, where the app was observed hidden or had no on-screen window during measurement. [Trial timing](../tests/benchmarks/energy/results/windows.csv) · [Window observations](../tests/benchmarks/energy/results/visibility.csv)
+The original Docker Desktop trial (D1) averaged 43.10 mW. Window visibility was not recorded during that run. Studio’s original repeat (S2) averaged 2.11 mW with its window observed on screen. Both are included in the raw data. The table uses S1/S3, D2/D3 and O1/O2, where the app was observed hidden or had no on-screen window during measurement. [Trial timing](results/windows.csv) · [Window observations](results/visibility.csv)
 
-Host checks recorded AC power throughout. The reported thermal states were nominal. [All eight runs](../tests/benchmarks/energy/results/trials.csv) · [Raw samples and per-process breakdowns](../tests/benchmarks/energy/results/) · [Host conditions](../tests/benchmarks/energy/results/host.csv)
+Host checks recorded AC power throughout. The reported thermal states were nominal. [All eight runs](results/trials.csv) · [Raw samples and per-process breakdowns](results/) · [Host conditions](results/host.csv)
 
 Mean power in milliwatts is estimated joules × 1,000 divided by elapsed seconds. Each column pair represents a fresh launch. The five-second samples within a run share the same VM. With two comparable runs per app on one Mac, we report the individual values.
 
@@ -28,7 +28,7 @@ After readiness, the runner recorded a fixed two-minute warm-up, then a separate
 
 ## What the counter covers
 
-We sum changes in macOS’s per-process `ri_energy_nj` for the GUI, backend, VM, and their helpers, identifying processes by PID and birth time. The sampler reads counters every five seconds and includes processes present at both ends of an interval. Processes that start and exit between reads and inaccessible root services can escape accounting. Docker’s root networking helper was excluded. The sampler excludes its own client commands and detached cagent processes recorded before launching Docker Desktop. The raw per-executable breakdown shows each runtime’s coverage. [Counter reader](../tests/benchmarks/desktop/resource.c) · [Native sampler](../tests/benchmarks/energy/sample.m)
+We sum changes in macOS’s per-process `ri_energy_nj` for the GUI, backend, VM, and their helpers, identifying processes by PID and birth time. The sampler reads counters every five seconds and includes processes present at both ends of an interval. Processes that start and exit between reads and inaccessible root services can escape accounting. Docker’s root networking helper was excluded. The sampler excludes its own client commands and detached cagent processes recorded before launching Docker Desktop. The raw per-executable breakdown shows each runtime’s coverage. [Counter reader](../http/resource.c) · [Native sampler](sample.m)
 
 The initial trials used the original desktop sampler at five-second intervals. The additional visibility-controlled trials used Bash and the native sampler. Both read the same macOS counters at the same interval. In side-by-side warm-ups, the native and reference samplers reported 3.879 and 3.874 mW for Studio, and 35.359 and 35.403 mW for Docker Desktop. A single sampler ran during each ten-minute measurement. The Bash report recomputes the values from the recorded CSVs.
 
@@ -38,15 +38,15 @@ These estimates cover energy macOS attributes to the measured processes. Attribu
 
 OrbStack measured ten-minute average power after its workloads settled. Its published tests included Kubernetes with Traefik and Grafana, self-hosted Supabase, and self-hosted Sentry. OrbStack reported its own 0.17.0 and Docker Desktop 4.22.0 on an M1 Max in 2023, generally at default settings. Our test adopts its ten-minute process-group power measure and uses a smaller database-backed API, newer app versions, matched VM budgets, and an M4 Max. The two studies answer different workload questions. [OrbStack’s workloads and methodology](https://docs.orbstack.dev/benchmarks)
 
-Our earlier HTTP-server test sampled 30 seconds after a five-second warm-up. It used each installation's existing VM settings and a single container. Its percentages apply to that short test. [Docker Desktop HTTP-server results](docker-desktop.md) · [OrbStack HTTP-server results with Kubernetes off](orbstack.md)
+Our earlier HTTP-server test sampled 30 seconds after a five-second warm-up. It used each installation's existing VM settings and a single container. Its percentages apply to that short test. [Three-way HTTP-server results](../http/README.md)
 
 ## Reproduce
 
 On the tested macOS version, the runner uses Bash, the system curl and jq, the Docker CLI, and a native counter reader compiled with Xcode Command Line Tools. The optional host logger records thermal state, power source, and cumulative system-wide CPU ticks once per minute. Run these commands from the repository root.
 
 ```sh
-cd tests/benchmarks
-clang -O2 -fobjc-arc -framework Foundation energy/sample.m desktop/resource.c -o energy/sample
+cd benchmarks/resources
+clang -O2 -fobjc-arc -framework Foundation energy/sample.m http/resource.c -o energy/sample
 clang -O2 -fobjc-arc -framework AppKit -framework CoreGraphics energy/window.m -o energy/window
 clang -framework Foundation -framework IOKit energy/host.m -o /tmp/smol-bench-host
 /tmp/smol-bench-host > host.csv &
@@ -98,5 +98,5 @@ bash energy/report.sh runs/{D1,S1,O1,O2,S2,D2}
 To validate the report from the repository root, run the replay test. It checks all eight published rows against the saved samples and checks that corrupt counter data and a missing API row fail validation.
 
 ```sh
-bash tests/benchmarks/energy/test-report.sh
+bash benchmarks/resources/energy/test-report.sh
 ```

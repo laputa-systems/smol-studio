@@ -15,7 +15,7 @@ esac
 cli=(docker --context "$ctx")
 compose=("${cli[@]}" compose -p "energy-$(uuidgen | tr -d '-' | cut -c1-12 | tr '[:upper:]' '[:lower:]')" -f "$here/compose.yaml")
 sample="$here/sample"
-[ -x "$sample" ] || { echo 'Compile the macOS sampler first (see benchmarks/energy.md).' >&2; exit 1; }
+[ -x "$sample" ] || { echo 'Compile the macOS sampler first (see benchmarks/resources/energy/README.md).' >&2; exit 1; }
 running=$("${cli[@]}" ps -q)
 [ -z "$running" ] || { echo 'Start with zero running containers.' >&2; exit 1; }
 mkdir -p "$(dirname "$run")"

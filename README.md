@@ -22,7 +22,7 @@ To run from source, use Rust 1.95+ and `cargo run --locked --bin smol-studio`. C
 
 ## Smol Studio vs. Docker Desktop and OrbStack
 
-Tested on a 36 GB M4 Max MacBook Pro. [M1 Mac mini results](benchmarks/m1-mini.md) · [Raw samples and reproduction scripts](benchmarks/README.md)
+Tested on a 36 GB M4 Max MacBook Pro. [M1 Mac mini results](benchmarks/m1-mini/README.md) · [Raw samples and reproduction scripts](benchmarks/README.md)
 
 ### Idle memory, CPU, and energy
 
@@ -32,7 +32,7 @@ Tested on a 36 GB M4 Max MacBook Pro. [M1 Mac mini results](benchmarks/m1-mini.m
 | CPU utilization with an idle HTTP server (% of one core) | 0.96% | 5.22% | 82% lower CPU utilization | 1.79% | 46% lower CPU utilization |
 | Average CPU power from macOS counters, idle database API (two 10-minute runs) | 1.8 mW | 34.3 mW | 95% lower CPU power | 4.1 mW | 56% lower CPU power |
 
-VM memory limits for the HTTP test were 4 GiB (Studio), 8 GiB (Docker Desktop), and 16 GiB (OrbStack). The power test used 8 GiB each. [Energy measurements](benchmarks/energy.md#results) · [Empty-desktop results](benchmarks/docker-desktop.md#results)
+VM memory limits for the HTTP test were 4 GiB (Studio), 8 GiB (Docker Desktop), and 16 GiB (OrbStack). The power test used 8 GiB each. [Energy measurements](benchmarks/resources/energy/README.md#results) · [Empty-desktop results](benchmarks/resources/http/README.md#results)
 
 ### Application performance
 
@@ -64,12 +64,12 @@ VM memory limits for the HTTP test were 4 GiB (Studio), 8 GiB (Docker Desktop), 
 | Docker Desktop 4.56.0 | 2,219 MiB | 84% |
 | OrbStack 2.2.5 | 702 MiB | 51% |
 
-Bundle sizes exclude VM disks, images, and volumes. [Size measurements](benchmarks/app-size.md)
+Bundle sizes exclude VM disks, images, and volumes. [Size measurements](benchmarks/app-size/README.md)
 
 ## Migration
 
-Choose **Home → Import from Docker Desktop or OrbStack…**. Confirming stops the selected containers and copies their writable files and volumes. [Compose migration walkthrough](benchmarks/developer-workloads.md#move-a-compose-project-with-database-records)
+Choose **Home → Import from Docker Desktop or OrbStack…**. Confirming stops the selected containers and copies their writable files and volumes. [Compose migration walkthrough](benchmarks/compatibility/README.md#move-a-compose-project-with-database-records)
 
 ## Development
 
-Studio uses Rust, egui, and wgpu for GPU-accelerated rendering. [Build and test commands](.github/workflows/studio.yml) · [Tested workflows](benchmarks/developer-workloads.md) · [Smol documentation](https://www.smolmachines.com/docs/)
+Studio uses Rust, egui, and wgpu for GPU-accelerated rendering. [Build and test commands](.github/workflows/studio.yml) · [Tested workflows](benchmarks/compatibility/README.md) · [Smol documentation](https://www.smolmachines.com/docs/)

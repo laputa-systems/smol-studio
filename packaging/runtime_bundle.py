@@ -61,7 +61,7 @@ def validate_studio_capabilities(cli: Path, engine: Path):
     if supports(engine / ('smolvm' + suffix), boot, 'VM launch tickets') and not supports(
             cli / ('smol' + suffix), boot, 'VM launch tickets'):
         raise ValueError('The bundled CLI lacks the engine’s owned VM boot command. '
-                         'Build a matching CLI before packaging (see benchmarks/developer-workloads.md).')
+                         'Build a matching CLI before packaging (see benchmarks/compatibility/README.md).')
 
 
 def _host_appledouble(member, archive):

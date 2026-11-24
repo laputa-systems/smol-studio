@@ -2,15 +2,17 @@
 
 Each runtime ran the same ARM64 container image with a fresh Docker named volume mounted at `/data`, a one-CPU limit, and a 256 MiB memory limit per container. We timed file operations inside the container. Every file held 1 KiB. The host was a 14-core M4 Max MacBook Pro with 36 GB of memory and macOS 26.1.
 
-## Studio 1.0.0 and Docker Desktop
+## Desktop comparison
 
-|  | Smol Studio 1.0.0 | Docker Desktop 4.56.0 |
-| --- | ---: | ---: |
-| Create 1,000 files | 18.5 ms | 21.3 ms |
-| Overwrite 1,000 files | 27.3 ms | 27.1 ms |
-| Overwrite and fsync each of 100 files | 56.7 ms | 74.3 ms |
+|  | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | OrbStack 2.2.5 |
+| --- | ---: | ---: | ---: |
+| Create 1,000 files | 18.5 ms | 21.3 ms | 18.8 ms |
+| Overwrite 1,000 files | 27.3 ms | 27.1 ms | 17.6 ms |
+| Overwrite and fsync each of 100 files | 56.7 ms | 74.3 ms | 92.7 ms |
 
-Both apps stored their volumes on ext4. We tested two fresh volumes per app, with nine timed passes per operation on each volume. In every session a second container verified the data and wrote a marker. Replacement containers verified both after the originals were removed. [Individual timings and checks](../tests/benchmarks/engine/named-volumes-shared-vm.json)
+Studio and Docker Desktop stored their volumes on ext4. OrbStack used Btrfs. We tested two fresh volumes per app, with nine timed passes per operation on each volume. In every session a second container verified the data and wrote a marker. Replacement containers verified both after the originals were removed. [Individual timings and checks](named-volumes-shared-vm.json)
+
+[OrbStack volume 1](orbstack/kubernetes-off/volume-1.json) · [OrbStack volume 2](orbstack/kubernetes-off/volume-2.json)
 
 ## Earlier builds and storage experiment
 
@@ -26,15 +28,18 @@ Each value is the median of 18 observations across two fresh volumes. The first 
 
 Two running containers mounted the same named volume. The second verified every file and wrote a marker for the first to read. After removing both containers, replacement containers verified the contents and marker. A separate marker on the experimental ext4 volume also survived a full stop and start of the Smol VM.
 
-[Raw trials](../tests/benchmarks/engine/named-volumes.csv) · [Host runner](../tests/benchmarks/engine/named-volume.sh) · [Guest workload](../tests/benchmarks/engine/named_volume_guest.py)
+[Raw trials](named-volumes.csv) · [Host runner](named-volume.sh) · [Guest workload](named_volume_guest.py)
 
 ## Reproduce
+
+Run the OrbStack trial with Kubernetes off. If you stop it with `orbctl stop k8s`, restore it afterward with `orbctl start k8s`.
 
 Run one desktop app at a time. Start the app, run the corresponding command, then quit it before starting the other. Repeat with fresh volumes in reverse order. The runner creates and removes its containers and volume.
 
 ```sh
-bash tests/benchmarks/engine/named-volume.sh smol
-bash tests/benchmarks/engine/named-volume.sh desktop-linux
+bash benchmarks/filesystem/named-volume.sh smol
+bash benchmarks/filesystem/named-volume.sh desktop-linux
+BENCH_IMAGE_PREFIX=public.ecr.aws/docker/library/ bash benchmarks/filesystem/named-volume.sh orbstack
 ```
 
 For the shared-VM experiment, create a separate machine and Docker context. Use a new name for both. Docker’s data directories live on that machine’s persistent Linux disk. After starting the machine, wait for the guest Docker daemon to answer `docker info` on its context before running the probe.
@@ -47,8 +52,8 @@ smolvm machine start --name volume-lab
 docker context create volume-lab \
   --docker "host=unix://$(smolvm machine data-dir --name volume-lab)/docker.sock"
 docker --context volume-lab info
-bash tests/benchmarks/engine/named-volume.sh volume-lab
+bash benchmarks/filesystem/named-volume.sh volume-lab
 smolvm machine stop --name volume-lab
 ```
 
-For the standard 1.37.0 engine, launch the release binary with a short, separate state directory and Docker socket. Create a temporary Docker context for that socket, then pass its name to the same host runner. [Engine setup](filesystem.md#reproduce)
+For the standard 1.37.0 engine, launch the release binary with a short, separate state directory and Docker socket. Create a temporary Docker context for that socket, then pass its name to the same host runner. [Engine setup](file-watching.md#reproduce)

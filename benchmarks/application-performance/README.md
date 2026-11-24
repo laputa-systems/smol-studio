@@ -5,7 +5,7 @@ We built NGINX 1.28.0 from source on a 14-core M4 Max MacBook Pro with 36 GB of 
 Studio 1.0.0 used smolvm 1.36.1. Docker Desktop was 4.56.0 and OrbStack was 2.2.5. All three used Docker CLI 29.10.0, Buildx 0.39.0, GCC 14.2.0, and ccache 4.11.3.
 
 - Studio macOS ARM64 archive SHA-256: `196087c2f6cf11b65eed31a01826f9757d271236719c683059b082b8caa2e94a`
-- Shared compiler image OCI digest: `sha256:55adfd992cbf300db4983d299eba4958c3896e38472f79f1e7f16796479e2735` ([compiler packages](../tests/benchmarks/dev-loop/results/compiler-packages.tsv))
+- Shared compiler image OCI digest: `sha256:55adfd992cbf300db4983d299eba4958c3896e38472f79f1e7f16796479e2735` ([compiler packages](results/compiler-packages.tsv))
 
 ## Results
 
@@ -19,7 +19,7 @@ Median of three trials per desktop, in seconds. Speed percentages divide the oth
 
 Studio had the lowest median launch time, but its three launches ranged from 1.21 to 2.49 seconds. OrbStack ranged from 1.66 to 1.87 seconds and Docker Desktop from 3.04 to 3.09 seconds.
 
-Every clean build had zero compiler cache hits in 117 cacheable calls. Every rebuild had 116 hits, and the running server returned the changed header. One initial Docker Desktop launch started an unrelated container. We stopped that workload and repeated the trial with an empty engine. [Individual timings](../tests/benchmarks/dev-loop/results/samples.tsv) · [Engine, cache, and power checks](../tests/benchmarks/dev-loop/results/checks.tsv)
+Every clean build had zero compiler cache hits in 117 cacheable calls. Every rebuild had 116 hits, and the running server returned the changed header. One initial Docker Desktop launch started an unrelated container. We stopped that workload and repeated the trial with an empty engine. [Individual timings](results/samples.tsv) · [Engine, cache, and power checks](results/checks.tsv)
 
 ## What we timed
 
@@ -34,7 +34,7 @@ On an Apple Silicon Mac, use the same Docker CLI and Buildx plugin for all three
 Prepare one copy of the NGINX source and compiler image to share across all three desktops. Run this once while one engine is up. The script verifies the source archive checksum and records the compiler image digest.
 
 ```sh
-scripts="$PWD/tests/benchmarks/dev-loop"
+scripts="$PWD/benchmarks/application-performance"
 bench=$(mktemp -d)
 bash "$scripts/prepare.sh" orbstack "$bench/inputs"
 ```
@@ -51,7 +51,7 @@ bash "$scripts/trial.sh" smol "$bench/inputs" "$bench/S1" "/Applications/Smol St
 
 Run three trials per desktop in total. We rotated which desktop ran first in each round. The example below lists the exact order. The runner removes its own builder, image, and container. It records build logs and checks the power source before and after each trial.
 
-To calculate medians from your own runs, combine the per-trial timings in run order. Running the [report script](../tests/benchmarks/dev-loop/report.sh) without an argument uses the checked-in samples.
+To calculate medians from your own runs, combine the per-trial timings in run order. Running the [report script](report.sh) without an argument uses the checked-in samples.
 
 ```sh
 (

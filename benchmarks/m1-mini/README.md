@@ -20,18 +20,18 @@ All three hashed 8 GiB within 0.02 seconds of each other. Studio used the least 
 
 ## What ran
 
-We used the same Studio archive, NGINX 1.28.0 source, offline ARM64 compiler image, four compiler jobs, Docker CLI 29.10.0, and Buildx 0.39.0 as the M4 Max test. The existing engines were stopped before launch. Studio requested its container workspace at launch. Each clean build recorded zero compiler cache hits in 117 calls. Each rebuild recorded 116 and served the changed HTTP header. [Build timings, engine versions, and VM sizes](../tests/benchmarks/m1-mini/build.tsv)
+We used the same Studio archive, NGINX 1.28.0 source, offline ARM64 compiler image, four compiler jobs, Docker CLI 29.10.0, and Buildx 0.39.0 as the M4 Max test. The existing engines were stopped before launch. Studio requested its container workspace at launch. Each clean build recorded zero compiler cache hits in 117 calls. Each rebuild recorded 116 and served the changed HTTP header. [Build timings, engine versions, and VM sizes](build.tsv)
 
 We ran the builds in Studio, OrbStack, Docker Desktop order. Immediately after each build trial, we also ran the idle HTTP server and hash on the same VM. In that session the median idle footprints were Studio 2,102 MiB, Docker Desktop 2,354 MiB, OrbStack 1,279 MiB. For the fresh-launch rows above, we restarted each desktop and ran only the HTTP and hash workload, in OrbStack, Studio, Docker Desktop order. A prior Studio attempt from an unshared temporary directory failed its HTTP readiness check and produced no measurement.
 
-The short resource windows used the macOS process counters and requested a background launch. Window visibility was not independently logged. The ten-minute idle database power comparison remains specific to the M4 Max. [Trial summaries](../tests/benchmarks/m1-mini/http/trials.csv) · [Raw samples](../tests/benchmarks/m1-mini/http/samples.csv) · [Per-process counters](../tests/benchmarks/m1-mini/http/processes.csv)
+The short resource windows used the macOS process counters and requested a background launch. Window visibility was not independently logged. The ten-minute idle database power comparison remains specific to the M4 Max. [Trial summaries](http/trials.csv) · [Raw samples](http/samples.csv) · [Per-process counters](http/processes.csv)
 
 ## Reproduce
 
-Use a checkout under your home directory so the HTTP fixture is shared with the VM. Follow the [build and launch instructions](build-and-startup.md#reproduce) with 8 vCPUs and 4 GiB per VM. Perform one trial per app. With each engine still running, cache the HTTP image and run the [desktop HTTP trial](docker-desktop.md#reproduce-the-comparison). Then restart each desktop and repeat just the HTTP trial with its image already cached. Use a new output directory for each trial.
+Use a checkout under your home directory so the HTTP fixture is shared with the VM. Follow the [build and launch instructions](../application-performance/README.md#reproduce) with 8 vCPUs and 4 GiB per VM. Perform one trial per app. With each engine still running, cache the HTTP image and run the [desktop HTTP trial](../resources/http/README.md#reproduce-the-comparison). Then restart each desktop and repeat just the HTTP trial with its image already cached. Use a new output directory for each trial.
 
 The published HTTP trial IDs ending in `1-http` follow a build. Those ending in `2` follow a fresh launch. Read individual rows for these two conditions.
 
 ```sh
-cat tests/benchmarks/m1-mini/http/trials.csv
+cat benchmarks/m1-mini/http/trials.csv
 ```

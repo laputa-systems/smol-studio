@@ -6,7 +6,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
-for dir in "$here" "$here"/../orbstack/kubernetes-{off,on} "$here/../m1-mini/http"; do
+for dir in "$here" "$here"/orbstack/kubernetes-{off,on} "$here/../../m1-mini/http"; do
     mkdir trials
     awk -F, 'NR>1 {print $1}' "$dir/trials.csv" | sort -u | while read -r id; do mkdir "trials/$id"; done
     awk -F, 'NR>1 && $8!="" {f="trials/" $1 "/startup.csv"; print "compose_to_HTTP_ready_s" >f;print $8 >>f;close(f)}' "$dir/trials.csv"
