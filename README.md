@@ -12,9 +12,9 @@
 
 **Smol Studio, a Docker Desktop replacement for containers and Linux VMs, had 61% lower memory usage and 82% lower CPU utilization than Docker Desktop in our M4 Max idle web server test.**
 
-Studio runs Docker and Compose in a shared smolvm Linux VM on macOS and Linux. You can also create a local Kubernetes cluster or a separate VM. On Apple Silicon, a dedicated VM can run x86-64 images with Rosetta. Shells and coding agents use the Docker and Smol CLIs directly. [Tested Buildx, Testcontainers, Dev Containers, and Rosetta workflows](benchmarks/developer-workloads.md)
+Run Docker Compose projects, Kubernetes clusters, and Linux VMs on macOS and Linux. [Tested workflows](benchmarks/developer-workloads.md)
 
-![Smol Studio with the local dev machine running and its Console showing the Linux guest kernel](assets/machine-console.png)
+![Linux VM console in Smol Studio](assets/machine-console.png)
 
 ## Try Studio
 
