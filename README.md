@@ -50,7 +50,7 @@ Speed comparisons use the times shown. **Parity** means the measured speeds diff
 
 | Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | Studio vs. Docker Desktop | OrbStack 2.2.5 | Studio vs. OrbStack |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Desktop cold start to first successful `docker info` | 1.54 s | 3.09 s | 101% faster | 1.79 s | 16% faster |
+| **Cold start** (desktop and engine stopped → `docker info` succeeds) | 1.54 s | 3.09 s | 101% faster | 1.79 s | 16% faster |
 | Compose startup to first HTTP response (engine running) | 0.72 s | 0.79 s | 10% faster | 0.51 s | 29% slower |
 | Clean NGINX image build | 7.66 s | 8.22 s | 7% faster | 8.42 s | 10% faster |
 | Edit one C file, rebuild, and serve the updated page | 5.01 s | 4.33 s | 14% slower | 4.46 s | 11% slower |

@@ -8,7 +8,7 @@ Each cell is one observation. The HTTP and hash rows use a fresh desktop launch.
 
 | Workload | Smol Studio 1.0.0 | Docker Desktop 4.99.0 | OrbStack 2.2.5 |
 | --- | ---: | ---: | ---: |
-| Desktop cold start to first successful `docker info` | 1.21 s | 3.28 s | 2.09 s |
+| **Cold start** (desktop and engine stopped → `docker info` succeeds) | 1.21 s | 3.28 s | 2.09 s |
 | Clean NGINX image build | 7.01 s | 7.79 s | 7.12 s |
 | Edit one C file, rebuild, and serve the updated page | 3.79 s | 3.85 s | 3.69 s |
 | Memory with an idle HTTP server | 574 MiB | 1,261 MiB | 696 MiB |
