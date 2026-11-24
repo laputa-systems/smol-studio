@@ -24,8 +24,16 @@ With a database API idle on an M4 Max MacBook Pro, Studio averaged 95% less esti
 | --- | ---: | ---: | ---: |
 | Estimated CPU power, idle database API (two 10-minute runs) | 1.8 mW | 34.3 mW | 4.1 mW |
 | Memory with an idle HTTP server | 752 MiB | 1,946 MiB | 1,016 MiB |
+| CPU with an idle HTTP server (% of one core) | 0.96% | 5.22% | 1.79% |
 | Compose start to first HTTP response | 0.72 s | 0.79 s | 0.51 s |
+| Hash 8 GiB | 5.04 s | 4.85 s | 4.66 s |
+| Create 1,000 files in a named volume | 18.5 ms | 21.3 ms | 18.8 ms |
+| Overwrite 1,000 files in a named volume | 27.3 ms | 27.1 ms | 17.6 ms |
+| Overwrite and sync each of 100 files in a named volume | 56.7 ms | 74.3 ms | 92.7 ms |
 | Overwrite 1,000 host-mounted files | 319.5 ms | 242.4 ms | 84.8 ms |
+| Host edit to file watcher acknowledgment | 12.0 ms | 12.3 ms | 100.4 ms |
+
+With no containers running, Studio used 597 MiB of memory and 0.87% of one core. Docker Desktop used 1,917 MiB and 6.07%. Each app was sampled once for 30 seconds after six idle minutes. [Empty-desktop results](benchmarks/docker-desktop.md#results)
 
 Kubernetes was off throughout. The power test used identical VM sizes. The other tests used each app’s configured VM size. [Full results and reproduction steps](benchmarks/README.md)
 
