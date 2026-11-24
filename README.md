@@ -10,13 +10,9 @@
 
 # Smol Studio
 
-**A Docker Desktop replacement for local containers and Compose on macOS and Linux.** Studio is built on smolvm, our microVM runtime optimized for low resource use. Containers share one Linux kernel, and Studio watches for file changes only in host paths mounted by running containers. New container workspaces use the `smol` Docker context for CLI and Compose. Named volumes live on the VM’s Linux disk. For a separate kernel, create a machine under **Machines → New machine**. On Apple Silicon with Rosetta installed, a local machine can run a `linux/amd64` container image. Enable **Run Intel Linux binaries (Rosetta)** when creating it.
+**A Docker Desktop replacement for local containers and Compose on macOS and Linux.** Containers share one smolvm microVM to keep resource use low.
 
-Existing `smol` contexts keep their engine and data. The shared VM mounts your home directory at its host path for project bind mounts and forwards listening TCP ports above 1023 to host loopback. Use a published port to open a web app. To prepare the same container workspace from a terminal, run `smol-studio --prepare-containers`.
-
-Studio’s desktop interface uses GPU-accelerated rendering and requests a low-power graphics adapter.
-
-**Built for coding agents.** Agents with shell access can start containers, read logs, and manage Linux VMs directly with the Docker and Smol CLIs.
+On Apple Silicon, dedicated Linux VMs can run x86-64 images with Rosetta. Coding agents can manage containers and VMs through the Docker and Smol CLIs.
 
 ![Smol Studio with the local dev machine running and its Console showing the Linux guest kernel](assets/machine-console.png)
 
@@ -49,7 +45,7 @@ Start the copies from **Containers** when you’re ready. The original container
 
 ## Development
 
-Studio is written in Rust with egui and wgpu. CI builds and tests the desktop app on Linux, macOS, and Windows. From the repository root, run the same formatting, lint, and Rust test commands used in [desktop CI](.github/workflows/studio.yml).
+Studio’s GPU-accelerated desktop is written in Rust with egui and wgpu. CI builds and tests the desktop app on Linux, macOS, and Windows. From the repository root, run the same formatting, lint, and Rust test commands used in [desktop CI](.github/workflows/studio.yml).
 
 ```sh
 cargo fmt --all -- --check
