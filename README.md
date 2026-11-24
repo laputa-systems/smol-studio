@@ -22,12 +22,13 @@ Studio’s desktop interface uses GPU-accelerated rendering and requests a low-p
 
 ## Smol Studio vs. Docker Desktop
 
-On a 14-core M4 Max MacBook Pro with 36 GB of RAM, we ran the same Compose server on each desktop app.
+Smol Studio used **95% less estimated CPU energy** than Docker Desktop while the same Compose server sat idle for 30 seconds on an M4 Max MacBook Pro.
 
 |  | Smol Studio 1.0.0 | Docker Desktop 4.56.0 |
 | --- | ---: | ---: |
 | Memory with the server idle | 752 MiB | 1,946 MiB |
 | CPU with the server idle | 0.96% | 5.22% |
+| CPU energy over 30 seconds with the server idle | 0.047 J | 0.975 J |
 | Start container and serve first request | 0.72 s | 0.79 s |
 | Hash 8 GiB | 5.04 s | 4.85 s |
 | CPU energy to hash 8 GiB | 4.64 J | 4.72 J |

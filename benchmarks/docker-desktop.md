@@ -6,7 +6,9 @@ We built Smol Studio 1.0.0 in release mode with its shared container VM (smolvm 
 
 ## Results
 
-Medians and ranges across three trials per app. Startup begins with the desktop app running.
+With the Compose server idle for 30 seconds, macOS estimated 0.047 J of CPU energy for Studio and 0.975 J for Docker Desktop. Studio used **95% less estimated CPU energy** in this workload.
+
+The table gives medians and ranges across three trials per app. Startup begins with the desktop app running.
 
 |  | Smol Studio 1.0.0 | Docker Desktop 4.56.0 |
 | --- | ---: | ---: |
