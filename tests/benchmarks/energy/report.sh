@@ -5,7 +5,9 @@ export LC_ALL=C
 if [ "$#" -eq 0 ]; then echo "Usage: $0 RUN_DIR..." >&2; exit 2; fi
 echo 'trial,app,elapsed_s,estimated_J,mean_mW,cpu_pct_one_core,warmup_mean_mW,first_2min_mW,last_2min_mW'
 for run in "$@"; do
-    app=$(jq -er 'select(.same_container_start_times and .containers == 2 and .rows_seeded == 10000) | .app' "$run/run.json")
+    app=$(jq -er 'select(.same_container_start_times == true and .containers == 2 and .rows_seeded == 10000
+        and .query_before_and_after == [{"id":10000,"value":"b7a782741f667201b54880c925faec4b"}]) | .app' "$run/run.json") ||
+        { echo "Invalid trial metadata in $run/run.json" >&2; exit 1; }
     case "$app" in
         studio) required='smol-studio|smolvm-bin|smol-studio (bind watcher)' ;;
         docker) required='Docker Desktop|com.docker.backend|com.apple.Virtualization.VirtualMachine' ;;
@@ -17,12 +19,25 @@ for run in "$@"; do
         if [ "$phase" = measurement ]; then duration=600; fi
         values=$(awk -F, -v duration="$duration" -v required="$required" '
             function fail(message) {print FILENAME ": " message > "/dev/stderr"; bad=1; exit 1}
-            FNR==1 {next}
+            function integer(value) {return value ~ /^[0-9]+$/}
+            function decimal(value) {return value ~ /^[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$/}
             {sub(/\r$/, "")}
-            NR==FNR {names[$1]=1; groupCPU+=$(NF-1); groupEnergy+=$NF; next}
+            FNR==1 {
+                expectedHeader = (FILENAME==ARGV[1] ? "executable,mean_footprint_MiB,cpu_ns,cpu_energy_nJ" : "elapsed_s,processes,footprint_bytes,cpu_delta_ns,cpu_energy_delta_nJ")
+                if ($0!=expectedHeader) fail("unexpected CSV header")
+                next
+            }
+            FILENAME==ARGV[1] {
+                if (NF<4 || $1=="" || !decimal($(NF-2)) || !integer($(NF-1)) || !integer($NF))
+                    fail("invalid process counters on line " FNR)
+                names[$1]=1; groupCPU+=$(NF-1); groupEnergy+=$NF; next
+            }
             {
+                if (NF!=5 || !decimal($1) || !integer($2) || $2+0<1 || !integer($3) || !integer($4) || !integer($5))
+                    fail("invalid sample fields on line " FNR)
+                if (n==0 && ($4+0!=0 || $5+0!=0)) fail("nonzero initial counter delta")
                 t=$1+0
-                if (n==0 && t!=0 || n>0 && (t<=prev || t-prev>10) || $4<0 || $5<0) fail("invalid sample")
+                if (n==0 && t!=0 || n>0 && (t<=prev || t-prev>10)) fail("invalid sample")
                 prev=t; cpu+=$4; energy+=$5; n++
                 times[n]=t; energies[n]=energy
             }

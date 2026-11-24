@@ -95,9 +95,8 @@ kill "$host_logger"
 bash energy/report.sh runs/{D1,S1,O1,O2,S2,D2}
 ```
 
-To check the published numbers without running a VM, use the saved samples. From the repository root, this command should produce an empty diff.
+To validate the report from the repository root, run the replay test. It checks all eight published rows against the saved samples and checks that corrupt counter data and a missing API row fail validation.
 
 ```sh
-r=tests/benchmarks/energy/results
-bash tests/benchmarks/energy/report.sh "$r"/{D1,S1,O1,O2,S2,D2,S3,D3} | diff -u "$r/trials.csv" -
+bash tests/benchmarks/energy/test-report.sh
 ```

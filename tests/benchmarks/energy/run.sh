@@ -55,21 +55,27 @@ for ((i=0; i<60; i++)); do
     if "${db[@]}" pg_isready -h 127.0.0.1 -U postgres >/dev/null; then break; fi
     sleep 1
 done
+[ "$i" -lt 60 ] || { echo 'Database readiness check failed' >&2; exit 1; }
 "${db[@]}" psql -v ON_ERROR_STOP=1 -U postgres < "$here/seed.sql"
 "${compose[@]}" up -d api
 address=$("${compose[@]}" port api 3000)
 url="http://$address/items?id=eq.10000&select=id,value"
 expected='[{"id":10000,"value":"b7a782741f667201b54880c925faec4b"}]'
-query() { curl --fail --silent --max-time 3 "$url" | jq -e --argjson expected "$expected" '.==$expected' >/dev/null; }
+query() { curl --fail --silent --max-time 3 "$url" | jq -se --argjson expected "$expected" '. == [$expected]' >/dev/null; }
 for ((i=0; i<60; i++)); do
     if query; then break; fi
     sleep 1
 done
 [ "$i" -lt 60 ] || { echo 'API readiness check failed' >&2; exit 1; }
 state() {
-    ids=$("${compose[@]}" ps -q | sort)
+    local ids id record
+    ids=$("${compose[@]}" ps -q | sort) || return 1
     [ "$(printf '%s\n' "$ids" | wc -l | tr -d ' ')" = 2 ] || return 1
-    while IFS= read -r id; do "${cli[@]}" inspect --format '{{.Id}} {{.State.Running}} {{.State.StartedAt}} {{.RestartCount}}' "$id"; done <<< "$ids"
+    while IFS= read -r id; do
+        record=$("${cli[@]}" inspect --format '{{.Id}} {{.State.Running}} {{.State.StartedAt}} {{.RestartCount}}' "$id") || return 1
+        [[ $record == *" true "* ]] || return 1
+        printf '%s\n' "$record"
+    done <<< "$ids"
 }
 ac() { pmset -g batt | sed -n '1p'; }
 before=$(state)
@@ -100,5 +106,8 @@ jq -se --arg desktop_name "$desktop_name" --argjson lo "$measure_start" --argjso
 query
 after=$(state)
 [ "$before" = "$after" ] && [ "$(ac)" = "$power" ] || { echo 'Container or power state changed' >&2; exit 1; }
+"${compose[@]}" down --volumes --timeout 5
+started=0
 jq -n --arg app "$app" --arg vm "$vm" --arg power "$power" --argjson expected "$expected" \
-   '{app:$app,docker_info_cpu_bytes_version:$vm,power:$power,containers:2,rows_seeded:10000,query_before_and_after:$expected,same_container_start_times:true}' >"$run/run.json"
+   '{app:$app,docker_info_cpu_bytes_version:$vm,power:$power,containers:2,rows_seeded:10000,query_before_and_after:$expected,same_container_start_times:true}' >"$run/run.json.tmp"
+mv "$run/run.json.tmp" "$run/run.json"
