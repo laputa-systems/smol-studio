@@ -10,7 +10,7 @@
 
 # Smol Studio
 
-**Smol Studio, a Docker Desktop replacement for local containers and Linux VMs, used 61% less memory and 95% less CPU power than Docker Desktop in our M4 Max idle tests.**
+**Smol Studio is a Docker Desktop replacement for containers and Linux VMs that used 61% less memory and 82% less CPU than Docker Desktop with an idle web server on our M4 Max.**
 
 Studio runs Docker and Compose in a shared smolvm Linux VM on macOS and Linux. You can also create a local Kubernetes cluster or a separate VM. On Apple Silicon, a dedicated VM can run x86-64 images with Rosetta. Shells and coding agents use the Docker and Smol CLIs directly. [Tested Buildx, Testcontainers, Dev Containers, and Rosetta workflows](benchmarks/developer-workloads.md)
 
@@ -26,15 +26,15 @@ Choose **Home → Open project…**, select a folder with a Compose file, and cl
 
 The tables below are from a 14-core M4 Max MacBook Pro with 36 GB of memory. In a fresh-launch check on an 8 GB M1 Mac mini, the idle HTTP server used 574 MiB with Studio, 1,261 MiB with Docker Desktop 4.99.0, and 696 MiB with OrbStack. [M1 measurements](benchmarks/m1-mini.md)
 
-### Idle energy and resource use
+### Idle memory, CPU, and energy
 
-We measured memory with an idle HTTP server and CPU power with an idle database API. The power figure is the average of two ten-minute runs per app, using energy that macOS attributes to the app and its VM processes. Battery life requires a separate discharge test. [Power samples and host settings](benchmarks/energy.md#results)
+We measured memory and CPU use with an idle HTTP server. For energy, we ran an idle database API and averaged the CPU power that macOS attributed to each app and its VM over two ten-minute runs. [Energy samples and host settings](benchmarks/energy.md#results)
 
 | Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | Studio vs. Docker Desktop | OrbStack 2.2.5 | Studio vs. OrbStack |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Average CPU power from macOS counters, idle database API (two 10-minute runs) | 1.8 mW | 34.3 mW | 95% less CPU power | 4.1 mW | 56% less CPU power |
 | Memory with an idle HTTP server | 752 MiB | 1,946 MiB | 61% less memory | 1,016 MiB | 26% less memory |
 | CPU with an idle HTTP server (% of one core) | 0.96% | 5.22% | 82% less CPU | 1.79% | 46% less CPU |
+| Average CPU power from macOS counters, idle database API (two 10-minute runs) | 1.8 mW | 34.3 mW | 95% less CPU power | 4.1 mW | 56% less CPU power |
 
 The HTTP tests used a 4 GiB VM for Studio, an 8 GiB VM for Docker Desktop, and a 16 GiB VM for OrbStack. The power test used 8 GiB for each.
 
