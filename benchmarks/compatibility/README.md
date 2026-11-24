@@ -17,6 +17,15 @@ bash benchmarks/compatibility/run.sh desktop-linux
 bash benchmarks/compatibility/run.sh orbstack
 ```
 
+## Differences when switching from OrbStack
+
+| Workflow | Smol Studio 1.0.0 | OrbStack on macOS |
+| --- | --- | --- |
+| Run an Intel image on Apple Silicon | Enable Rosetta in a dedicated local VM. The default shared Docker workspace runs ARM64 images. | The Docker engine can run Intel images with Rosetta. [Container docs](https://docs.orbstack.dev/docker/) |
+| Use a local image in Kubernetes | Build for the target cluster or import the image into it. | The cluster can use locally built Docker images immediately. [Kubernetes docs](https://docs.orbstack.dev/kubernetes/) |
+| Run a Mac command from a Linux VM | Use SSH with Remote Login and an authorized key. | Prefix the command with `mac`. [Command docs](https://docs.orbstack.dev/machines/commands) |
+| Open a local web service by name | Studio’s local gateway uses `*.smol.localhost`. Update bookmarks that use OrbStack names. | Compose services use `service.project.orb.local`. [Domain docs](https://docs.orbstack.dev/docker/domains) |
+
 ## Move a Compose project with database records
 
 We imported a running two-service project from OrbStack. It had a named PostgreSQL volume, a health check, a Compose network, and an app built from a Dockerfile. The app queried the database by its Compose service name. Its check returned the same total before migration and after rebuilding in Studio. [Compose project and application check](../../tests/fixtures/orbstack-compose/)

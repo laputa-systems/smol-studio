@@ -16,6 +16,8 @@ A Docker Desktop replacement for containers, Compose, Kubernetes, and Linux VMs 
 
 ## Try Studio
 
+Local containers, Compose, Kubernetes, and Linux VMs work without a Smol account. Sign in to use Smol Cloud.
+
 Choose **Home → Open project…**, select your Compose folder, and click **Run project**. Check the services with `docker --context smol compose ps`.
 
 To run from source, use Rust 1.95+ and `cargo run --locked --bin smol-studio`. Containers require the Smol CLI, a compatible smolvm engine, and Docker CLI with Compose. The macOS package bundles them. Local VMs on Linux require access to `/dev/kvm`. [macOS build instructions](packaging/README.md)
