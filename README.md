@@ -16,6 +16,8 @@ A Docker Desktop replacement for containers, Compose, Kubernetes, and Linux VMs 
 
 ## Try Studio
 
+[Download for Mac (Apple Silicon, DMG)](https://github.com/smol-machines/smol-studio/releases/download/preview-45560937431-1/smol-studio-1.0.0-darwin-arm64.dmg). Open the disk image and drag **Smol Studio** to **Applications**. This private preview is ad hoc signed and has not been notarized. [ZIP and checksums](https://github.com/smol-machines/smol-studio/releases/tag/preview-45560937431-1)
+
 Local containers, Compose, Kubernetes, and Linux VMs work without a Smol account. Sign in to use Smol Cloud.
 
 Choose **Home → Open project…**, select your Compose folder, and click **Run project**. Check the services with `docker --context smol compose ps`.
