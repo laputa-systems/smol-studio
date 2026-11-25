@@ -1,0 +1,3 @@
+desktop	edit_build_load_ms	remove_ms	run_ms	host_http_ms	edit_to_response_ms
+Studio 1.0.0 + external smolvm 1.37.3	3652	724	175	23	4574
+Docker Desktop 4.56.0	4175	208	172	31	4586

@@ -37,6 +37,14 @@ A quick container replacement can keep its existing port forward. In the single 
 
 To repeat the agent comparison, build `smolvm-agent` for `aarch64-unknown-linux-musl` in release mode at `5c86c2ea` and `ff729416`. For each build, extract the test runtime’s agent rootfs into a separate directory and install the binary at `usr/local/bin/smolvm-agent`. Start the stopped test VM with `SMOLVM_AGENT_ROOTFS` set to that directory, then run the [replacement probe](probe.sh) with the same local NGINX image. The test used the Studio 1.0.0 preview host runtime. The modified agent is an upstream test build.
 
+## Released smolvm 1.37.3 on the M4 Max
+
+Studio’s existing 1.0.0 desktop started a fresh workspace with the official v1.37.3 CLI and engine supplied externally. After a port had been free for 1.3 s, the median wait for the first host HTTP response was **17.5 ms in Studio** and **24 ms in Docker Desktop 4.56.0**. Both ran the same exported NGINX image six times, on battery with 14 vCPUs and 8 GiB per VM. [Port samples](results/upstream-1.37.3-port.tsv)
+
+One full edit, rebuild and HTTP check took 4.574 s in Studio and 4.586 s in Docker Desktop. Studio spent 724 ms removing the old container and Docker Desktop spent 208 ms. One edit per app is too few to rank overall rebuild speed. [Edit timings](results/upstream-1.37.3-edit.tsv)
+
+To repeat, point Studio’s `--cli` at the [v1.37.3 CLI](https://github.com/smol-machines/smol/releases/tag/v1.37.3) with the [v1.37.3 engine](https://github.com/smol-machines/smolvm/releases/tag/v1.37.3) in its sibling `engine` directory. For this external setup, set `SMOLVM_BOOT_BINARY` to the engine launcher and `SMOLVM_AGENT_ROOTFS` to the engine archive’s extracted `agent-rootfs`. Set `SMOLVM_BIN` to that engine when running the [replacement probe](probe.sh). Studio used Docker Engine 29.10.0 with Linux 6.18.60. Docker Desktop used 29.1.3 with Linux 6.12.54. The full-edit timer began with a running engine, as in the [original trial](../trial.sh). The Studio executable SHA-256 was `2c4b951614c094f0959c6f5c17d1ba0d879e57e88989a193eee36c49b8041119`.
+
 ## Reproduce
 
 Follow the [NGINX benchmark setup](../README.md#reproduce) and set `TRACE_REPLACEMENT=1` when running each trial. For Studio, set `SMOLVM_BIN` to its bundled engine to collect the in-guest HTTP sample. Use the same machine data directory as Studio.
