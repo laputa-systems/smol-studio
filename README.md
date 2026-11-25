@@ -38,7 +38,7 @@ VM memory limits for the HTTP test were 4 GiB (Studio), 8 GiB (Docker Desktop), 
 
 ### Application performance
 
-Cold starts use an existing workspace. Compose starts use a cached image. The hash row times the full Compose command with Studio’s updated guest kernel.
+Cold starts use an existing workspace. Compose starts use a cached image. The hash row times the full Compose command, including Python startup.
 
 | Workload | Smol Studio 1.0.0 | Docker Desktop 4.56.0 | Studio vs. Docker Desktop | OrbStack 2.2.5 | Studio vs. OrbStack |
 | --- | ---: | ---: | ---: | ---: | ---: |

@@ -10,7 +10,7 @@ The original Studio 1.0.0 preview on the M4 Max spent a median of 310 ms waiting
 
 Each cell is the median of three runs. We alternated conditions in the same running container. The two hash columns measure the guest loop. The last column includes Compose, Python startup and exit. The [original chart](../README.md#results) recorded the whole command and sampled desktop processes. It has no guest throttle counters. OrbStack finished ahead of Studio in that session and behind it in this one. [Studio samples](results/studio-full.csv) · [Docker Desktop samples](results/docker-full.csv) · [OrbStack samples](results/orb-full.csv)
 
-The updated Apple Silicon preview renews an overdue CPU budget on the active vCPU. [Fix, comparison and CPU-limit tests](refill/README.md)
+The Studio preview on Apple Silicon renews an overdue CPU budget on the active vCPU. [Fix, comparison and CPU-limit tests](refill/README.md)
 
 ## Where the time went
 
