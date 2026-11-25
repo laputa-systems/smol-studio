@@ -45,7 +45,17 @@ Compose starts use a cached image. The hash row times the full Compose command, 
 | Compose startup to first HTTP response (engine running) | 0.72 s | 0.79 s | 10% faster | 0.51 s | 29% slower |
 | [Hash 8 GiB (one-CPU limit)](benchmarks/resources/http/hash/refill/README.md) | 4.64 s | 4.68 s | 1% faster | 5.27 s | 14% faster |
 
-[NGINX build and port-reuse measurements](benchmarks/application-performance/README.md)
+#### NGINX builds and port reuse
+
+Studio 1.0.0 used the upstream smolvm 1.37.3 release. Both runtimes had 14 vCPUs and 8 GiB on the same M4 Max.
+
+| Workload | Runs per runtime | Smol Studio | Docker Desktop 4.56.0 |
+| --- | ---: | ---: | ---: |
+| Build NGINX from source and load the image | 1 | 7.785 s | 8.471 s |
+| Edit one C file, rebuild, and serve the updated page | 1 | 4.574 s | 4.586 s |
+| First host HTTP response after a container reused a released port | 6 (median) | 17.5 ms | 24 ms |
+
+The build timings are single observations. Studio used an externally supplied CLI and engine for this run. [Setup and raw measurements](benchmarks/application-performance/replacement/README.md#released-smolvm-1373-on-the-m4-max)
 
 ### Filesystem performance
 
