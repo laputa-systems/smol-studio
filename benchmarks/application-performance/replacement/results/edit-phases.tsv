@@ -1,0 +1,6 @@
+trial	edit_build_load_ms	remove_ms	run_ms	ready_ms	end_to_end_ms
+studio-1	8214	767	197	1017	10195
+studio-2	3862	920	1768	167	6717
+docker-1	4032	259	186	36	4513
+studio-3	4086	811	174	1092	6163
+docker-2	4442	306	348	91	5187

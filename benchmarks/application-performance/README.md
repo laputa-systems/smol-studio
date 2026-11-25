@@ -21,6 +21,8 @@ Studio had the lowest median launch time, but its three launches ranged from 1.2
 
 Every clean build had zero compiler cache hits in 117 cacheable calls. Every rebuild had 116 hits, and the running server returned the changed header. One initial Docker Desktop launch started an unrelated container. We stopped that workload and repeated the trial with an empty engine. [Individual timings](results/samples.tsv) · [Engine, cache, and power checks](results/checks.tsv)
 
+The edited build step took 3.0 s in Studio and 3.2 s in Docker Desktop. Replacing the running container added the delay. [Network teardown and port timings](replacement/README.md)
+
 ## What we timed
 
 - **Desktop cold start to Docker ready.** With both the app and its engine stopped, launch the installed app and poll its explicit local context every 100 ms until `docker info` returns the daemon ID. The workspace already exists. Studio opens to Home, so the runner also invokes its bundled `--prepare-containers` command at launch to request the engine immediately. The Mac stays booted between trials.

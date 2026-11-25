@@ -5,6 +5,8 @@ ctx=${1:?Usage: trial.sh CONTEXT INPUT_DIRECTORY NEW_RESULT_DIRECTORY APP_BUNDLE
 inputs=$(cd "${2:?}" && pwd)
 result=${3:?}
 app=${4:?}
+trace=${TRACE_REPLACEMENT:-0}
+[[ $trace == 0 || $trace == 1 ]] || { echo "TRACE_REPLACEMENT must be 0 or 1" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 unset DOCKER_HOST DOCKER_CONTEXT BUILDX_BUILDER BUILDKIT_HOST DOCKER_DEFAULT_PLATFORM
 case "$ctx" in smol|desktop-linux|orbstack) ;; *) exit 2;; esac
@@ -99,10 +101,14 @@ t0=$(now)
 sed -i.bak 's/"Server: nginx" CRLF/"Server: nginx-bench" CRLF/' "$file"
 rm "$file.bak"
 build "$result/rebuild.log"
+if (( trace )); then built_at=$(now); fi
 "${d[@]}" rm -f "$name" >/dev/null
+if (( trace )); then removed_at=$(now); fi
 serve "$port"
+if (( trace )); then started_at=$(now); fi
 verify nginx-bench
-rebuild=$(( $(now) - t0 ))
+ready_at=$(now)
+rebuild=$(( ready_at - t0 ))
 # Require a cold compiler cache on the first build and exactly one recompiled file on the second.
 for phase in clean rebuild; do
     awk -v phase="$phase" '
@@ -113,3 +119,8 @@ done
 pmset -g batt | head -1 >"$result/power-after"
 cmp "$result/power-before" "$result/power-after"
 printf 'context\tlaunch_ms\tclean_build_ms\tedit_to_response_ms\n%s\t%d\t%d\t%d\n' "$ctx" "$launch" "$clean" "$rebuild" >"$work/times.tsv"
+if (( trace )); then
+    printf 'edit_build_load_ms\tremove_ms\trun_ms\thost_http_ms\n%d\t%d\t%d\t%d\n' \
+        "$((built_at-t0))" "$((removed_at-built_at))" "$((started_at-removed_at))" "$((ready_at-started_at))" >"$result/phases.tsv"
+    bash "$here/replacement/probe.sh" "$ctx" "$tag" "$result/replacement"
+fi
