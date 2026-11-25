@@ -44,11 +44,11 @@ Compose starts use a cached image. The hash row times the full Compose command, 
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Compose startup to first HTTP response (engine running) | 0.72 s | 0.79 s | 10% faster | 0.51 s | 29% slower |
 | [Hash 8 GiB (one-CPU limit)](benchmarks/resources/http/hash/refill/README.md) | 4.64 s | 4.68 s | 1% faster | 5.27 s | 14% faster |
-| Build NGINX from source and load the image | 7.785 s | 8.471 s | 9% faster | — | — |
-| Edit one C file, rebuild, and serve the updated page | 4.574 s | 4.586 s | <1% faster | — | — |
-| First HTTP response after NGINX reuses a released port | 17.5 ms | 24 ms | 37% faster | — | — |
+| Build NGINX from source and load the image | 7.53 s | 8.39 s | 11% faster | 8.14 s | 8% faster |
+| Edit one C file, rebuild, and serve the updated page | 4.63 s | 4.45 s | 4% slower | 4.69 s | 1% faster |
+| First HTTP response after NGINX reuses a released port | 18.5 ms | 25 ms | 35% faster | 17 ms | 8% slower |
 
-The NGINX tests used Studio with the upstream smolvm 1.37.3 release and Docker Desktop, each with 14 vCPUs and 8 GiB. Build and edit times are single runs. Port reuse shows the median of six runs. OrbStack ran in the [earlier build trials](benchmarks/application-performance/README.md#results) and [port trials](benchmarks/application-performance/replacement/README.md#container-replacement). A dash means there was no matching run in this comparison. [Setup and samples](benchmarks/application-performance/replacement/README.md#released-smolvm-1373-on-the-m4-max)
+The NGINX tests used Smol Studio 1.0.0 with external smolvm 1.37.3. Each desktop ran three build trials and six port-reuse checks per trial on the same M4 Max with 14 vCPUs and 8 GiB. [Method and samples](benchmarks/application-performance/results/nginx-1.37.3/README.md)
 
 ### Filesystem performance
 
