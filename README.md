@@ -48,7 +48,7 @@ Compose starts use a cached image. The hash row times the full Compose command, 
 | Edit one C file, rebuild, and serve the updated page | 4.574 s | 4.586 s | <1% faster | — | — |
 | First HTTP response after NGINX reuses a released port | 17.5 ms | 24 ms | 37% faster | — | — |
 
-The NGINX tests used Studio with the upstream smolvm 1.37.3 release and Docker Desktop, each with 14 vCPUs and 8 GiB. Build and edit times are single runs. Port reuse shows the median of six runs. A dash means the runtime was not measured. [Setup and samples](benchmarks/application-performance/replacement/README.md#released-smolvm-1373-on-the-m4-max)
+The NGINX tests used Studio with the upstream smolvm 1.37.3 release and Docker Desktop, each with 14 vCPUs and 8 GiB. Build and edit times are single runs. Port reuse shows the median of six runs. OrbStack ran in the [earlier build trials](benchmarks/application-performance/README.md#results) and [port trials](benchmarks/application-performance/replacement/README.md#container-replacement). A dash means there was no matching run in this comparison. [Setup and samples](benchmarks/application-performance/replacement/README.md#released-smolvm-1373-on-the-m4-max)
 
 ### Filesystem performance
 
