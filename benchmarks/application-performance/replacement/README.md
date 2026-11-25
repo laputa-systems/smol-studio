@@ -21,6 +21,22 @@ In three instrumented edits, Studio took 767–920 ms to remove the old containe
 
 The follow-up used macOS 26.1 on battery, Docker CLI 29.10.0 and 14 vCPUs per engine. Studio 1.0.0 preview used smolvm 1.36.1, Linux 6.18.60 and Docker Engine 29.10.0. Its ARM64 guest firmware SHA-256 was `40023e9a4a0f6f5eb6860b9fbb70c7592d6a4cbc71729aa1d3563ea647479b96`. Docker Desktop 4.56.0 used Linux 6.12.54 and Engine 29.1.3. Both used 8 GiB VM budgets. OrbStack 2.2.5 used Linux 7.2.12, Engine 29.8.2 and a 16 GiB budget with its existing Kubernetes services running. We ran the probes sequentially while other work was active on the Mac. Use the original controlled trials for end-to-end comparisons.
 
+## Docker port notifications on the M4 Max
+
+We tested a smolvm guest agent that checks listening ports when Docker starts or exits a container. After each `docker run -d` returned, we timed the first verified NGINX response on Mac loopback. The previous container had been removed and its port left unused for 1.3 seconds. [Upstream change](https://github.com/smol-machines/smolvm/pull/2444)
+
+| Guest agent or desktop | Runs | Median host HTTP time |
+| --- | ---: | ---: |
+| smolvm, one-second polling | 12 | 881 ms |
+| smolvm, Docker events and polling | 12 | 19.5 ms |
+| Docker Desktop 4.56.0 | 6 | 32.5 ms |
+
+Both agents ran in the same Studio test VM with the same firmware, Linux 6.18.60 and Docker Engine 29.10.0. We tested events, polling, polling, then events, restarting the VM between groups of six. The second pair reused the identical exported NGINX image. Docker Desktop ran the same probe first. Each engine had 14 vCPUs and an 8 GiB memory budget on macOS 26.1 with AC power. Other work was running on the Mac. [Individual HTTP timings](results/port-events-http.tsv)
+
+A quick container replacement can keep its existing port forward. In the single full edit per agent, host HTTP verification took 21 ms with polling and 26 ms with events. Build times varied widely. The measured gain applies when a port needs to be rediscovered. [Whole-edit timings](results/port-events-edit.tsv)
+
+To repeat the agent comparison, build `smolvm-agent` for `aarch64-unknown-linux-musl` in release mode at `5c86c2ea` and `ff729416`. For each build, extract the test runtime’s agent rootfs into a separate directory and install the binary at `usr/local/bin/smolvm-agent`. Start the stopped test VM with `SMOLVM_AGENT_ROOTFS` set to that directory, then run the [replacement probe](probe.sh) with the same local NGINX image. The test used the Studio 1.0.0 preview host runtime. The modified agent is an upstream test build.
+
 ## Reproduce
 
 Follow the [NGINX benchmark setup](../README.md#reproduce) and set `TRACE_REPLACEMENT=1` when running each trial. For Studio, set `SMOLVM_BIN` to its bundled engine to collect the in-guest HTTP sample. Use the same machine data directory as Studio.
