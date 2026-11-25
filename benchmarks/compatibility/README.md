@@ -102,6 +102,6 @@ Studio 1.0.0 opened and rendered a Wayland window on a Framework Laptop 13 Pro (
 
 ## Packaging the macOS build
 
-The paired 1.36.1 engine launches a VM subprocess with an ownership ticket. Its matching CLI must handle the same launch command when Kubernetes starts the VM. The packager probes both binaries and rejects a mismatched pair. The tested CLI was built from SDK commit `ddfaac3ef67442b2f37e1214f91fa5d4206fb990` with Studio’s [owned-boot patch](../../packaging/smol-cli-owned-boot.patch). This forwards the original ticket to the engine’s verifier.
+The paired 1.36.1 engine launches a VM subprocess with an ownership ticket. Its matching CLI must handle the same launch command when Kubernetes starts the VM. The packager probes both binaries and rejects a mismatched pair. The tested CLI was built from SDK commit `ddfaac3ef67442b2f37e1214f91fa5d4206fb990` with Studio’s [owned-boot patch](https://github.com/smol-machines/smol-studio/blob/132ccf17736db44cfb0158f8187c7da83722d872/packaging/smol-cli-owned-boot.patch). This forwards the original ticket to the engine’s verifier.
 
-The [Apple Silicon build instructions](../../packaging/README.md) identify the tested engine artifact and show how to verify it, build the matching CLI, and package Studio.
+The [Apple Silicon build instructions](../../packaging/README.md) identify the tested engine artifact and show how to verify it and package Studio.

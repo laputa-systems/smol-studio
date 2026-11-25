@@ -36,15 +36,18 @@ jobs:
           echo "WORK=$work" >> "$GITHUB_ENV"
           cd "$work"
           export PATH="$PATH:/opt/homebrew/bin"
-          gh release download runtime-darwin-arm64-cfs-refill-1 --repo "$GITHUB_REPOSITORY" --pattern '*.tar.gz'
+          args=()
+          if [[ "$GITHUB_REF_TYPE" != tag ]]; then args+=(--archived-preview); fi
+          bash "$GITHUB_WORKSPACE/packaging/fetch-macos-inputs.sh" "$work" "${args[@]}"
       - name: Build and verify the app
         run: |
           cd "$WORK"
           inputs="$GITHUB_WORKSPACE/packaging/macos-arm64-inputs.sha256"
-          shasum -a 256 -c "$inputs"
+          cli=(smol-*-darwin-arm64.tar.gz)
+          engine=(smolvm-*-darwin-arm64.tar.gz)
           python "$GITHUB_WORKSPACE/packaging/package.py" \
-            --cli-archive smol-1.36.1-darwin-arm64.tar.gz --cli-checksums "$inputs" \
-            --runtime-archive smolvm-1.36.1-darwin-arm64.tar.gz --checksums "$inputs" \
+            --cli-archive "${cli[0]}" --cli-checksums "$inputs" \
+            --runtime-archive "${engine[0]}" --checksums "$inputs" \
             --output "$WORK/dist"
           cd "$WORK/dist"
           shasum -a 256 -c *.zip.sha256
