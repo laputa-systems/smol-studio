@@ -2,7 +2,7 @@
 # The guest hash uses Python from the benchmark image.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-ctx=${1:?Usage: run.sh CONTEXT VM_PID [periods]}
+ctx=${1:?Usage: run.sh CONTEXT VM_PID [periods|quota]}
 vm=${2:?Supply the VM process PID}
 cli=(docker --context "$ctx")
 work=$(mktemp -d)
@@ -51,6 +51,8 @@ printf 'trial,condition,guest_wall_s,guest_cpu_s,guest_runqueue_s,cgroup_throttl
 conditions=(quota max pinned pinned quota max max pinned quota)
 if [[ ${3:-} == periods ]]; then
     conditions=(quota long short short quota long long short quota)
+elif [[ ${3:-} == quota ]]; then
+    conditions=(quota quota quota)
 elif [[ -n ${3:-} ]]; then
     echo "Unknown experiment: $3" >&2
     exit 2

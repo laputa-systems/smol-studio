@@ -1,6 +1,6 @@
 # Why the one-CPU limit affects the 8 GiB hash
 
-On the M4 Max, Studio spent a median of 310 ms waiting for Linux to let its container run again. Docker Desktop spent 4 ms and OrbStack spent 442 ms. Removing the CPU limit brought the three hash times within 0.04 s. Each hash used a single thread throughout.
+The original Studio 1.0.0 preview on the M4 Max spent a median of 310 ms waiting for Linux to let its container run again. Docker Desktop spent 4 ms and OrbStack spent 442 ms. Removing the CPU limit brought the three hash times within 0.04 s. Each hash used a single thread throughout.
 
 | Runtime | Hash with one-CPU limit | Time throttled during hash | Hash without limit | Complete Compose command with limit |
 | --- | ---: | ---: | ---: | ---: |
@@ -10,11 +10,13 @@ On the M4 Max, Studio spent a median of 310 ms waiting for Linux to let its cont
 
 Each cell is the median of three runs. We alternated conditions in the same running container. The two hash columns measure the guest loop. The last column includes Compose, Python startup and exit. The [original chart](../README.md#results) recorded the whole command and sampled desktop processes. It has no guest throttle counters. OrbStack finished ahead of Studio in that session and behind it in this one. [Studio samples](results/studio-full.csv) · [Docker Desktop samples](results/docker-full.csv) · [OrbStack samples](results/orb-full.csv)
 
+The updated Apple Silicon preview renews an overdue CPU budget on the active vCPU. [Fix, comparison and CPU-limit tests](refill/README.md)
+
 ## Where the time went
 
 - **The guest scheduler suspended the hash.** With the one-CPU quota, Studio’s three runs spent 213, 310 and 347 ms waiting on the guest run queue. The cgroup reported throttling within 1 ms of each wait. The thread recorded zero CPU migrations. Pinning it to one guest CPU still produced waits up to 665 ms. With the quota removed, all three waits were under 0.3 ms. [Studio samples](results/studio-full.csv)
 - **The refill interval matters.** Linux normally gives this container 100 ms of CPU time per 100 ms period. After a VM restart, we varied the period while keeping the allowance at exactly one CPU. At 10, 100 and 1,000 ms, the median hash took 7.377, 4.452 and 4.486 s. The corresponding throttle times were 2.927, 0.041 and 0.010 s. The 100 ms result also shows how much throttling can vary between sessions. [Period trials](results/studio-periods.csv) · [Linux CPU bandwidth control](https://docs.kernel.org/scheduler/sched-bwc.html)
-- **Idle guest CPUs woke late.** In a separate test without a CPU quota, a thread slept for 1, 5 or 10 ms. With its guest CPU otherwise idle, Studio woke a median of 5.44 ms past the requested time and up to 35.33 ms late. With a low-priority busy loop on the same guest CPU, the median fell to 0.06 ms. Docker Desktop’s idle and busy medians were 1.45 and 1.00 ms. OrbStack’s were 4.09 and 0.06 ms. This points to idle timer delivery as a candidate for late quota refills. We did not trace the kernel’s refill callback or the host vCPU wakeup. [Studio](results/studio-wakeup.csv) · [Docker Desktop](results/docker-wakeup.csv) · [OrbStack](results/orb-wakeup.csv)
+- **Idle guest CPUs woke late.** In a separate test without a CPU quota, a thread slept for 1, 5 or 10 ms. With its guest CPU otherwise idle, Studio woke a median of 5.44 ms past the requested time and up to 35.33 ms late. With a low-priority busy loop on the same guest CPU, the median fell to 0.06 ms. Docker Desktop’s idle and busy medians were 1.45 and 1.00 ms. OrbStack’s were 4.09 and 0.06 ms. This points to idle timer delivery as a candidate for late quota refills. A later guest trace captured the delayed refill callback. [Trace and fix](refill/README.md) [Studio](results/studio-wakeup.csv) · [Docker Desktop](results/docker-wakeup.csv) · [OrbStack](results/orb-wakeup.csv)
 - **SHA-256 acceleration works.** On the verified Studio shared VM, the same image hashed 1 GiB in 0.593 s. Masking OpenSSL’s ARM SHA-256 capability raised that to 3.038 s. Both paths produced the same digest. [Capability test](results/studio-sha.csv)
 
 ## Reproduce

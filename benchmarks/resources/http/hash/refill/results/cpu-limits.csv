@@ -1,0 +1,7 @@
+runtime,cpu_limit,elapsed_s,cgroup_cpu_s,average_cores,throttled_periods
+release,0.5,8.076696,4.057528,0.502375,81
+release,1,8.010353,8.049599,1.004899,80
+release,2,8.039633,15.768564,1.961354,72
+docker,0.5,8.006464,4.001811,0.499823,80
+docker,1,8.005970,8.000466,0.999312,80
+docker,2,8.004861,16.006710,1.999624,80

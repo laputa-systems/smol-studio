@@ -36,7 +36,7 @@ jobs:
           echo "WORK=$work" >> "$GITHUB_ENV"
           cd "$work"
           export PATH="$PATH:/opt/homebrew/bin"
-          gh release download runtime-darwin-arm64-a0b78c4f --repo "$GITHUB_REPOSITORY" --pattern '*.tar.gz'
+          gh release download runtime-darwin-arm64-cfs-refill-1 --repo "$GITHUB_REPOSITORY" --pattern '*.tar.gz'
       - name: Build and verify the app
         run: |
           cd "$WORK"

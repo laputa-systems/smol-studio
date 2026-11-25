@@ -1,0 +1,52 @@
+--- a/kernel/sched/fair.c
++++ b/kernel/sched/fair.c
+@@ -5823,11 +5823,10 @@
+ 	return &tg->cfs_bandwidth;
+ }
+ 
+-/*
+- * A pinned period timer can be overdue on an idle vCPU. Let an active
+- * runqueue renew the expired period before it throttles. Leave existing
+- * waiters and any in-flight callback to the normal distribution path.
+- */
++/* Lab switch for paired measurements in one VM. */
++static bool smol_refill;
++core_param(smol_refill, smol_refill, bool, 0644);
++
+ static void refill_elapsed_period(struct cfs_bandwidth *cfs_b)
+ {
+ 	struct hrtimer *timer = &cfs_b->period_timer;
+@@ -5843,6 +5842,7 @@
+ 	if (elapsed) {
+ 		cfs_b->nr_periods += elapsed;
+ 		__refill_cfs_bandwidth_runtime(cfs_b);
++		trace_printk("quota_catchup %p periods=%llu\n", cfs_b, elapsed);
+ 	}
+ 	hrtimer_start_expires(timer, HRTIMER_MODE_ABS_PINNED);
+ }
+@@ -5863,7 +5863,7 @@
+ 	else {
+ 		start_cfs_bandwidth(cfs_b);
+ 
+-		if (!cfs_b->runtime)
++		if (!cfs_b->runtime && READ_ONCE(smol_refill))
+ 			refill_elapsed_period(cfs_b);
+ 
+ 		if (cfs_b->runtime > 0) {
+@@ -6192,6 +6192,7 @@
+ 		 */
+ 		dequeue = 0;
+ 	} else {
++		trace_printk("quota_block %p remaining_ns=%lld\n", cfs_b, (s64)hrtimer_expires_remaining(&cfs_b->period_timer));
+ 		list_add_tail_rcu(&cfs_rq->throttled_list,
+ 				  &cfs_b->throttled_cfs_rq);
+ 	}
+@@ -6683,6 +6684,8 @@
+ 
+ 	raw_spin_lock_irqsave(&cfs_b->lock, flags);
+ 	for (;;) {
++		if (!list_empty(&cfs_b->throttled_cfs_rq))
++			trace_printk("quota_refill %p remaining_ns=%lld\n", cfs_b, (s64)hrtimer_expires_remaining(timer));
+ 		overrun = hrtimer_forward_now(timer, cfs_b->period);
+ 		if (!overrun)
+ 			break;

@@ -6,6 +6,8 @@ We built Smol Studio 1.0.0 in release mode with its shared container VM (smolvm 
 
 ## Results
 
+These measurements used the original Studio 1.0.0 firmware. [Hash results with the updated firmware](hash/refill/README.md)
+
 With the Compose server idle for 30 seconds, macOS estimated 0.047 J of CPU energy for Studio and 0.975 J for Docker Desktop. The 95% difference amounts to about 31 mW during this 30-second sample, which began five seconds after startup. The VM allocations also differed. [Ten-minute energy comparison with matched VM allocations](../energy/README.md)
 
 OrbStack 2.2.5 ran separately on the same host with Kubernetes off and a 16 GiB VM. The table gives medians and ranges across three trials per app. Startup begins with the desktop app running.
