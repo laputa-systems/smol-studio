@@ -4,6 +4,8 @@
 
 [Desktop launch to Docker readiness on the M1 Mac mini](results/app-launch-m1-mini/README.md)
 
+[First container workspace setup and restart on the M1 Mac mini](results/bundled-engine-m1-mini/README.md)
+
 ## Earlier cold-start and build trials
 
 We built NGINX 1.28.0 from source on a 14-core M4 Max MacBook Pro with 36 GB of memory and macOS 26.1. Each desktop had 14 vCPUs and an 8 GiB VM memory budget. Kubernetes was off. All trials ran on battery power with one desktop running at a time.
