@@ -119,8 +119,17 @@ pub(crate) struct Shared {
     inner: Arc<Mutex<State>>,
     changed: Arc<Condvar>,
     named: Feed,
+    /// Holders that keep the lock across cloud I/O, counted from before they take it.
+    lasting: Arc<std::sync::atomic::AtomicUsize>,
 }
-pub(crate) struct Guard<'a>(MutexGuard<'a, State>, &'a Condvar);
+pub(crate) struct Guard<'a>(MutexGuard<'a, State>, &'a Condvar, Option<Lasting>);
+/// Announces a holder that keeps the routing lock across cloud I/O.
+struct Lasting(Arc<std::sync::atomic::AtomicUsize>);
+impl Drop for Lasting {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
 impl std::ops::Deref for Guard<'_> {
     type Target = Registry;
     fn deref(&self) -> &Registry {
@@ -220,6 +229,24 @@ impl Shared {
     pub fn named_apps(&self) -> Feed {
         self.named.clone()
     }
+    /// The observer and registrations take this lock for an instant many times
+    /// a second, and a machine action takes its turn after them. A holder that
+    /// keeps it across cloud I/O announces itself first, and the action asks
+    /// the user to retry instead of waiting behind it.
+    fn lock_for_action(&self) -> Result<MutexGuard<'_, State>> {
+        loop {
+            if self.lasting.load(std::sync::atomic::Ordering::Acquire) > 0 {
+                return Err("App access is updating. Retry this machine action.".into());
+            }
+            match self.inner.try_lock() {
+                Ok(state) => return Ok(state),
+                Err(std::sync::TryLockError::WouldBlock) => std::thread::yield_now(),
+                Err(std::sync::TryLockError::Poisoned(_)) => {
+                    return Err("App routing is unavailable.".into());
+                }
+            }
+        }
+    }
     pub fn set_local_runtime(&self, runtime: crate::runtime::Runtime) -> Result<()> {
         let mut state = self
             .inner
@@ -239,10 +266,7 @@ impl Shared {
 
     pub fn hold_local(&self, runtime: &crate::runtime::Runtime, name: &str) -> Result<LocalHold> {
         let scope = Resource::local(runtime, name, 0)?;
-        let mut state = self
-            .inner
-            .try_lock()
-            .map_err(|_| "App access is updating. Retry this machine action.")?;
+        let mut state = self.lock_for_action()?;
         state.epoch = state.epoch.wrapping_add(1);
         if let Some(registry) = state.registry.as_mut() {
             registry.suspend_matching(|row, _| same_local_machine(&row.resource, &scope))?;
@@ -254,6 +278,15 @@ impl Shared {
             scope,
         })
     }
+    /// Load for work that keeps the lock across cloud I/O; machine actions do not wait for it.
+    pub fn load_lasting(&self, path: PathBuf) -> Result<Guard<'_>> {
+        self.lasting
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let lasting = Lasting(self.lasting.clone());
+        let mut guard = self.load(path)?;
+        guard.2 = Some(lasting);
+        Ok(guard)
+    }
     pub fn load(&self, path: PathBuf) -> Result<Guard<'_>> {
         let mut guard = self
             .inner
@@ -264,7 +297,7 @@ impl Shared {
             registry.named_feed = self.named.clone();
             guard.registry = Some(registry);
         }
-        Ok(Guard(guard, &self.changed))
+        Ok(Guard(guard, &self.changed, None))
     }
     pub fn suspend_cloud(&self) -> Result<()> {
         if let Some(registry) = self
@@ -290,12 +323,9 @@ impl Shared {
         }
         Ok(())
     }
-    /// UI lifecycle changes never wait behind cloud I/O or a settings write.
+    /// UI lifecycle changes take their turn after a momentary holder and never wait behind cloud I/O.
     pub fn suspend_local(&self, runtime: &crate::runtime::Runtime, name: &str) -> Result<()> {
-        let mut guard = self
-            .inner
-            .try_lock()
-            .map_err(|_| "App access is updating. Retry this machine action.")?;
+        let mut guard = self.lock_for_action()?;
         guard.epoch = guard.epoch.wrapping_add(1);
         if let Some(registry) = guard.registry.as_mut() {
             let scope = Resource::local(runtime, name, 0)?;
@@ -447,8 +477,8 @@ impl Registry {
             let mut random = [0u8; 16];
             getrandom::fill(&mut random).map_err(|_| "Cannot allocate an app identity.")?;
             let id: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
-            let listener = Tunnel::bind_http(0, &format!("smol-{id}"))
-                .map_err(|_| "Cannot reserve an app address.")?;
+            let listener =
+                reserve(&format!("smol-{id}")).map_err(|_| "Cannot reserve an app address.")?;
             let row = Saved {
                 id: id.clone(),
                 port: listener.address().port(),
@@ -759,10 +789,20 @@ impl Registry {
     }
 }
 
+/// Reserve a new app address on a free port that the system chooses.
+#[cfg(not(test))]
+fn reserve(name: &str) -> smolmachines::Result<Tunnel> {
+    Tunnel::bind_http(0, name)
+}
+#[cfg(test)]
+use tests::reserve;
+
 impl Drop for Registry {
     fn drop(&mut self) {
         self.named.clear();
         self.named_feed.publish(Vec::new());
+        #[cfg(test)]
+        tests::await_released(self);
     }
 }
 
@@ -1105,6 +1145,71 @@ mod tests {
         assert_eq!(fetch(&url).unwrap(), "app");
         shared.suspend_local(&runtime, "dev").unwrap();
         assert!(fetch(&url).is_err());
+    }
+
+    /// Tests reopen saved addresses as a restarted app would, in a process that
+    /// runs other tests. Between closing and reopening, a port the system chose
+    /// could be given to another test's listener, so reserve test addresses on
+    /// ports the system does not assign.
+    pub(super) fn reserve(name: &str) -> smolmachines::Result<Tunnel> {
+        let mut attempts = 0;
+        loop {
+            match Tunnel::bind_http(crate::test_support::unassigned_port(), name) {
+                Err(_) if attempts < 1_000 => attempts += 1,
+                result => return result,
+            }
+        }
+    }
+
+    /// A test that reopens a registry stands for a restart of the app, after
+    /// which nothing holds the old listeners. Within one test process a child
+    /// that another test is spawning can hold a copy of them until it execs,
+    /// so close them here and wait until nothing listens on their ports.
+    pub(super) fn await_released(registry: &mut Registry) {
+        let ports: Vec<u16> = registry
+            .saved
+            .iter()
+            .filter(|row| registry.listeners.contains_key(&row.id))
+            .map(|row| row.port)
+            .collect();
+        registry.listeners.clear();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        for port in ports {
+            while std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+
+    #[test]
+    fn machine_actions_follow_a_momentary_holder_and_do_not_wait_behind_cloud_work() {
+        let root = tempfile::tempdir().unwrap();
+        let shared = Shared::default();
+        let runtime = crate::runtime::Runtime {
+            executable: "unused-cli".into(),
+            state_dir: None,
+        };
+        let (held, is_held) = std::sync::mpsc::channel();
+        let state = shared.inner.clone();
+        let holder = std::thread::spawn(move || {
+            let guard = state.lock().unwrap();
+            held.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+            drop(guard);
+        });
+        is_held.recv().unwrap();
+        shared.suspend_local(&runtime, "dev").unwrap();
+        drop(shared.hold_local(&runtime, "dev").unwrap());
+        holder.join().unwrap();
+
+        let cloud_work = shared.load_lasting(root.path().join("apps.json")).unwrap();
+        let error = shared.hold_local(&runtime, "dev").err().unwrap();
+        assert!(error.contains("Retry this machine action"), "{error}");
+        assert!(shared.suspend_local(&runtime, "dev").is_err());
+        drop(cloud_work);
+        drop(shared.hold_local(&runtime, "dev").unwrap());
     }
 
     #[test]
