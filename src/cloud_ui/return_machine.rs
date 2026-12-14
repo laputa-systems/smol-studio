@@ -35,7 +35,7 @@ impl CloudView {
             egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 260.0).max(180.0)).show(ui, |ui| {
                 let recorded = view.record.is_some();
                 if let Some(record) = &view.record {
-                    ui.label(design::heading(if record.phase == Phase::Complete { "Return completed" } else if record.stopped { "Transfer stopped" } else { "Transfer needs attention" }, 15.0));
+                    ui.label(design::heading(if record.phase == Phase::Complete { "Return completed" } else if record.stopped { "Transfer stopped" } else { "Transfer needs attention" }, 16.0));
                     if record.phase == Phase::Complete {
                         ui.label("The machine passed execution checks here. Keep the cloud copy paused while working locally.");
                         if !record.plan.ports.is_empty() {
@@ -74,7 +74,7 @@ impl CloudView {
                                 });
                             }
                         });
-                        ui.label(RichText::new("Saved Studio app URLs reconnect here after the move. Connections briefly interrupt during transfer; direct cloud URLs stop while the cloud copy is paused.").size(12.0).color(design::palette(ui).muted));
+                        design::note(ui, "Saved Studio app URLs reconnect here after the move. Connections briefly interrupt during transfer; direct cloud URLs stop while the cloud copy is paused.");
                         if let Err(error) = plan.validate() { design::notice(ui, &error); }
                     }
                 }

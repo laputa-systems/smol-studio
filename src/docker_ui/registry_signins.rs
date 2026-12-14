@@ -57,12 +57,12 @@ impl DockerView {
                     }
                     if let Some(error) = &form.error {
                         ui.add_space(10.0); design::error_notice(ui, "Sign-in migration needs attention", error);
-                        ui.label("Helper settings are only changed after verification. A failed or stopped copy can leave verified credentials in the native store; original credentials are retained. Review again to retry.");
+                        design::note(ui, "Helper settings are only changed after verification. A failed or stopped copy can leave verified credentials in the native store; original credentials are retained. Review again to retry.");
                     }
                 });
             if form.plan.as_ref().is_some_and(|plan| plan.needed()) {
                 ui.add_space(12.0);
-                ui.label("Applies to all Docker contexts, including Docker Desktop and OrbStack. Your default context and custom sign-in helpers stay unchanged. Keep Studio’s terminal tools installed.");
+                design::note(ui, "Applies to all Docker contexts, including Docker Desktop and OrbStack. Your default context and custom sign-in helpers stay unchanged. Keep Studio’s terminal tools installed.");
             }
             ui.add_space(12.0); ui.separator(); ui.add_space(8.0);
             ui.horizontal_wrapped(|ui| {
@@ -70,7 +70,7 @@ impl DockerView {
                     ui.spinner(); ui.label(self.status());
                     if let Some(stop) = self.worker.transfer_cancellation() {
                         let stopping = stop.load(Ordering::Acquire);
-                        if ui.add_enabled(!stopping, egui::Button::new(if stopping { "Stopping…" } else { "Stop" })).clicked() { stop.store(true, Ordering::Release); }
+                        if ui.add_enabled(!stopping, egui::Button::new(if stopping { "Stopping" } else { "Stop" })).clicked() { stop.store(true, Ordering::Release); }
                     }
                 } else {
                     if let Some(plan) = &form.plan && plan.needed() && ui.add(design::primary(ui, "Migrate sign-ins")).clicked() { apply = Some(plan.clone()); }

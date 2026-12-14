@@ -138,10 +138,35 @@ impl KubernetesView {
             || self.image_form.is_some()
     }
     pub fn status(&self) -> &str {
-        self.pending
-            .as_ref()
-            .map(|p| p.action.label())
-            .unwrap_or(&self.activity)
+        match &self.pending {
+            // A refresh over clusters already on screen is the background poll.
+            Some(p) if !(self.valid && matches!(p.action, Action::Refresh { .. })) => {
+                p.action.label()
+            }
+            _ => &self.activity,
+        }
+    }
+
+    pub(crate) fn cluster_names(&self) -> impl Iterator<Item = &str> {
+        self.clusters.iter().map(|cluster| cluster.name.as_str())
+    }
+
+    /// Selects a cluster as clicking its row does.
+    pub(crate) fn open_cluster(&mut self, ctx: &egui::Context, runtime: &Runtime, name: &str) {
+        if self.foreground_available()
+            && self.selected.as_deref() != Some(name)
+            && self.clusters.iter().any(|cluster| cluster.name == name)
+        {
+            self.selected = Some(name.into());
+            self.details = None;
+            self.submit(
+                ctx,
+                runtime,
+                Action::Refresh {
+                    selected: self.selected.clone(),
+                },
+            );
+        }
     }
 
     fn foreground_available(&self) -> bool {
@@ -377,142 +402,116 @@ impl KubernetesView {
     pub fn ui(&mut self, ui: &mut egui::Ui, runtime: &Runtime, frame: &eframe::Frame) -> bool {
         let ctx = ui.ctx().clone();
         let mut open_settings = false;
-        egui::Panel::top("kubernetes-heading")
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(design::palette(ui).base)
-                    .inner_margin(egui::Margin::symmetric(22, 14)),
-            )
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    design::resource_heading(ui, Icon::Network, "Kubernetes", "Local clusters");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add_enabled(self.can_create(), design::primary(ui, "New cluster"))
-                            .clicked()
-                        {
-                            self.pending = None;
-                            self.create = Some(Form::default());
-                            self.error = None;
-                        }
-                        if ui
-                            .add_enabled(self.foreground_available(), egui::Button::new("Refresh"))
-                            .clicked()
-                        {
-                            self.submit(
-                                &ctx,
-                                runtime,
-                                Action::Refresh {
-                                    selected: self.selected.clone(),
-                                },
-                            );
-                        }
-                        ui.toggle_value(&mut self.terminal_setup_open, "Command-line tools");
-                        if self.pending.is_some() {
-                            ui.spinner();
-                        }
-                    });
+        design::page_header(ui, |ui| {
+            ui.horizontal(|ui| {
+                design::section_title(ui, "Kubernetes", "Local clusters");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled(self.can_create(), design::primary(ui, "New cluster"))
+                        .clicked()
+                    {
+                        self.pending = None;
+                        self.create = Some(Form::default());
+                        self.error = None;
+                    }
+                    if ui
+                        .add_enabled(self.foreground_available(), egui::Button::new("Refresh"))
+                        .clicked()
+                    {
+                        self.submit(
+                            &ctx,
+                            runtime,
+                            Action::Refresh {
+                                selected: self.selected.clone(),
+                            },
+                        );
+                    }
+                    ui.toggle_value(&mut self.terminal_setup_open, "Command-line tools");
                 });
-                if self.agent_progress_active() {
+            });
+            if self.agent_progress_active() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(&self.activity);
+                    if ui.button("Stop operation").clicked() {
+                        self.stop_agent();
+                    }
+                });
+            }
+            if self.terminal_setup_open {
+                ui.separator();
+                ui.label("Choose where kubectl sends commands from this computer.");
+                ui.add_enabled_ui(!self.mutating(), |ui| self.host_contexts.ui(ui));
+                if let Some(details) = self.details.clone().filter(|d| d.cluster.ready()) {
+                    let name = &details.cluster.name;
+                    let enabled = self.valid && self.foreground_available() && !self.mutating();
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(&self.activity);
-                        if ui.button("Stop operation").clicked() {
-                            self.stop_agent();
+                        if ui
+                            .add_enabled(
+                                enabled,
+                                egui::Button::new(format!("Use {name} in terminal")),
+                            )
+                            .clicked()
+                        {
+                            self.submit(&ctx, runtime, Action::UseWithKubectl(name.clone()));
+                        }
+                        if ui
+                            .add_enabled(enabled, egui::Button::new("Export connection file"))
+                            .on_hover_text("Save this cluster’s kubeconfig.")
+                            .clicked()
+                        {
+                            self.exporting = Some(name.clone());
+                            self.picker.open_file(
+                                frame,
+                                Some(&format!("smol-{name}.kubeconfig")),
+                                &ctx,
+                            );
                         }
                     });
                 }
-                if self.terminal_setup_open {
-                    ui.separator();
-                    ui.label("Choose where kubectl sends commands from this computer.");
-                    ui.add_enabled_ui(!self.mutating(), |ui| self.host_contexts.ui(ui));
-                    if let Some(details) = self.details.clone().filter(|d| d.cluster.ready()) {
-                        let name = &details.cluster.name;
-                        let enabled = self.valid && self.foreground_available() && !self.mutating();
-                        ui.horizontal_wrapped(|ui| {
-                            if ui
-                                .add_enabled(
-                                    enabled,
-                                    egui::Button::new(format!("Use {name} in terminal")),
-                                )
-                                .clicked()
+            }
+        });
+        design::inventory_panel(ui, |ui| {
+            design::workspace_search(ui, &mut self.query, "Search clusters…");
+            ui.add_space(12.0);
+            let query = self.query.to_lowercase();
+            let edge = design::reach_panel_edge(ui, design::LIST_MARGIN);
+            egui::ScrollArea::vertical()
+                .id_salt("cluster-list")
+                .auto_shrink([false, false])
+                .content_margin(edge)
+                .show(ui, |ui| {
+                    let clusters = self.clusters.clone();
+                    let mut visible = clusters
+                        .iter()
+                        .filter(|c| c.name.to_lowercase().contains(&query))
+                        .peekable();
+                    if visible.peek().is_none() && !query.is_empty() {
+                        design::note(ui, "No matches");
+                    }
+                    for cluster in visible {
+                        ui.add_enabled_ui(self.foreground_available(), |ui| {
+                            let selected = self.selected.as_ref() == Some(&cluster.name);
+                            if design::resource_row(
+                                ui,
+                                selected,
+                                &cluster.name,
+                                &cluster.version,
+                                &cluster.phase,
+                                Icon::Kubernetes,
+                            )
+                            .clicked()
                             {
-                                self.submit(&ctx, runtime, Action::UseWithKubectl(name.clone()));
-                            }
-                            if ui
-                                .add_enabled(enabled, egui::Button::new("Export connection file…"))
-                                .on_hover_text("Save this cluster’s kubeconfig.")
-                                .clicked()
-                            {
-                                self.exporting = Some(name.clone());
-                                self.picker.open_file(
-                                    frame,
-                                    Some(&format!("smol-{name}.kubeconfig")),
-                                    &ctx,
-                                );
+                                self.open_cluster(&ctx, runtime, &cluster.name);
                             }
                         });
                     }
-                }
-            });
-        egui::Panel::left("kubernetes-clusters")
-            .resizable(true)
-            .default_size(240.0)
-            .min_size(220.0)
-            .max_size(360.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(design::palette(ui).surface)
-                    .inner_margin(12),
-            )
-            .show(ui, |ui| {
-                design::workspace_search(ui, &mut self.query, "Search clusters…");
-                ui.add_space(12.0);
-                let query = self.query.to_lowercase();
-                egui::ScrollArea::vertical()
-                    .id_salt("cluster-list")
-                    .show(ui, |ui| {
-                        let clusters = self.clusters.clone();
-                        let mut visible = clusters
-                            .iter()
-                            .filter(|c| c.name.to_lowercase().contains(&query))
-                            .peekable();
-                        if visible.peek().is_none() && !query.is_empty() {
-                            ui.label("No matching clusters");
-                        }
-                        for cluster in visible {
-                            ui.add_enabled_ui(self.foreground_available(), |ui| {
-                                let selected = self.selected.as_ref() == Some(&cluster.name);
-                                if design::resource_row(
-                                    ui,
-                                    selected,
-                                    &cluster.name,
-                                    &cluster.version,
-                                    &cluster.phase,
-                                    Icon::Network,
-                                )
-                                .clicked()
-                                    && !selected
-                                {
-                                    self.selected = Some(cluster.name.clone());
-                                    self.details = None;
-                                    self.submit(
-                                        &ctx,
-                                        runtime,
-                                        Action::Refresh {
-                                            selected: self.selected.clone(),
-                                        },
-                                    );
-                                }
-                            });
-                        }
-                    });
-            });
+                });
+        });
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
                     .fill(design::palette(ui).base)
-                    .inner_margin(24),
+                    .inner_margin(design::PAGE_MARGIN),
             )
             .show(ui, |ui| {
                 if let Some(error) = &self.error {
@@ -522,48 +521,53 @@ impl KubernetesView {
                 if let Some(details) = self.details.clone() {
                     self.details_ui(ui, runtime, &details);
                 } else if !self.valid {
-                    ui.add_space(70.0);
                     if self.error.is_some() {
-                        design::empty_state(
+                        design::empty_page(
                             ui,
-                            Icon::Network,
+                            Icon::Kubernetes,
                             "Kubernetes is unavailable",
                             "Check the selected runtime.",
+                            |ui| {
+                                open_settings = ui.button("Runtime settings").clicked();
+                                ui.collapsing("Connection details", |ui| {
+                                    ui.label("Runtime used by Studio");
+                                    ui.monospace(runtime.executable.display().to_string());
+                                });
+                            },
                         );
-                        ui.add_space(16.0);
-                        open_settings = ui.button("Runtime settings").clicked();
-                        ui.collapsing("Connection details", |ui| {
-                            ui.label("Runtime used by Studio");
-                            ui.monospace(runtime.executable.display().to_string());
-                        });
                     } else {
-                        design::empty_state(
+                        design::empty_page(
                             ui,
-                            Icon::Network,
+                            Icon::Kubernetes,
                             "Loading clusters",
                             "Reading local cluster status…",
+                            |ui| {
+                                ui.spinner();
+                            },
                         );
-                        ui.spinner();
                     }
                 } else if !self.clusters.is_empty() {
                     ui.label("Loading cluster details…");
                 } else {
-                    ui.add_space(70.0);
-                    design::empty_state(
+                    design::empty_page(
                         ui,
-                        Icon::Network,
+                        Icon::Kubernetes,
                         "No local clusters",
                         "A cluster runs your apps together on a dedicated Smol machine.",
+                        |ui| {
+                            if ui
+                                .add_enabled(
+                                    self.can_create(),
+                                    design::primary(ui, "Create cluster"),
+                                )
+                                .clicked()
+                            {
+                                self.pending = None;
+                                self.create = Some(Form::default());
+                                self.error = None;
+                            }
+                        },
                     );
-                    ui.add_space(16.0);
-                    if ui
-                        .add_enabled(self.can_create(), design::primary(ui, "Create cluster"))
-                        .clicked()
-                    {
-                        self.pending = None;
-                        self.create = Some(Form::default());
-                        self.error = None;
-                    }
                 }
             });
         self.dialogs(&ctx, runtime);
@@ -581,7 +585,7 @@ impl KubernetesView {
         }
         design::resource_heading(
             ui,
-            Icon::Network,
+            Icon::Kubernetes,
             &cluster.name,
             &format!(
                 "{} · {} · Machine: {}",
@@ -635,7 +639,7 @@ impl KubernetesView {
                     );
                 }
                 if ui
-                    .add_enabled(enabled, egui::Button::new("Delete…"))
+                    .add_enabled(enabled, egui::Button::new("Delete"))
                     .clicked()
                 {
                     ui.close();
@@ -668,7 +672,7 @@ impl KubernetesView {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("App ingress");
                     ui.hyperlink_to(address, address);
-                    if ui.small_button("Copy URL").clicked() {
+                    if ui.add(design::copy_button("Copy URL")).clicked() {
                         ctx.copy_text(address.clone());
                     }
                 });
@@ -720,7 +724,7 @@ impl KubernetesView {
             if ui
                 .add_enabled(
                     enabled && cluster.ready(),
-                    egui::Button::new("Import image…"),
+                    egui::Button::new("Import image"),
                 )
                 .clicked()
             {
@@ -810,8 +814,11 @@ impl KubernetesView {
             return;
         }
         let name_width = (ui.available_width() - 310.0).clamp(180.0, 320.0);
+        let edge = design::reach_panel_edge(ui, design::PAGE_MARGIN);
         egui::ScrollArea::both()
             .id_salt("kubernetes-resources")
+            .auto_shrink([false, false])
+            .content_margin(edge)
             .show(ui, |ui| {
                 if !matches!(self.tab, DetailTab::Pods | DetailTab::System) {
                     egui::Grid::new("kubernetes-services")
@@ -894,7 +901,7 @@ impl KubernetesView {
                                 let mut selected_container = None;
                                 ui.add_enabled_ui(enabled, |ui| {
                                     if pod.containers.len() == 1 {
-                                        if ui.small_button("Logs").clicked() {
+                                        if ui.button("Logs").clicked() {
                                             selected_container = pod.containers.first().cloned();
                                         }
                                     } else {
@@ -935,7 +942,7 @@ impl KubernetesView {
             let mut action = None;
             let busy = self.pending.is_some();
             egui::Modal::new(egui::Id::unique("kubernetes-local-image"))
-                .frame(design::card(ctx).inner_margin(20))
+                .frame(design::card(ctx))
                 .show(ctx, |ui| {
                     ui.set_width((ctx.content_rect().width() - 80.0).clamp(280.0, 480.0));
                     ui.label(design::heading("Use a local image", 20.0));
@@ -966,7 +973,7 @@ impl KubernetesView {
                         }
                     });
                     ui.add_space(12.0);
-                    ui.label("Existing pods keep running. Use imagePullPolicy: IfNotPresent or Never, and send the image again after rebuilding.");
+                    design::note(ui, "Existing pods keep running. Use imagePullPolicy: IfNotPresent or Never, and send the image again after rebuilding.");
                     if let Some(error) = &self.error {
                         egui::ScrollArea::vertical().id_salt("kubernetes-image-error").max_height(64.0).show(ui, |ui| {
                             ui.colored_label(design::palette(ui).red, error);
@@ -997,7 +1004,7 @@ impl KubernetesView {
             let mut close = false;
             let busy = self.pending.is_some();
             egui::Modal::new(egui::Id::unique("deploy-cluster-app"))
-                .frame(design::card(ctx).inner_margin(20))
+                .frame(design::card(ctx))
                 .show(ctx, |ui| {
                     ui.set_width(ui.ctx().content_rect().width().min(440.0) - 40.0);
                     ui.label(design::heading("Deploy app", 20.0));
@@ -1085,7 +1092,7 @@ impl KubernetesView {
             let mut close = false;
             let mut action = None;
             egui::Modal::new(egui::Id::unique("create-kubernetes"))
-                .frame(design::card(ctx).inner_margin(20))
+                .frame(design::card(ctx))
                 .show(ctx, |ui| {
                     ui.set_width(420.0);
                     ui.label(design::heading("New Kubernetes cluster", 20.0));
@@ -1171,13 +1178,13 @@ impl KubernetesView {
             }
         }
         if let Some(name) = self.delete.clone() {
-            egui::Modal::new(egui::Id::unique("delete-kubernetes")).frame(design::card(ctx).inner_margin(20)).show(ctx, |ui| {
+            egui::Modal::new(egui::Id::unique("delete-kubernetes")).frame(design::card(ctx)).show(ctx, |ui| {
                 ui.set_width(420.0); ui.label(design::heading("Delete cluster?",20.0));
                 ui.label(format!("This permanently removes {name}, its workloads and all persistent volumes. Type the cluster name to confirm."));
                 ui.text_edit_singleline(&mut self.confirmation);
                 if let Some(error) = &self.error { ui.colored_label(design::palette(ui).red,error); }
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(self.pending.is_none() && self.confirmation == name, egui::Button::new("Delete cluster").fill(design::palette(ui).danger_fill)).clicked() {
+                    if ui.add_enabled(self.pending.is_none() && self.confirmation == name, egui::Button::new(RichText::new("Delete cluster").color(design::on_fill(design::palette(ui).danger_fill))).fill(design::palette(ui).danger_fill)).clicked() {
                         self.submit(ctx,runtime,Action::Delete(name.clone()));
                     }
                     if ui.add_enabled(self.pending.is_none(),egui::Button::new("Cancel")).clicked() { self.delete = None; }
@@ -1190,7 +1197,7 @@ impl KubernetesView {
                 .open(&mut open)
                 .default_size([800.0, 480.0])
                 .show(ctx, |ui| {
-                    if ui.button("Copy logs").clicked() {
+                    if ui.add(design::copy_button("Copy logs")).clicked() {
                         ctx.copy_text(text.clone());
                     }
                     egui::ScrollArea::both().show(ui, |ui| {
@@ -1211,15 +1218,8 @@ fn resource_identity(ui: &mut egui::Ui, name: &str, namespace: &str, width: f32)
         |ui| {
             ui.add(egui::Label::new(name).truncate())
                 .on_hover_text(name);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(namespace)
-                        .small()
-                        .color(design::palette(ui).muted),
-                )
-                .truncate(),
-            )
-            .on_hover_text(namespace);
+            ui.add(egui::Label::new(design::caption(ui, namespace)).truncate())
+                .on_hover_text(namespace);
         },
     );
 }
@@ -1228,11 +1228,7 @@ fn local_images_ui(ui: &mut egui::Ui, details: &Details, fresh: bool) {
     use kubernetes::{ImageMode, ImageState};
     let Some(snapshot) = &details.local_images else {
         if let Some(error) = &details.images_error {
-            ui.label(
-                RichText::new("Local images unavailable")
-                    .small()
-                    .color(design::palette(ui).muted),
-            );
+            ui.label(design::caption(ui, "Local images unavailable"));
             ui.label(error);
         }
         return;
@@ -1258,14 +1254,14 @@ fn local_images_ui(ui: &mut egui::Ui, details: &Details, fresh: bool) {
     ui.strong(heading);
     ui.add_space(8.0);
     ui.scope(|ui| {
-            if !fresh { ui.label("Showing the last image snapshot."); }
+            if !fresh { design::note(ui, "Showing the last image snapshot."); }
             match snapshot.mode {
                 ImageMode::Automatic => {
                     ui.label("Tagged builds from the shared Docker workspace sync automatically. Deploy app waits for the matching build.");
                     ui.horizontal_wrapped(|ui| {
                         let command = "docker --context smol build -t my-app:dev .".to_owned();
                         ui.code(&command);
-                        if ui.small_button("Copy").clicked() { ui.ctx().copy_text(command); }
+                        if ui.add(design::copy_button("Copy")).clicked() { ui.ctx().copy_text(command); }
                     });
                 }
                 ImageMode::RestartRequired => {
@@ -1275,8 +1271,7 @@ fn local_images_ui(ui: &mut egui::Ui, details: &Details, fresh: bool) {
                 ImageMode::Paused => { ui.label("Resume the backing machine to check image availability."); }
                 ImageMode::Unavailable => { ui.label("Start the cluster to check image availability."); }
             }
-            ui.label(RichText::new("Use IfNotPresent or Never for local image tags.")
-                .small().color(design::palette(ui).muted));
+            design::note(ui, "Use IfNotPresent or Never for local image tags.");
             if snapshot.images.is_empty() {
                 ui.add_space(8.0);
                 ui.label("No tagged local images yet.");
@@ -1359,7 +1354,7 @@ mod tests {
         for label in [
             "Terminal connection",
             "Use dev in terminal",
-            "Export connection file…",
+            "Export connection file",
         ] {
             assert!(!normal.iter().any(|s| s == label));
         }
@@ -1369,7 +1364,7 @@ mod tests {
         for label in [
             "Terminal connection",
             "Use dev in terminal",
-            "Export connection file…",
+            "Export connection file",
         ] {
             assert!(setup.iter().any(|s| s == label), "{label}: {setup:?}");
         }
@@ -1685,5 +1680,26 @@ mod tests {
             cancel: cancel.clone(),
         });
         assert!(cancel.load(Ordering::Acquire));
+    }
+    #[test]
+    fn the_background_poll_leaves_the_status_bar_alone() {
+        for (valid, status) in [
+            (true, "Clusters up to date"),
+            (false, "Refreshing clusters…"),
+        ] {
+            let (_sender, receiver) = mpsc::sync_channel(1);
+            let view = KubernetesView {
+                valid,
+                activity: "Clusters up to date".into(),
+                pending: Some(Pending {
+                    runtime: runtime("test"),
+                    action: Action::Refresh { selected: None },
+                    receiver,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                }),
+                ..Default::default()
+            };
+            assert_eq!(view.status(), status, "valid: {valid}");
+        }
     }
 }

@@ -56,12 +56,11 @@ impl ProgressView {
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if snapshot.status != Status::Running
-                            && ui.small_button("Dismiss").clicked()
+                            && ui.button("Dismiss").clicked()
                         {
                             dismiss = true;
                         }
-                        if ui
-                            .small_button(if self.expanded {
+                        if ui.button(if self.expanded {
                                 "Hide output"
                             } else {
                                 "Show output"
@@ -73,7 +72,7 @@ impl ProgressView {
                         if ui
                             .add_enabled(
                                 !snapshot.text.is_empty(),
-                                egui::Button::new("Copy output").small(),
+                                design::copy_button("Copy output"),
                             )
                             .clicked()
                         {
@@ -116,11 +115,11 @@ impl ProgressView {
                         crate::search_ui::Scope::Output,
                         self.filter.chars().count(),
                     );
-                    if !self.filter.is_empty() && ui.small_button("Clear").clicked() {
+                    if !self.filter.is_empty() && ui.button("Clear").clicked() {
                         self.filter.clear();
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        jump_to_latest = ui.checkbox(&mut self.follow, "Follow output")
+                        jump_to_latest = ui.add(design::Checkbox::new(&mut self.follow, "Follow output"))
                             .on_hover_text("Keep the newest lines visible. Scrolling up also stops following until you return to the bottom.")
                             .changed() && self.follow;
                     });
@@ -144,13 +143,13 @@ impl ProgressView {
                     .show(ui, |ui| {
                         ui.set_min_size(ui.available_size());
                         if lines.is_empty() {
-                            ui.label(RichText::new(if !snapshot.text.is_empty() {
+                            design::note(ui, if !snapshot.text.is_empty() {
                                 "No lines match this filter."
                             } else if snapshot.status == Status::Running {
                                 "Waiting for command output…"
                             } else {
                                 "No command output."
-                            }).size(12.0).color(design::palette(ui).muted));
+                            });
                             return;
                         }
                         let row_height = ui.fonts_mut(|fonts|

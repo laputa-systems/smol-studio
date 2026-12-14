@@ -52,7 +52,7 @@ impl DockerView {
                         match smol_studio::app_gateway::bookmark::migrate(form.bookmark.trim()) {
                             Ok(url) => {
                                 ui.label(url.as_str());
-                                if ui.button("Copy Studio URL").clicked() { ctx.copy_text(url.to_string()); }
+                                if ui.add(design::copy_button("Copy Studio URL")).clicked() { ctx.copy_text(url.to_string()); }
                             }
                             Err(error) => { ui.label(error); }
                         }
@@ -89,10 +89,10 @@ impl DockerView {
                         design::card(ui.ctx()).show(ui, |ui| {
                             ui.set_width(ui.available_width());
                             let mut selected = form.selected.contains(&w.id);
-                            if ui.add_enabled(!busy && w.blockers.is_empty(), egui::Checkbox::new(&mut selected, RichText::new(&w.name).strong())).changed() {
+                            if ui.add_enabled(!busy && w.blockers.is_empty(), design::Checkbox::new(&mut selected, RichText::new(&w.name).strong())).changed() {
                                 if selected {form.selected.insert(w.id.clone());} else {form.selected.remove(&w.id);}
                             }
-                            ui.label(RichText::new(format!("{} · {} · {} volumes · {} shared folders",w.image,if w.running {"Running"} else {"Stopped"},w.volumes.len(),w.binds)).small().color(design::palette(ui).muted));
+                            ui.label(design::caption(ui, format!("{} · {} · {} volumes · {} shared folders",w.image,if w.running {"Running"} else {"Stopped"},w.volumes.len(),w.binds)));
                             if let Some(project) = &w.project {ui.label(format!("Compose project: {project}"));}
                             for error in &w.blockers {ui.add(egui::Label::new(error).wrap());}
                         });
@@ -102,7 +102,7 @@ impl DockerView {
                     ui.label("Selected containers will stop on the source engine. Smol copies their writable files, image settings and local volumes, then verifies volume contents and ownership. Host folders stay in place. Compose networks and aliases are recreated with new IP addresses.");
                     ui.add_space(6.0);
                     ui.label("Imported containers stay stopped for review. Original containers and data are retained. Your default Docker context stays unchanged.");
-                    ui.label(RichText::new("Host networks, static IPs, privileged containers and non-default storage drivers need manual migration. Image tags and build caches are not copied; each container gets its own snapshot.").small().color(design::palette(ui).muted));
+                    design::note(ui, "Host networks, static IPs, privileged containers and non-default storage drivers need manual migration. Image tags and build caches are not copied; each container gets its own snapshot.");
                     let selection = Selection { plan: plan.clone(), ids: form.selected.clone() };
                     if !form.selected.is_empty() { for problem in selection.problems() {ui.label(problem);} }
                 }
@@ -112,7 +112,7 @@ impl DockerView {
             if !busy && form.source == Source::DockerDesktop {
                 ui.collapsing("Private registry access", |ui| {
                     ui.label("If you use private images, you can preserve registry credentials saved in Docker Desktop; this is not required to browse local resources or import containers.");
-                    registry_access = ui.button("Import saved registry access…").clicked();
+                    registry_access = ui.button("Import saved registry access").clicked();
                 });
             }
             ui.add_space(12.0);ui.separator();ui.add_space(8.0);
@@ -121,7 +121,7 @@ impl DockerView {
                 if importing {
                     if let Some(cancel) = self.worker.transfer_cancellation() {
                         let stopping = cancel.load(Ordering::Acquire);
-                        if ui.add_enabled(!stopping,egui::Button::new(if stopping {"Stopping…"} else {"Stop import"})).clicked() {cancel.store(true,Ordering::Release);}
+                        if ui.add_enabled(!stopping,egui::Button::new(if stopping {"Stopping"} else {"Stop import"})).clicked() {cancel.store(true,Ordering::Release);}
                     }
                 } else if !busy {
                     if form.imported.is_some() {close=ui.add(design::primary(ui,"View containers")).clicked();}

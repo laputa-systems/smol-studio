@@ -55,7 +55,7 @@ impl Editor {
         let mut action = None;
         ui.collapsing("Folders shared until stop", |ui| {
             ui.add_enabled_ui(enabled, |ui| {
-                if (!self.requested && enabled) || ui.small_button("Reload folders").clicked() {
+                if (!self.requested && enabled) || ui.button("Reload folders").clicked() {
                     self.folders = None;
                     self.requested = true;
                     action = Some(Access::Folders);
@@ -72,7 +72,7 @@ impl Editor {
                             } else {
                                 "Read and write"
                             });
-                            if ui.small_button("Unshare").clicked() {
+                            if ui.button("Unshare").clicked() {
                                 action = Some(Access::Unshare(folder.target.clone()));
                             }
                         });
@@ -87,13 +87,16 @@ impl Editor {
                     ui.label("Host folder");
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut folder.host).desired_width(180.0));
-                        if ui.button("Browse…").clicked() {
+                        if ui.button("Browse").clicked() {
                             self.picker.open_folder(frame, &folder.host, ui.ctx());
                         }
                     });
                     ui.label("Linux path");
                     ui.text_edit_singleline(&mut folder.guest);
-                    ui.checkbox(&mut folder.read_only, "Read only");
+                    ui.add(crate::design::Checkbox::new(
+                        &mut folder.read_only,
+                        "Read only",
+                    ));
                     let mut cancel = false;
                     ui.horizontal(|ui| {
                         if ui
@@ -113,7 +116,7 @@ impl Editor {
                         self.picker = FilePicker::default();
                         self.share = None;
                     }
-                } else if ui.button("Share folder…").clicked() {
+                } else if ui.button("Share folder").clicked() {
                     self.share = Some(SharedFolder {
                         host: String::new(),
                         guest: "/mnt/project".into(),
@@ -140,7 +143,10 @@ impl Editor {
     pub fn command_secret(&mut self, ui: &mut egui::Ui) {
         let mut use_secret = self.secret.is_some();
         if ui
-            .checkbox(&mut use_secret, "Use a secret for this command")
+            .add(crate::design::Checkbox::new(
+                &mut use_secret,
+                "Use a secret for this command",
+            ))
             .changed()
         {
             self.secret = use_secret.then(CommandSecret::default);
@@ -191,7 +197,7 @@ pub fn bindings(ui: &mut egui::Ui, credentials: &mut Vec<Credential>) {
                     ui.add(egui::TextEdit::singleline(&mut c.variable).hint_text("API_TOKEN"));
                     ui.label("Allowed HTTPS host");
                     ui.add(egui::TextEdit::singleline(&mut c.host).hint_text("api.example.com"));
-                    if ui.small_button("Remove credential").clicked() {
+                    if ui.button("Remove credential").clicked() {
                         remove = Some(i);
                     }
                     ui.separator();

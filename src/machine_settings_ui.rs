@@ -26,11 +26,7 @@ pub struct Editor {
 }
 
 fn label(ui: &mut egui::Ui, text: &str) {
-    ui.label(
-        RichText::new(text)
-            .size(12.0)
-            .color(design::palette(ui).muted),
-    );
+    design::note(ui, text);
 }
 
 impl Editor {
@@ -112,7 +108,7 @@ impl Editor {
             window = window.open(&mut open);
         }
         window.show(ctx, |ui| {
-            ui.add(egui::Label::new(design::heading(&self.original.name, 16.0)).truncate())
+            ui.add(egui::Label::new(design::heading(&self.original.name, 20.0)).truncate())
                 .on_hover_text(&self.original.name);
             label(
                 ui,
@@ -275,7 +271,10 @@ impl Editor {
         ui.add_space(16.0);
         design::card(ui.ctx()).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.checkbox(&mut self.draft.network, "Enable networking");
+            ui.add(design::Checkbox::new(
+                &mut self.draft.network,
+                "Enable networking",
+            ));
             label(
                 ui,
                 "Required for published ports. Existing egress rules are preserved.",
@@ -313,7 +312,7 @@ impl Editor {
                     label(ui, "On your computer");
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button("Choose…").clicked() { pick = Some(index); }
+                            if ui.button("Choose").clicked() { pick = Some(index); }
                             ui.add(egui::TextEdit::singleline(&mut folder.host).desired_width(f32::INFINITY).hint_text("Choose a folder…"));
                         });
                     });
@@ -323,7 +322,7 @@ impl Editor {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Remove").clicked() { remove = Some(index); }
+                            if ui.button("Remove").clicked() { remove = Some(index); }
                             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                 label(ui, "Access");
                                 egui::ComboBox::from_id_salt("mode").selected_text(folder.mode.label()).show_ui(ui, |ui| {
@@ -359,10 +358,10 @@ impl Editor {
         );
         ui.add_space(8.0);
         if !self.draft.network {
-            ui.checkbox(
+            ui.add(design::Checkbox::new(
                 &mut self.draft.network,
                 "Enable networking for published ports",
-            );
+            ));
             ui.add_space(8.0);
         }
         if ui.button("+ Add port").clicked() {
@@ -391,22 +390,12 @@ impl Editor {
                         label(&mut columns[1], "Inside the machine");
                         columns[1].add(egui::DragValue::new(&mut port.guest).range(1..=65535));
                         label(&mut columns[2], "Protocol");
-                        egui::ComboBox::from_id_salt("protocol")
-                            .selected_text(if port.protocol == Protocol::Tcp {
-                                "TCP"
-                            } else {
-                                "UDP"
-                            })
-                            .width(70.0)
-                            .show_ui(&mut columns[2], |ui| {
-                                ui.selectable_value(&mut port.protocol, Protocol::Tcp, "TCP");
-                                ui.selectable_value(&mut port.protocol, Protocol::Udp, "UDP");
-                            });
+                        crate::new_machine_ui::protocol_picker(&mut columns[2], &mut port.protocol);
                     });
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Remove").clicked() {
+                            if ui.button("Remove").clicked() {
                                 remove = Some(index);
                             }
                         });

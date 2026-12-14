@@ -75,6 +75,19 @@ fn rows(
     (rows, states)
 }
 
+/// The scroll offset that brings a row into view, or none when it is already
+/// visible: an offset past the end is only clamped a frame later, so the list
+/// would draw one frame scrolled out of place.
+fn reveal(top: f32, height: f32, offset: f32, viewport: f32) -> Option<f32> {
+    if top < offset {
+        Some(top)
+    } else if top + height > offset + viewport {
+        Some(top + height - viewport)
+    } else {
+        None
+    }
+}
+
 fn reconcile_selection(
     current: Option<Target>,
     rows: &[Row],
@@ -116,7 +129,7 @@ impl Studio {
                         self.cloud.begin_create();
                         ui.close();
                     }
-                    if !self.cloud.signed_in() && ui.button("Connect your account…").clicked() {
+                    if !self.cloud.signed_in() && ui.button("Connect your account").clicked() {
                         self.open_settings_section(settings::Section::Account);
                         ui.close();
                     }
@@ -243,22 +256,24 @@ impl Studio {
         });
         ui.add_space(8.0);
         if rows.is_empty() {
-            ui.add_space(20.0);
-            ui.label(RichText::new("No matching machines").color(design::palette(ui).muted));
+            design::note(
+                ui,
+                if self.query.trim().is_empty() && self.state_filter.is_none() {
+                    "No machines yet"
+                } else {
+                    "No matches"
+                },
+            );
         }
         if rows.is_empty() && self.location != Location::Local && !self.cloud.signed_in() {
-            ui.label(
-                RichText::new("Connect your account to include cloud machines.")
-                    .small()
-                    .color(design::palette(ui).muted),
-            );
-            if ui.button("Connect account…").clicked() {
+            design::note(ui, "Connect your account to include cloud machines.");
+            if ui.button("Connect account").clicked() {
                 self.open_settings_section(settings::Section::Account);
             }
             ui.add_space(8.0);
         }
         if self.location != Location::Cloud && !self.inventory_valid {
-            ui.label("Local runtime unavailable");
+            design::note(ui, "Local runtime unavailable");
             if ui.button("Runtime settings").clicked() {
                 self.open_settings_section(settings::Section::Runtime);
             }
@@ -267,11 +282,24 @@ impl Studio {
             Target::Local(name) => !self.selected_cloud && self.selected.as_ref() == Some(name),
             Target::Cloud(id) => self.selected_cloud && self.cloud.selected() == Some(id.as_str()),
         });
-        let mut list = egui::ScrollArea::vertical().id_salt("machine_inventory");
+        let edge = design::reach_panel_edge(ui, design::LIST_MARGIN);
+        let mut list = egui::ScrollArea::vertical()
+            .id_salt("machine_inventory")
+            .auto_shrink([false, false])
+            .content_margin(edge);
         if position != self.selected_row_position
             && let Some(index) = position
         {
-            list = list.vertical_scroll_offset(index as f32 * (60.0 + ui.spacing().item_spacing.y));
+            let offset = egui::scroll_area::State::load(
+                ui.ctx(),
+                ui.make_persistent_id("machine_inventory"),
+            )
+            .map_or(0.0, |state| state.clamped_offset().y);
+            let top = index as f32 * (60.0 + ui.spacing().item_spacing.y);
+            let viewport = ui.available_height() - f32::from(edge.bottom);
+            if let Some(offset) = reveal(top, 60.0, offset, viewport) {
+                list = list.vertical_scroll_offset(offset);
+            }
         }
         self.selected_row_position = position;
         list.show_rows(ui, 60.0, rows.len(), |ui, range| {
@@ -294,6 +322,14 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn selecting_a_machine_scrolls_the_list_only_to_bring_its_row_into_view() {
+        // The rows at 0, 68 and 136 are in a 300 point list scrolled to 0.
+        assert_eq!(super::reveal(68.0, 60.0, 0.0, 300.0), None);
+        assert_eq!(super::reveal(408.0, 60.0, 0.0, 300.0), Some(168.0));
+        assert_eq!(super::reveal(68.0, 60.0, 200.0, 300.0), Some(68.0));
+    }
+
     use super::*;
     #[test]
     fn creation_keeps_the_returned_id_while_inventory_and_search_are_stale() {

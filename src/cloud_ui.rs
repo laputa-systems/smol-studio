@@ -10,7 +10,7 @@ mod workload_menu;
 mod workloads;
 
 use crate::design;
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use smol_studio::{
     cloud::{Action, CloudWorker, Event, MachineAction, OutputKind, Snapshot},
     model::NewMachine,
@@ -544,13 +544,12 @@ impl CloudView {
         }
     }
     pub fn account_ui(&mut self, ui: &mut egui::Ui) {
-        ui.label(design::heading("Smol Cloud", 18.0));
+        ui.label(design::heading("Smol Cloud", 16.0));
         if !self.signed_in() {
             ui.label("Sign in to create a cloud VM or move a local VM to the cloud. It can keep running when your laptop is closed.");
-            ui.label(
-                RichText::new("Local containers, Kubernetes, and VMs work without an account.")
-                    .size(12.0)
-                    .color(design::palette(ui).muted),
+            design::note(
+                ui,
+                "Local containers, Kubernetes, and VMs work without an account.",
             );
         }
         self.connection_notice(ui);
@@ -559,7 +558,7 @@ impl CloudView {
             ui.label("Enter this code on the sign-in page.");
             ui.label(RichText::new(&code).monospace().size(28.0).strong());
             ui.horizontal(|ui| {
-                if ui.button("Copy code").clicked() {
+                if ui.add(design::copy_button("Copy code")).clicked() {
                     ui.ctx().copy_text(code);
                 }
                 ui.hyperlink_to("Open sign-in page", url);
@@ -668,7 +667,7 @@ impl CloudView {
         else {
             ui.add_space(100.0);
             ui.vertical_centered(|ui| {
-                ui.heading("Select a machine");
+                ui.label(design::heading("Select a machine", 20.0));
                 ui.label("Choose a machine from the list to see its resources and activity.");
             });
             return;
@@ -680,7 +679,6 @@ impl CloudView {
             .unwrap_or("Virtual machine");
         design::workload_heading(
             ui,
-            design::Icon::Machine,
             machine.display_name(),
             &format!("Cloud VM · {} · {source}", self.account_label()),
             if machine.is_started() {
@@ -738,7 +736,7 @@ impl CloudView {
                     && ui
                         .add_enabled(
                             identity.allows("machine:create") && identity.allows("machine:read"),
-                            egui::Button::new("Move to this computer…"),
+                            egui::Button::new("Move to this computer"),
                         )
                         .clicked()
                 {
@@ -764,7 +762,7 @@ impl CloudView {
                             .add_enabled(
                                 identity.allows("machine:delete"),
                                 egui::Button::new(
-                                    RichText::new("Delete machine…").color(design::palette(ui).red),
+                                    RichText::new("Delete machine").color(design::palette(ui).red),
                                 ),
                             )
                             .clicked()
@@ -813,9 +811,11 @@ impl CloudView {
             }
             return;
         }
+        let edge = design::reach_panel_edge(ui, design::PAGE_MARGIN);
         egui::ScrollArea::vertical()
             .id_salt(("cloud-detail", &self.tenant, &machine.id, self.tab))
             .auto_shrink([false, false])
+            .content_margin(edge)
             .show(ui, |ui| {
                 if self.tab == Tab::Overview {
                     let requests = machine
@@ -869,11 +869,7 @@ impl CloudView {
                                 );
                             });
                             if let Some(disk) = resources.disk_gb {
-                                ui.label(
-                                    RichText::new(format!("Disk limit: {disk} GB"))
-                                        .small()
-                                        .color(design::palette(ui).muted),
-                                );
+                                ui.label(design::caption(ui, format!("Disk limit: {disk} GB")));
                             }
                         });
                         ui.add_space(24.0);
@@ -884,7 +880,7 @@ impl CloudView {
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             design::eyebrow(ui, "MACHINE ID");
-                            if ui.small_button("Copy").clicked() {
+                            if ui.add(design::copy_button("Copy")).clicked() {
                                 ctx.copy_text(machine.id.clone());
                             }
                         });
@@ -910,7 +906,7 @@ impl CloudView {
                 if ui
                     .add_enabled(
                         self.logs.as_ref().is_some_and(|(text, _)| !text.is_empty()),
-                        egui::Button::new("Copy all"),
+                        design::copy_button("Copy all"),
                     )
                     .clicked()
                     && let Some((text, _)) = &self.logs
@@ -918,15 +914,14 @@ impl CloudView {
                     ui.ctx().copy_text(text.clone());
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(if self.loading_logs {
+                    ui.label(design::caption(
+                        ui,
+                        if self.loading_logs {
                             "Fetching logs…"
                         } else {
                             "Console snapshot"
-                        })
-                        .small()
-                        .color(design::palette(ui).muted),
-                    );
+                        },
+                    ));
                 });
             });
         });
@@ -938,14 +933,13 @@ impl CloudView {
                 60..3600 => format!("{}m ago", seconds / 60),
                 _ => format!("{}h ago", seconds / 3600),
             };
-            ui.label(RichText::new(format!("Fetched {age} · last 200 lines requested")).small().color(design::palette(ui).muted))
+            ui.label(design::caption(ui, format!("Fetched {age} · last 200 lines requested")))
                 .on_hover_text("Time this snapshot was received. Timestamps inside the output come from the cloud service.");
         } else {
-            ui.label(
-                RichText::new("Recent console output · last 200 lines requested")
-                    .small()
-                    .color(design::palette(ui).muted),
-            );
+            ui.label(design::caption(
+                ui,
+                "Recent console output · last 200 lines requested",
+            ));
         }
         if let Some(error) = &self.log_error {
             ui.add_space(8.0);
@@ -994,15 +988,14 @@ impl CloudView {
             );
             return;
         }
-        ui.label(
-            RichText::new(if query.is_empty() {
+        ui.label(design::caption(
+            ui,
+            if query.is_empty() {
                 format!("{total} lines")
             } else {
                 format!("{} of {total} lines", lines.len())
-            })
-            .small()
-            .color(design::palette(ui).muted),
-        );
+            },
+        ));
         design::card(ui.ctx()).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().interact_size.y = 18.0;
@@ -1077,7 +1070,9 @@ impl CloudView {
                                 .add_enabled(
                                     self.valid && !self.pending,
                                     egui::Button::new(
-                                        RichText::new("Delete machine").color(Color32::WHITE),
+                                        RichText::new("Delete machine").color(design::on_fill(
+                                            design::palette(ui).danger_fill,
+                                        )),
                                     )
                                     .fill(design::palette(ui).danger_fill),
                                 )

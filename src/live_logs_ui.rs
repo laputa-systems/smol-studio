@@ -144,11 +144,7 @@ impl LiveLogs {
                     Status::Failed(_) => "Log connection failed".into(),
                 }
             };
-            ui.label(
-                RichText::new(label)
-                    .size(11.5)
-                    .color(design::palette(ui).muted),
-            );
+            ui.label(design::caption(ui, label));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if !self.paused && self.stream.is_some() && self.status == Status::Following {
                     if ui.button("Pause updates").clicked() {
@@ -164,7 +160,7 @@ impl LiveLogs {
                     ui.ctx().request_repaint();
                 }
                 if ui
-                    .add_enabled(!self.text.is_empty(), egui::Button::new("Copy all"))
+                    .add_enabled(!self.text.is_empty(), design::copy_button("Copy all"))
                     .clicked()
                 {
                     ui.ctx().copy_text(self.text.clone());

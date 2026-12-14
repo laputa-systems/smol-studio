@@ -7,11 +7,7 @@ pub(super) fn platform_picker(
 ) -> bool {
     use smol_studio::storage::ImagePlatform;
     let before = *selected;
-    let label = ui.label(
-        RichText::new("Platform")
-            .size(11.5)
-            .color(design::palette(ui).muted),
-    );
+    let label = ui.label(design::caption(ui, "Platform"));
     egui::ComboBox::from_id_salt("image-platform")
         .selected_text(selected.label())
         .width(ui.available_width())
@@ -111,7 +107,7 @@ impl DockerView {
             window = window.open(&mut open);
         }
         window.show(ctx, |ui| {
-            ui.label(RichText::new("Run this image on a local Smol machine.").size(12.0).color(design::palette(ui).muted));
+            design::note(ui, "Run this image on a local Smol machine.");
             ui.add_space(12.0);
             let mut scroll = egui::ScrollArea::vertical().id_salt("run-container-form").max_height((ctx.content_rect().height()-265.0).clamp(160.0,420.0));
             if std::mem::take(&mut form.reset_scroll) { scroll = scroll.vertical_scroll_offset(0.0); }
@@ -119,12 +115,12 @@ impl DockerView {
                 ui.add_enabled_ui(!busy, |ui| {
                     design::card(ui.ctx()).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(RichText::new("Image").size(11.5).color(design::palette(ui).muted));
+                        ui.label(design::caption(ui, "Image"));
                         if !form.loaded {
                             ui.horizontal(|ui| { if busy { ui.spinner(); } ui.label(if busy {"Loading local images…"} else {"Couldn’t load local images. Refresh to try again."}); });
                         } else if form.images.is_empty() {
                             ui.label("No local images yet.");
-                            browse_images=ui.button("Pull image…").clicked();
+                            browse_images=ui.button("Pull image").clicked();
                         } else {
                             let selected=form.images.iter().find(|i| i.id==form.draft.image).map(|i| i.label.as_str()).unwrap_or("Choose an image");
                             egui::ComboBox::from_id_salt("run-container-image").width(ui.available_width()).truncate().selected_text(selected).show_ui(ui,|ui| {
@@ -138,19 +134,19 @@ impl DockerView {
                         ui.add_space(10.0);
                         if platform_picker(ui, &mut form.draft.platform) {form.error=None;}
                         ui.add_space(10.0);
-                        ui.label(RichText::new("Container name").size(11.5).color(design::palette(ui).muted));
+                        ui.label(design::caption(ui, "Container name"));
                         let name=ui.add(egui::TextEdit::singleline(&mut form.draft.name).desired_width(f32::INFINITY).hint_text("my-app"));
                         if form.focus && !busy { name.request_focus(); form.focus=false; }
                     });
                     ui.add_space(12.0);
                     ui.collapsing("Command", |ui| {
-                        ui.label(RichText::new("Leave empty to use the image’s command. Each field is one argument; the image’s entrypoint is preserved.").size(12.0).color(design::palette(ui).muted));
+                        design::note(ui, "Leave empty to use the image’s command. Each field is one argument; the image’s entrypoint is preserved.");
                         let mut remove=None;
                         for (index,arg) in form.draft.command.iter_mut().enumerate() {
                             ui.horizontal(|ui| {
                                 ui.label(if index==0 {"Command".into()} else {format!("Argument {index}")});
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui| {
-                                    if ui.small_button("Remove").clicked() { remove=Some(index); }
+                                    if ui.button("Remove").clicked() { remove=Some(index); }
                                     ui.add(egui::TextEdit::singleline(arg).desired_width(f32::INFINITY));
                                 });
                             });
@@ -160,14 +156,14 @@ impl DockerView {
                     });
                     ui.add_space(8.0);
                     ui.collapsing("Ports", |ui| {
-                        ui.label(RichText::new("Published on this computer’s localhost (127.0.0.1).").size(12.0).color(design::palette(ui).muted));
+                        design::note(ui, "Published on this computer’s localhost (127.0.0.1).");
                         let mut remove=None;
                         for (index,port) in form.draft.ports.iter_mut().enumerate() {
                             ui.push_id(index,|ui| { ui.horizontal(|ui| {
                                 ui.label("Host"); ui.add(egui::DragValue::new(&mut port.host).range(1..=65535));
                                 ui.label("Container"); ui.add(egui::DragValue::new(&mut port.container).range(1..=65535));
                                 egui::ComboBox::from_id_salt("protocol").width(60.0).selected_text(if port.udp {"UDP"}else{"TCP"}).show_ui(ui,|ui| {ui.selectable_value(&mut port.udp,false,"TCP");ui.selectable_value(&mut port.udp,true,"UDP");});
-                                if ui.small_button("Remove").clicked() { remove=Some(index); }
+                                if ui.button("Remove").clicked() { remove=Some(index); }
                             }); });
                         }
                         if let Some(index)=remove {form.draft.ports.remove(index);}
@@ -190,8 +186,8 @@ impl DockerView {
                                 ui.label("Container path");
                                 ui.text_edit_singleline(&mut volume.container);
                                 ui.horizontal(|ui| {
-                                    ui.checkbox(&mut volume.read_only, "Read only");
-                                    if ui.small_button("Remove volume").clicked() { remove = Some(index); }
+                                    ui.add(design::Checkbox::new(&mut volume.read_only, "Read only"));
+                                    if ui.button("Remove volume").clicked() { remove = Some(index); }
                                 });
                             });
                         }
@@ -207,12 +203,12 @@ impl DockerView {
                                     ui.set_width(ui.available_width());
                                     ui.horizontal(|ui| {
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui| {
-                                            if ui.button("Choose…").clicked() { form.picking=Some(index); form.picker.open_folder(frame,&mount.host,ctx); }
+                                            if ui.button("Choose").clicked() { form.picking=Some(index); form.picker.open_folder(frame,&mount.host,ctx); }
                                             ui.add(egui::TextEdit::singleline(&mut mount.host).desired_width(f32::INFINITY).hint_text("Host folder"));
                                         });
                                     });
                                     ui.add(egui::TextEdit::singleline(&mut mount.container).desired_width(f32::INFINITY).hint_text("Container path, e.g. /data"));
-                                    ui.horizontal(|ui| {ui.checkbox(&mut mount.read_only,"Read only"); if ui.small_button("Remove folder").clicked() {remove=Some(index);}});
+                                    ui.horizontal(|ui| {ui.add(design::Checkbox::new(&mut mount.read_only,"Read only")); if ui.button("Remove folder").clicked() {remove=Some(index);}});
                                 }); ui.add_space(8.0);
                             });
                         }
@@ -221,11 +217,11 @@ impl DockerView {
                     });
                     ui.add_space(8.0);
                     ui.collapsing("Environment",|ui| {
-                        ui.label(RichText::new("Values override the image’s environment and are stored in the container configuration.").size(12.0).color(design::palette(ui).muted));
+                        design::note(ui, "Values override the image’s environment and are stored in the container configuration.");
                         let mut remove=None;
                         for (index,(key,value)) in form.draft.environment.iter_mut().enumerate() {
                             ui.push_id(index,|ui| { ui.horizontal(|ui| {
-                                if ui.small_button("Remove").clicked() {remove=Some(index);}
+                                if ui.button("Remove").clicked() {remove=Some(index);}
                                 ui.add(egui::TextEdit::singleline(key).desired_width(130.0).hint_text("NAME"));
                                 ui.add(egui::TextEdit::singleline(value).desired_width(ui.available_width()).password(true).hint_text("Value"));
                             });});

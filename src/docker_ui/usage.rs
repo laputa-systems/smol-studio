@@ -6,22 +6,21 @@ impl DockerView {
         details: &smol_studio::container_details::ContainerDetails,
     ) {
         if details.state != "running" {
-            design::card(ui.ctx()).inner_margin(14).show(ui, |ui| {
+            design::card(ui.ctx()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new(match details.state.as_str() {
+                design::note(
+                    ui,
+                    match details.state.as_str() {
                         "paused" => "Resume this container to measure resource usage.",
                         "created" | "exited" => "Start this container to measure resource usage.",
                         _ => "Resource usage is available while this container is running.",
-                    })
-                    .size(12.0)
-                    .color(design::palette(ui).muted),
+                    },
                 );
             });
             return;
         }
         let sample = self.usage.sample.as_ref();
-        design::card(ui.ctx()).inner_margin(14).show(ui, |ui| {
+        design::card(ui.ctx()).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(design::heading("Resource usage", 14.0))
@@ -60,7 +59,7 @@ ui.columns(2, |columns| {
                     let (amount, unit) = unit_at.map_or((value, ""), |index| value.split_at(index));
                     column.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.label(design::heading(amount.trim(), 23.0));
+                        ui.label(design::heading(amount.trim(), 26.0));
                         if !unit.is_empty() {
                             ui.label(RichText::new(unit).size(12.0).color(colors.muted));
                         }

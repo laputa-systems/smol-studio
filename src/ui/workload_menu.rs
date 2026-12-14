@@ -42,7 +42,7 @@ impl Studio {
                     entry.add("Stop", &target, Verb::Stop, ready);
                     if machine.pid.is_some_and(|pid| pid > 1) {
                         entry.add(
-                            "Force stop…",
+                            "Force stop",
                             &target,
                             Verb::ForceStop,
                             ready || (enabled && self.stopping(&machine.name)),
@@ -107,7 +107,7 @@ impl Studio {
         }
     }
 
-    fn workload_menu_action(&mut self, ctx: &egui::Context, action: Action) -> bool {
+    pub(super) fn workload_menu_action(&mut self, ctx: &egui::Context, action: Action) -> bool {
         // Resolve the exact identity again after queued native input, account/runtime
         // changes, inventory completions and modal guards have been processed.
         if !self.workload_menu().permits(&action) {

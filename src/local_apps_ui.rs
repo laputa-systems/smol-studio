@@ -257,7 +257,7 @@ impl View {
         if !self.setup_open {
             return;
         }
-        let modal = egui::Modal::new(egui::Id::unique("local-app-setup")).backdrop_color(egui::Color32::TRANSPARENT).frame(design::card(ctx).inner_margin(20)).show(ctx,|ui| {
+        let modal = egui::Modal::new(egui::Id::unique("local-app-setup")).backdrop_color(egui::Color32::TRANSPARENT).frame(design::card(ctx)).show(ctx,|ui| {
             ui.set_width(380.0);
             ui.label(design::heading("Enable local app addresses", 20.0));
             ui.add_space(12.0);
@@ -311,14 +311,10 @@ pub(crate) fn app_card(
         ui.horizontal(|ui| {
             ui.label(design::heading("App access", 14.0));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new("This computer")
-                        .size(11.5)
-                        .color(design::palette(ui).muted),
-                );
+                ui.label(design::caption(ui, "This computer"));
             });
         });
-        ui.add_space(8.0);
+        ui.add_space(12.0);
         if let Some(error) = status.error {
             ui.colored_label(design::palette(ui).red, error);
         }
@@ -364,11 +360,7 @@ pub(crate) fn app_card(
                             }
                         }
                         if let Some(problem) = state.snapshot.unavailable.get(&details.id) {
-                            ui.label(
-                                RichText::new(problem)
-                                    .size(12.0)
-                                    .color(design::palette(ui).muted),
-                            );
+                            design::note(ui, problem);
                             if ui.button("Retry addresses").clicked() {
                                 action = Some(Action::Refresh);
                             }
@@ -381,7 +373,7 @@ pub(crate) fn app_card(
             _ => action = preparation(ui, &status),
         }
         if !published.is_empty() {
-            ui.add_space(8.0);
+            ui.add_space(12.0);
             ui.collapsing("Published ports", |ui| {
                 app_access_ui::rows(ui, "This computer", details.state == "running", published)
             });
@@ -398,7 +390,7 @@ fn app_row(ui: &mut egui::Ui, app: &smol_studio::app_gateway::discovery::App) {
             if ui.button("Open app").clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
             }
-            if ui.button("Copy URL").clicked() {
+            if ui.add(design::copy_button("Copy URL")).clicked() {
                 ui.ctx().copy_text(url.clone());
             }
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -407,11 +399,10 @@ fn app_row(ui: &mut egui::Ui, app: &smol_studio::app_gateway::discovery::App) {
             });
         });
     });
-    ui.label(
-        RichText::new(format!("HTTPS · container port {}", app.port))
-            .size(11.5)
-            .color(design::palette(ui).muted),
-    );
+    ui.label(design::caption(
+        ui,
+        format!("HTTPS · container port {}", app.port),
+    ));
 }
 
 #[cfg(target_os = "macos")]
@@ -421,7 +412,7 @@ fn preparation(ui: &mut egui::Ui, status: &Status<'_>) -> Option<Action> {
         Phase::NeedsSetup => {
             ui.label("Give your apps private HTTPS addresses that work from this computer.");
             if ui
-                .add(design::primary(ui, "Enable local app addresses…"))
+                .add(design::primary(ui, "Enable local app addresses"))
                 .clicked()
             {
                 action = Some(Action::Setup);

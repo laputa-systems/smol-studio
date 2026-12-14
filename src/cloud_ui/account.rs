@@ -27,7 +27,7 @@ impl CloudView {
             .show(ctx, |ui| {
                 ui.set_width(480.0);
                 ui.add_space(8.0);
-                ui.add(egui::Label::new(design::heading(self.account_label(), 20.0)).truncate()).on_hover_text(self.account_label());
+                ui.add(egui::Label::new(design::heading(self.account_label(), 21.0)).truncate()).on_hover_text(self.account_label());
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
                     for (tab, label) in [(Tab::Overview, "Account"), (Tab::Usage, "Usage"), (Tab::Limits, "Limits")] {
@@ -44,7 +44,7 @@ impl CloudView {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         if !self.valid {
-                            ui.label(RichText::new("Showing the last loaded details.").size(12.0).color(design::palette(ui).muted));
+                            design::note(ui, "Showing the last loaded details.");
                             ui.add_space(8.0);
                         }
                         if let Some(error) = &self.error {
@@ -83,7 +83,7 @@ impl CloudView {
                                         }
                                     });
                                     ui.add_space(6.0);
-                                    ui.label(RichText::new("USD · amounts reported by Smol Cloud at the last refresh.").size(11.5).color(design::palette(ui).muted));
+                                    design::note(ui, "USD · amounts reported by Smol Cloud at the last refresh.");
                                 } else {
                                     account_unavailable(ui, &identity);
                                 }
@@ -103,7 +103,7 @@ impl CloudView {
                                         }
                                     });
                                     ui.add_space(8.0);
-                                    ui.label(RichText::new("Limits apply to this cloud account. Local machines use your computer’s resources.").size(12.0).color(design::palette(ui).muted));
+                                    design::note(ui, "Limits apply to this cloud account. Local machines use your computer’s resources.");
                                 } else {
                                     account_unavailable(ui, &identity);
                                 }
@@ -120,10 +120,10 @@ impl CloudView {
                 ui.horizontal(|ui| {
                     if self.pending {
                         ui.spinner();
-                        ui.label(RichText::new("Refreshing account…").size(11.5).color(design::palette(ui).muted));
+                        ui.label(design::caption(ui, "Refreshing account…"));
                     } else {
                         let age = self.last.elapsed().as_secs();
-                        ui.label(RichText::new(if self.valid { format!("Checked {age}s ago") } else { "Refresh needed".into() }).size(11.5).color(design::palette(ui).muted));
+                        ui.label(design::caption(ui, if self.valid { format!("Checked {age}s ago") } else { "Refresh needed".into() }));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         close = ui.add(design::primary(ui, "Done")).clicked();
@@ -153,14 +153,10 @@ fn account_unavailable(ui: &mut egui::Ui, identity: &smol_studio::cloud::Identit
 fn copy_detail(ui: &mut egui::Ui, label: &str, value: &str) {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(label)
-                .size(11.5)
-                .color(design::palette(ui).muted),
-        );
+        ui.label(design::caption(ui, label));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
-                .small_button("Copy")
+                .add(design::copy_button("Copy"))
                 .on_hover_text(format!("Copy {label}"))
                 .clicked()
             {

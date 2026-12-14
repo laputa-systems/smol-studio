@@ -118,31 +118,19 @@ impl Studio {
     }
 
     pub(super) fn settings_page(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(design::palette(ui).base)
-                    .inner_margin(22),
-            )
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("studio-settings-page")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width().min(820.0));
-                        let heading = ui.label(design::heading("Settings", 26.0));
-                        if matches!(self.settings_scroll_to, Some(Section::Appearance)) {
-                            heading.scroll_to_me(Some(egui::Align::TOP));
-                        }
-                        ui.add_space(18.0);
-                        #[cfg(target_os = "linux")]
-                        if self.installation.open {
-                            self.installation.show(ui);
-                            return;
-                        }
-                        self.settings_content(ui, frame);
-                    });
-            });
+        design::page(ui, "studio-settings-page", |ui| {
+            let heading = ui.label(design::heading("Settings", 26.0));
+            if matches!(self.settings_scroll_to, Some(Section::Appearance)) {
+                heading.scroll_to_me(Some(egui::Align::TOP));
+            }
+            ui.add_space(18.0);
+            #[cfg(target_os = "linux")]
+            if self.installation.open {
+                self.installation.show(ui);
+                return;
+            }
+            self.settings_content(ui, frame);
+        });
     }
 
     fn settings_content(&mut self, ui: &mut egui::Ui, frame: &eframe::Frame) {
@@ -170,7 +158,7 @@ impl Studio {
         ui.add_space(12.0);
         design::card(ui.ctx()).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(design::heading("Agent tools", 18.0));
+            ui.label(design::heading("Agent tools", 16.0));
             ui.label("Connect an MCP client to the open Studio app.");
             self.agent_connection(ui);
         });
@@ -180,7 +168,10 @@ impl Studio {
     pub(super) fn agent_connection(&mut self, ui: &mut egui::Ui) {
         if let Some(error) = &self.agent_error {
             ui.label(error);
-        } else if ui.button("Copy agent configuration").clicked() {
+        } else if ui
+            .add(design::copy_button("Copy agent configuration"))
+            .clicked()
+        {
             self.settings_agent_result =
                 Some(smol_studio::agents::configuration().map(|configuration| {
                     ui.ctx().copy_text(configuration);
@@ -199,7 +190,7 @@ impl Studio {
 
     fn desktop_settings(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        ui.label(design::heading("Appearance", 18.0));
+        ui.label(design::heading("Appearance", 16.0));
         let previous = ctx.options(|options| options.theme_preference);
         let mut appearance = previous;
         ui.horizontal(|ui| {
@@ -248,7 +239,10 @@ impl Studio {
         {
             let mut visible = self.desktop_menu.status_visible();
             if ui
-                .checkbox(&mut visible, "Show Smol Studio in the menu bar")
+                .add(design::Checkbox::new(
+                    &mut visible,
+                    "Show Smol Studio in the menu bar",
+                ))
                 .changed()
             {
                 let result = (|| {
@@ -284,7 +278,7 @@ impl Studio {
         }
         let checking = self.settings_candidate.is_some();
         let picking = self.settings_picker.is_open();
-        ui.label(design::heading("Local runtime", 18.0));
+        ui.label(design::heading("Local runtime", 16.0));
         let status = if self.inventory_valid {
             format!(
                 "Connected · {} {}",
@@ -298,21 +292,13 @@ impl Studio {
         } else {
             "Unavailable".into()
         };
-        ui.label(
-            RichText::new(status)
-                .size(12.0)
-                .color(design::palette(ui).muted),
-        );
+        design::note(ui, status);
         ui.add_space(8.0);
         egui::CollapsingHeader::new("Configure Smol CLI")
             .open(open_cli.then_some(true))
             .show(ui, |ui| {
                 ui.add_enabled_ui(!checking && !picking, |ui| {
-                    ui.label(
-                        RichText::new("Smol CLI path")
-                            .size(11.5)
-                            .color(design::palette(ui).muted),
-                    );
+                    ui.label(design::caption(ui, "Smol CLI path"));
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut self.runtime_path)
@@ -327,7 +313,7 @@ impl Studio {
                     }
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
-                        if ui.button("Choose file…").clicked() {
+                        if ui.button("Choose file").clicked() {
                             self.settings_picker
                                 .open_executable(frame, &self.runtime_path, ctx);
                         }
@@ -340,7 +326,7 @@ impl Studio {
                             self.settings_feedback = None;
                         }
 
-                        if ui.small_button("Copy path").clicked() {
+                        if ui.add(design::copy_button("Copy path")).clicked() {
                             ctx.copy_text(self.runtime_path.clone());
                         }
                     });
@@ -365,11 +351,7 @@ impl Studio {
                     .clicked();
                 if checking {
                     ui.spinner();
-                    ui.label(
-                        RichText::new("Checking CLI…")
-                            .size(11.5)
-                            .color(design::palette(ui).muted),
-                    );
+                    ui.label(design::caption(ui, "Checking CLI…"));
                 } else if let Some(message) = &self.settings_feedback {
                     ui.label(
                         RichText::new(message)
@@ -377,11 +359,7 @@ impl Studio {
                             .color(design::palette(ui).green),
                     );
                 } else if changed {
-                    ui.label(
-                        RichText::new("Unsaved change")
-                            .size(11.5)
-                            .color(design::palette(ui).muted),
-                    );
+                    ui.label(design::caption(ui, "Unsaved change"));
                 }
                 clicked
             })
@@ -401,17 +379,13 @@ impl Studio {
             if ui
                 .add_enabled(
                     !checking && !picking,
-                    egui::Button::new("Installed Studio versions…"),
+                    egui::Button::new("Installed Studio versions"),
                 )
                 .clicked()
             {
                 self.installation.open(ctx);
             }
-            ui.label(
-                RichText::new("Current CLI")
-                    .size(11.5)
-                    .color(design::palette(ui).muted),
-            );
+            ui.label(design::caption(ui, "Current CLI"));
             ui.add(
                 egui::Label::new(
                     RichText::new(self.runtime.executable.to_string_lossy())
@@ -420,16 +394,12 @@ impl Studio {
                 )
                 .wrap(),
             );
-            if ui.small_button("Copy current path").clicked() {
+            if ui.add(design::copy_button("Copy current path")).clicked() {
                 ctx.copy_text(self.runtime.executable.to_string_lossy().into_owned());
             }
             if let Some(path) = &self.runtime.state_dir {
                 ui.add_space(8.0);
-                ui.label(
-                    RichText::new("Machine data folder")
-                        .size(11.5)
-                        .color(design::palette(ui).muted),
-                );
+                ui.label(design::caption(ui, "Machine data folder"));
                 ui.add(
                     egui::Label::new(RichText::new(path.to_string_lossy()).monospace().size(11.5))
                         .wrap(),

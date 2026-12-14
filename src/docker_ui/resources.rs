@@ -28,15 +28,11 @@ fn field(details: &smol_studio::storage::Details, label: &str) -> String {
 fn metadata(ui: &mut egui::Ui, label: &str, value: &str, copy: bool) {
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(label)
-                    .size(11.5)
-                    .color(design::palette(ui).muted),
-            );
+            ui.label(design::caption(ui, label));
             if copy && !value.is_empty() {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
-                        .small_button("Copy")
+                        .add(design::copy_button("Copy"))
                         .on_hover_text(format!("Copy {}", label.to_lowercase()))
                         .clicked()
                     {
@@ -64,7 +60,7 @@ fn image_reference(ui: &mut egui::Ui, reference: &str) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if reference != "Untagged"
                 && ui
-                    .small_button("Copy")
+                    .add(design::copy_button("Copy"))
                     .on_hover_text("Copy image reference")
                     .clicked()
             {
@@ -121,7 +117,7 @@ pub(crate) fn network_members(
     enabled: bool,
 ) -> Option<(String, String)> {
     let mut open = None;
-    ui.label(design::heading("Connected containers", 15.0));
+    ui.label(design::heading("Connected containers", 16.0));
     ui.add_space(6.0);
     if details.endpoints.is_empty() {
         DockerView::empty_connections(ui);
@@ -181,15 +177,7 @@ pub(crate) fn network_overview(ui: &mut egui::Ui, details: &smol_studio::network
 
 impl DockerView {
     pub(super) fn resource_list(&mut self, ui: &mut egui::Ui, runtime: &Runtime) {
-        design::inventory_panel(
-            ui,
-            if self.kind == Kind::Images {
-                "image-list"
-            } else {
-                "storage-list"
-            },
-        )
-        .show(ui, |ui| {
+        design::inventory_panel(ui, |ui| {
             if self.kind == Kind::Images {
                 self.local_filter(ui);
             } else {
@@ -232,24 +220,26 @@ impl DockerView {
             {
                 self.select_resource(runtime, rows.first().map(|r| text(r, key(self.kind))));
             }
-            if rows.is_empty() {
-                ui.label(
-                    RichText::new(if !self.valid && self.pending.is_some() {
-                        "Loading resources…"
+            if rows.is_empty() && (self.valid || !self.loading_quietly()) {
+                design::note(
+                    ui,
+                    if !self.valid && self.pending.is_some() {
+                        "Loading resources…".to_owned()
                     } else if !self.valid {
-                        "Refresh to load resources."
+                        "Refresh to load resources.".to_owned()
                     } else if self.query.is_empty() {
-                        "Nothing here yet"
+                        format!("No {} yet", self.kind.label().to_lowercase())
                     } else {
-                        "No matches"
-                    })
-                    .small()
-                    .color(design::palette(ui).muted),
+                        "No matches".to_owned()
+                    },
                 );
             }
-            ui.add_enabled_ui(self.pending.is_none(), |ui| {
+            ui.add_enabled_ui(self.looks_idle(), |ui| {
+                let edge = design::reach_panel_edge(ui, design::LIST_MARGIN);
                 egui::ScrollArea::vertical()
                     .id_salt(("storage-list-scroll", self.kind.label()))
+                    .auto_shrink([false, false])
+                    .content_margin(edge)
                     .show_rows(ui, 60.0, rows.len(), |ui, range| {
                         for row in &rows[range] {
                             let id = text(row, key(self.kind));
@@ -330,50 +320,54 @@ impl DockerView {
     }
     pub(super) fn resource_details(&mut self, ui: &mut egui::Ui, runtime: &Runtime) {
         if self.storage.is_none() && self.network.is_none() {
-            ui.add_space((ui.available_height() * 0.16).min(64.0));
-            ui.vertical_centered(|ui| {
-                if self.pending.is_some() {
-                    ui.spinner();
-                    ui.label(RichText::new("Loading resources…").color(design::palette(ui).muted));
-                    return;
+            if self.pending.is_some() && !self.valid {
+                if !self.loading_quietly() {
+                    ui.add_space((ui.available_height() * 0.16).min(64.0));
+                    ui.vertical_centered(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            RichText::new("Loading resources…").color(design::palette(ui).muted),
+                        );
+                    });
                 }
-                let empty = self.valid && self.rows.is_empty();
-                let unavailable = !self.valid || self.storage_selected.is_some();
-                let filtered = !unavailable && !self.query.is_empty();
-                let (title, message) = if unavailable {
-                    (
-                        "Resources unavailable",
-                        "Refresh to try loading this workspace again.",
-                    )
-                } else if filtered {
-                    ("No matching resources", "Try another name, tag, or ID.")
-                } else if empty {
-                    match self.kind {
-                        Kind::Images => (
-                            "Pull your first image",
-                            "Images provide the filesystem and tools for your containers.",
-                        ),
-                        Kind::Volumes => (
-                            "No volumes yet",
-                            "Create a volume to store files on this computer.",
-                        ),
-                        _ => (
-                            "No networks yet",
-                            "Networks created by Docker or Compose appear here.",
-                        ),
-                    }
-                } else {
-                    (
-                        "Select a resource",
-                        if self.kind == Kind::Volumes {
-                            "Choose a volume to see its files and attachments."
-                        } else {
-                            "Choose an item to see its configuration and containers."
-                        },
-                    )
-                };
-                design::empty_state(ui, icon(self.kind), title, message);
-                ui.add_space(16.0);
+                return;
+            }
+            let empty = self.valid && self.rows.is_empty();
+            let unavailable = !self.valid || self.storage_selected.is_some();
+            let filtered = !unavailable && !self.query.is_empty();
+            let (title, message) = if unavailable {
+                (
+                    "Resources unavailable",
+                    "Refresh to try loading this workspace again.",
+                )
+            } else if filtered {
+                ("No matching resources", "Try another name, tag, or ID.")
+            } else if empty {
+                match self.kind {
+                    Kind::Images => (
+                        "Pull your first image",
+                        "Images provide the filesystem and tools for your containers.",
+                    ),
+                    Kind::Volumes => (
+                        "No volumes yet",
+                        "Create a volume to store files on this computer.",
+                    ),
+                    _ => (
+                        "No networks yet",
+                        "Networks created by Docker or Compose appear here.",
+                    ),
+                }
+            } else {
+                (
+                    "Select a resource",
+                    if self.kind == Kind::Volumes {
+                        "Choose a volume to see its files and attachments."
+                    } else {
+                        "Choose an item to see its configuration and containers."
+                    },
+                )
+            };
+            design::empty_page(ui, icon(self.kind), title, message, |ui| {
                 if filtered && ui.button("Clear search").clicked() {
                     self.query.clear();
                 }
@@ -387,9 +381,9 @@ impl DockerView {
                         .add(design::primary(
                             ui,
                             if self.kind == Kind::Images {
-                                "Pull image…"
+                                "Pull image"
                             } else {
-                                "Create volume…"
+                                "Create volume"
                             },
                         ))
                         .clicked()
@@ -443,12 +437,13 @@ impl DockerView {
             && references == 0
             && !matches!(details.machines, Some(Err(_)));
         self.resource_tabs(ui, details.users.len() + references);
-        egui::ScrollArea::vertical().id_salt(("resource-details", self.kind.label(), &details.id, self.resource_tab)).auto_shrink([false, false]).show(ui, |ui| {
+        let edge = design::reach_panel_edge(ui, design::PAGE_MARGIN);
+        egui::ScrollArea::vertical().id_salt(("resource-details", self.kind.label(), &details.id, self.resource_tab)).auto_shrink([false, false]).content_margin(edge).show(ui, |ui| {
             match self.resource_tab {
                 Tab::Overview => {
             if details.kind == Kind::Volumes {
                 ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(enabled, egui::Button::new("Use in new container…")).clicked() {
+                    if ui.add_enabled(enabled, egui::Button::new("Use in new container")).clicked() {
                         self.open_run_container(runtime, None);
                         if let Some(form) = &mut self.run_container {
                             form.draft.volumes.push(smol_studio::container_run::VolumeMount {
@@ -472,19 +467,19 @@ impl DockerView {
                     self.volume_folder_error = None;
                     self.submit(runtime, Action::OpenVolumeFolder { name: details.id.clone(), created: details.created.clone() });
                 }
-                if details.kind == Kind::Images && ui.add_enabled(enabled, design::primary(ui, "Run…")).clicked() {
+                if details.kind == Kind::Images && ui.add_enabled(enabled, design::primary(ui, "Run")).clicked() {
                     self.open_run_container(runtime,Some(smol_studio::container_run::Image {id:details.id.clone(),label:title.clone()}));
                 }
-                if details.kind == Kind::Images && ui.add_enabled(enabled, egui::Button::new("Tag image…")).clicked() {
+                if details.kind == Kind::Images && ui.add_enabled(enabled, egui::Button::new("Tag image")).clicked() {
                     self.tag_image = Some(super::image_tag::Form { source_id: details.id.clone(), source_label: title.clone(), reference: String::new(), plan: None, error: None, focus_reference: true });
                 }
-                if details.kind == Kind::Images && ui.add_enabled(enabled, egui::Button::new("Export…")).clicked() {
+                if details.kind == Kind::Images && ui.add_enabled(enabled, egui::Button::new("Export")).clicked() {
                     self.archive_image = Some(super::image_archive::Form::export(details.id.clone(), title.clone()));
                 }
-                if ui.button(if details.kind == Kind::Images { "Copy image ID" } else { "Copy volume name" }).clicked() { ui.ctx().copy_text(details.id.clone()); }
+                if ui.add(design::copy_button(if details.kind == Kind::Images { "Copy image ID" } else { "Copy volume name" })).clicked() { ui.ctx().copy_text(details.id.clone()); }
                 ui.add_enabled_ui(enabled, |ui| {
                     ui.menu_button("More", |ui| {
-                        if ui.add_enabled(removable, egui::Button::new(RichText::new("Remove…").color(design::palette(ui).red))).on_disabled_hover_text("Detach this resource from all machines and containers first.").clicked() {
+                        if ui.add_enabled(removable, egui::Button::new(RichText::new("Remove").color(design::palette(ui).red))).on_disabled_hover_text("Detach this resource from all machines and containers first.").clicked() {
                             self.confirm = Some(Action::StorageRemove { kind: details.kind, id: details.id.clone(), created: details.created.clone() });
                             ui.close();
                         }
@@ -504,7 +499,7 @@ impl DockerView {
                             metadata(ui, "Volume folder", &field(&details, "Storage path"), true);
                         });
                         ui.add_space(8.0);
-                        ui.label(RichText::new(if local_volume { "Browse these files with your file manager. Changes here affect the volume directly." } else { "This folder is on the engine’s host. Connect to a local Smol engine to open it here." }).size(12.0).color(design::palette(ui).muted));
+                        design::note(ui, if local_volume { "Browse these files with your file manager. Changes here affect the volume directly." } else { "This folder is on the engine’s host. Connect to a local Smol engine to open it here." });
                         ui.add_space(20.0);
                         ui.label(design::heading("Details", 14.0)); ui.add_space(8.0);
                     }
@@ -577,7 +572,7 @@ impl DockerView {
             }
         };
         ui.add_enabled_ui(enabled, |ui| {
-            ui.menu_button("Attach to virtual machine…", |ui| {
+            ui.menu_button("Attach to virtual machine", |ui| {
                 if rows.is_empty() {
                     ui.label("No local virtual machines");
                 }
@@ -630,7 +625,7 @@ impl DockerView {
             let label = ui.label("Guest path");
             ui.text_edit_singleline(&mut form.guest)
                 .labelled_by(label.id);
-            ui.checkbox(&mut form.read_only, "Read only");
+            ui.add(design::Checkbox::new(&mut form.read_only, "Read only"));
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(enabled, design::primary(ui, "Attach"))
@@ -704,7 +699,7 @@ impl DockerView {
             );
             if ui
                 .add(
-                    egui::Button::new(design::heading(&details.name, 20.0))
+                    egui::Button::new(design::heading(&details.name, 21.0))
                         .frame(false)
                         .truncate(),
                 )

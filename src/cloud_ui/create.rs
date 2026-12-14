@@ -21,12 +21,9 @@ impl CloudView {
         window.show(ctx, |ui| {
             ui.add_space(8.0);
             ui.label(RichText::new(format!("Create in {}", self.account_label())).size(13.0));
-            ui.label(
-                RichText::new(
-                    "Cloud resources are billed to this account. Your machine starts stopped.",
-                )
-                .size(12.0)
-                .color(design::palette(ui).muted),
+            design::note(
+                ui,
+                "Cloud resources are billed to this account. Your machine starts stopped.",
             );
             ui.add_space(16.0);
             egui::ScrollArea::vertical()
@@ -36,11 +33,7 @@ impl CloudView {
                     ui.add_enabled_ui(!busy, |ui| {
                         design::card(ui.ctx()).show(ui, |ui| {
                             ui.set_width(ui.available_width());
-                            ui.label(
-                                RichText::new("Name")
-                                    .size(12.0)
-                                    .color(design::palette(ui).muted),
-                            );
+                            ui.label(design::caption(ui, "Name"));
                             ui.add(
                                 egui::TextEdit::singleline(&mut draft.name)
                                     .desired_width(f32::INFINITY)
@@ -48,11 +41,7 @@ impl CloudView {
                                     .margin(egui::Margin::symmetric(10, 9)),
                             );
                             ui.add_space(10.0);
-                            ui.label(
-                                RichText::new("Container image")
-                                    .size(12.0)
-                                    .color(design::palette(ui).muted),
-                            );
+                            ui.label(design::caption(ui, "Container image"));
                             ui.add(
                                 egui::TextEdit::singleline(&mut draft.image)
                                     .desired_width(f32::INFINITY)
@@ -83,15 +72,14 @@ impl CloudView {
                             ui.add_space(12.0);
                             ui.separator();
                             ui.add_space(8.0);
-                            ui.checkbox(&mut draft.network, "Allow outbound network access");
+                            ui.add(design::Checkbox::new(
+                                &mut draft.network,
+                                "Allow outbound network access",
+                            ));
                         });
                         ui.add_space(16.0);
                         ui.label(design::heading("App ports", 14.0));
-                        ui.label(
-                            RichText::new("Publish the ports your app listens on.")
-                                .size(12.0)
-                                .color(design::palette(ui).muted),
-                        );
+                        design::note(ui, "Publish the ports your app listens on.");
                         let mut remove = None;
                         for (index, port) in draft.ports.iter_mut().enumerate() {
                             ui.push_id(("cloud-port", index), |ui| {
@@ -121,8 +109,12 @@ impl CloudView {
                     });
                     if let Some(error) = &self.create_error {
                         ui.add_space(12.0);
-                        design::error_notice(ui, "Machine could not be created.", error);
-                        if !self.valid && !self.pending && ui.button("Refresh account").clicked() {
+                        let title = "Machine could not be created.";
+                        if self.valid || self.pending {
+                            design::error_notice(ui, title, error);
+                        } else if design::error_notice_with(ui, title, error, |ui| {
+                            ui.button("Refresh account").clicked()
+                        }) {
                             self.refresh();
                         }
                     }

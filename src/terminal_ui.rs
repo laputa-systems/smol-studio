@@ -94,7 +94,7 @@ impl Terminals {
         };
         self.selected = index;
         if ui
-            .small_button("End shell")
+            .button("End shell")
             .on_hover_text("Close this shell and return to the command box.")
             .clicked()
         {
@@ -165,7 +165,7 @@ impl Terminals {
     pub fn status_button(&mut self, ui: &mut egui::Ui) {
         if !self.sessions.is_empty()
             && ui
-                .small_button(format!("Terminals ({})", self.sessions.len()))
+                .button(format!("Terminals ({})", self.sessions.len()))
                 .on_hover_text("Show open shells; hiding the window keeps sessions running.")
                 .clicked()
         {
@@ -210,7 +210,7 @@ impl Terminals {
                     ui.horizontal(|ui| {
                         for (index, session) in self.sessions.iter_mut().enumerate() {
                             let label = format!("{} · {}", session.id, session.view.name);
-                            let response = ui.add_sized([180.0, 30.0], egui::Button::new(&label).selected(self.selected == index).truncate()).on_hover_text(&label);
+                            let response = ui.add_sized([180.0, crate::design::BUTTON_HEIGHT], egui::Button::new(&label).selected(self.selected == index).truncate()).on_hover_text(&label);
                             if response.clicked() {
                                 self.selected = index;
                                 session.view.focus_next = true;
@@ -306,11 +306,7 @@ impl TerminalWindow {
         }
         let mut controls_focus = None;
         ui.horizontal(|ui| {
-            ui.label(
-                egui::RichText::new(&state.status)
-                    .size(11.5)
-                    .color(design::palette(ui).muted),
-            );
+            ui.label(design::caption(ui, &state.status));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let screen = state.parser.screen();
                 let offset = screen.scrollback();
@@ -321,21 +317,17 @@ impl TerminalWindow {
                     state.parser.screen_mut().set_scrollback(0);
                     self.selection = None;
                 }
-                let copy = ui.button(if self.selection.is_some() {
+                let copy = ui.add(design::copy_button(if self.selection.is_some() {
                     "Copy selection"
                 } else {
                     "Copy screen"
-                });
+                }));
                 controls_focus = Some(copy.id);
                 if copy.clicked() {
                     ctx.copy_text(copy_text(state.parser.screen(), self.selection));
                 }
                 if offset > 0 {
-                    ui.label(
-                        egui::RichText::new(format!("{offset} lines back"))
-                            .size(11.5)
-                            .color(design::palette(ui).muted),
-                    );
+                    ui.label(design::caption(ui, format!("{offset} lines back")));
                 }
             });
         });
@@ -346,7 +338,7 @@ impl TerminalWindow {
         );
         ui.add_space(6.0);
         if let Some(error) = &self.error {
-            ui.colored_label(Color32::DARK_RED, error);
+            ui.colored_label(design::palette(ui).red, error);
         }
         let font = FontId::monospace(14.0);
         let cell = egui::vec2(ui.fonts_mut(|f| f.glyph_width(&font, 'M')), 18.0);

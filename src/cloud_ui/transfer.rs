@@ -143,7 +143,7 @@ impl CloudView {
                 .max_height((ctx.content_rect().height() - 260.0).max(180.0))
                 .show(ui, |ui| {
                     if let Some((_, name)) = &view.connect_source {
-                        ui.label(design::heading(&format!("Move {name} to cloud"), 16.0));
+                        ui.label(design::heading(&format!("Move {name} to cloud"), 20.0));
                         ui.label("Continue working in the cloud to free resources on this computer.");
                         ui.label("Connect an account to review the destination and what will move.");
                         if self.signed_in() && self.valid && !self.pending {
@@ -200,7 +200,7 @@ impl CloudView {
                                             if ui.button("Keep upload").clicked() { view.confirm_remove = false; }
                                         });
                                     });
-                                } else if ui.add_enabled(!self.pending && self.signed_in(), egui::Button::new("Remove upload…")).clicked() {
+                                } else if ui.add_enabled(!self.pending && self.signed_in(), egui::Button::new("Remove upload")).clicked() {
                                     view.confirm_remove = true;
                                 }
                             }
@@ -393,8 +393,11 @@ fn check_status_button(
 fn draw_history(ui: &mut egui::Ui, history: &History, enabled: bool) -> Option<String> {
     let mut selected = None;
     if history.total == 0 {
-        ui.label(design::heading("No transfers yet", 15.0));
-        ui.label("Move machines between this computer and the cloud from Machines. Saved transfers will appear here.");
+        ui.label(design::heading("No transfers yet", 16.0));
+        design::note(
+            ui,
+            "Move machines between this computer and the cloud from Machines. Saved transfers will appear here.",
+        );
         return None;
     }
     ui.label(format!(
@@ -403,12 +406,9 @@ fn draw_history(ui: &mut egui::Ui, history: &History, enabled: bool) -> Option<S
         history.offset + history.entries.len(),
         history.total
     ));
-    ui.label(
-        RichText::new(
-            "Saved history from this computer. Check status to see where work is running now.",
-        )
-        .size(12.0)
-        .color(design::palette(ui).muted),
+    design::note(
+        ui,
+        "Saved history from this computer. Check status to see where work is running now.",
     );
     ui.add_space(8.0);
     for entry in &history.entries {
@@ -519,7 +519,7 @@ fn backup_recovery_controls(
         design::card(ui.ctx()).show(ui, |ui| {
             ui.label(design::heading("Recover the earlier local copy?", 14.0));
             ui.label(format!("{} will resume from the checkpoint taken before this move. Changes made later in cloud are not included.", record.plan.source.name));
-            ui.label("Studio will confirm that cloud execution has ended before recovering this copy and its saved app addresses.");
+            design::note(ui, "Studio will confirm that cloud execution has ended before recovering this copy and its saved app addresses.");
             ui.horizontal(|ui| {
                 if ui.add_enabled(enabled, design::primary(ui, "Recover local backup")).clicked() {
                     action = Some(Action::RecoverLocalBackup(record.id.clone()));
@@ -529,7 +529,7 @@ fn backup_recovery_controls(
             });
         });
     } else if ui
-        .add_enabled(enabled, egui::Button::new("Recover local backup…"))
+        .add_enabled(enabled, egui::Button::new("Recover local backup"))
         .clicked()
     {
         *confirm = true;
@@ -584,7 +584,7 @@ fn draw_plan(ui: &mut egui::Ui, plan: &mut Plan, recorded: bool, busy: bool, exp
             design::property(ui, "App ports", &format!("{ports} · TCP"));
         }
         ui.add_space(8.0);
-        ui.add(egui::Label::new(explanation).wrap());
+        design::note(ui, explanation);
     });
     if !recorded {
         ui.add_space(12.0);
@@ -592,12 +592,15 @@ fn draw_plan(ui: &mut egui::Ui, plan: &mut Plan, recorded: bool, busy: bool, exp
             ui.label("Cloud machine name");
             ui.add(egui::TextEdit::singleline(&mut plan.cloud_name).desired_width(f32::INFINITY));
             ui.add_space(8.0);
-            ui.checkbox(
+            ui.add(design::Checkbox::new(
                 &mut plan.outbound,
                 "Allow outbound network access in the cloud",
-            );
+            ));
         });
-        ui.label(RichText::new("Cloud resources are billed to this account. Saved Studio app URLs reconnect after the cloud machine is ready. Direct localhost port mappings stop while the local copy is paused.").size(12.0).color(design::palette(ui).muted));
+        design::note(
+            ui,
+            "Cloud resources are billed to this account. Saved Studio app URLs reconnect after the cloud machine is ready. Direct localhost port mappings stop while the local copy is paused.",
+        );
         if let Err(error) = machine_transfer::validate_name(&plan.cloud_name) {
             ui.label(RichText::new(error).color(design::palette(ui).red));
         }
@@ -623,7 +626,7 @@ fn draw_record(ui: &mut egui::Ui, record: &Record) {
         } else {
             "Transfer needs attention"
         },
-        15.0,
+        16.0,
     ));
     if !record.complete {
         ui.label(format!("Last saved step: {}", record.stage));
@@ -637,7 +640,7 @@ fn draw_record(ui: &mut egui::Ui, record: &Record) {
             "The cloud move was abandoned, but local recovery did not finish. Check status, then retry Keep running locally."
         });
         if record.can_remove_upload() {
-            ui.label("The saved cloud upload remains available for removal.");
+            design::note(ui, "The saved cloud upload remains available for removal.");
         }
     } else if record.upload_removed {
         ui.label("The local saved execution was kept. Choose Keep running locally to resume it and restore its app addresses.");
@@ -665,7 +668,7 @@ fn draw_record(ui: &mut egui::Ui, record: &Record) {
 }
 fn draw_recovery(ui: &mut egui::Ui, recovery: &Recovery) {
     ui.add_space(12.0);
-    ui.label(design::heading("Current status", 15.0));
+    ui.label(design::heading("Current status", 16.0));
     design::card(ui.ctx()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         design::property(ui, "Local machine", &recovery.local);
@@ -749,7 +752,7 @@ mod tests {
         let (_, rows) = frame(&mut confirm, true, vec![]);
         let initial = rows
             .iter()
-            .find(|(text, _)| text == "Recover local backup…")
+            .find(|(text, _)| text == "Recover local backup")
             .unwrap()
             .1;
         assert!(frame(&mut confirm, true, click(initial)).0.is_none());

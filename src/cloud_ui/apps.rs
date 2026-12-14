@@ -100,18 +100,18 @@ impl CloudView {
         design::card(ui.ctx()).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(design::heading("App access", 14.0));
-            ui.add_space(8.0);
+            ui.add_space(12.0);
             if requests.is_empty() {
-                ui.label(RichText::new("Publish a TCP port to open your app here.").size(12.0).color(design::palette(ui).muted));
+                design::note(ui, "Publish a TCP port to open your app here.");
             }
             for (index, request) in requests.iter().enumerate() {
                 let guest = match request { Request::Local { guest, .. } | Request::Cloud { guest, .. } => guest };
-                if index != 0 { ui.add_space(6.0); ui.separator(); ui.add_space(6.0); }
+                if index != 0 { ui.add_space(8.0); ui.separator(); ui.add_space(8.0); }
                 ui.push_id(index, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(format!("Port {guest}")).size(12.0).strong());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add_enabled(running && !self.pending, egui::Button::new("Copy URL")).clicked() { selected = Some((request.clone(), true)); }
+                            if ui.add_enabled(running && !self.pending, design::copy_button("Copy URL")).clicked() { selected = Some((request.clone(), true)); }
                             if ui.add_enabled(running && !self.pending, egui::Button::new("Open app"))
                                 .on_hover_text("Open this HTTP app at its private address on this computer.")
                                 .on_disabled_hover_text("Start the machine and wait for the current operation to finish.")
@@ -123,7 +123,7 @@ impl CloudView {
                         let url = self.named_apps().ready_url(url).unwrap_or_else(|| url.clone());
                         ui.add(egui::Label::new(RichText::new(&url).monospace().size(11.5)).truncate()).on_hover_text(url);
                     } else {
-                        ui.label(RichText::new("A private address is saved when you open or copy it.").size(11.5).color(design::palette(ui).muted));
+                        design::note(ui, "A private address is saved when you open or copy it.");
                     }
                     if let Some((key, error)) = &self.app_error && key == request {
                         ui.colored_label(design::palette(ui).red, error);
@@ -133,11 +133,14 @@ impl CloudView {
                 });
             }
             if !requests.is_empty() {
-                ui.add_space(6.0);
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(8.0);
                 if let Some(addresses) = addresses {
                     addresses.machine_controls(ui);
+                    ui.add_space(8.0);
                 }
-                ui.label(RichText::new("Saved addresses follow this environment between this computer and Smol Cloud, while Studio is open.").size(11.5).color(design::palette(ui).muted));
+                design::note(ui, "Saved addresses follow this environment between this computer and Smol Cloud, while Studio is open.");
             }
         });
         if let Some((request, copy)) = selected {

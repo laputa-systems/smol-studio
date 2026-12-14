@@ -29,19 +29,19 @@ impl DockerView {
             ui.add_space(12.0);
             ui.label(design::heading(if self.compose_name.is_some() { "Run your project" } else { "Run a Compose project" }, 20.0));
             if let Some(name) = &self.compose_name { ui.add(egui::Label::new(RichText::new(name).color(design::palette(ui).muted)).wrap()); }
-            if self.compose_discovered { ui.add_space(8.0); hint(ui, "Detected from Compose containers. Review profiles and environment before applying: the original profile choices and shell variables are not recorded."); }
+            if self.compose_discovered { ui.add_space(8.0); design::note(ui, "Detected from Compose containers. Review profiles and environment before applying: the original profile choices and shell variables are not recorded."); }
             ui.add_space(16.0);
             design::card(ui.ctx()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(design::heading("Run locally", 14.0));
-                hint(ui, "Studio builds the images and starts your services. Open the app, logs or terminal from the project once it’s running.");
+                design::note(ui, "Studio builds the images and starts your services. Open the app, logs or terminal from the project once it’s running.");
                 for file in &self.compose_files {
                     if !file.is_empty() { ui.add_space(8.0); ui.add(egui::Label::new(file).wrap().selectable(true)); }
                 }
                 ui.add_enabled_ui(enabled, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        if ui.button("Choose project folder…").clicked() { self.open_project(frame, &ctx); }
-                        if ui.button("Choose Compose file…").clicked() {
+                        if ui.button("Choose project folder").clicked() { self.open_project(frame, &ctx); }
+                        if ui.button("Choose Compose file").clicked() {
                             self.pick_mode = PickMode::New;
                             self.file_picker.open_compose(frame, "", &ctx);
                         }
@@ -56,16 +56,16 @@ impl DockerView {
                 design::card(ui.ctx()).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(design::heading("Compose files", 14.0));
-                    hint(ui, "Applied in order. Later files override the base configuration.");
+                    design::note(ui, "Applied in order. Later files override the base configuration.");
                     ui.add_space(10.0);
-                    hint(ui, "Project directory");
+                    design::note(ui, "Project directory");
                     ui.add(egui::TextEdit::singleline(&mut self.compose_project_dir).desired_width(f32::INFINITY).hint_text("Default: directory of the first Compose file").margin(egui::Margin::symmetric(10, 9)));
-                    hint(ui, "Resolves relative paths and the default .env file.");
+                    design::note(ui, "Resolves relative paths and the default .env file.");
                     ui.add_space(12.0);
                     if paths(ui, &mut self.compose_files, false) { self.file_error = None; }
                     ui.add_space(12.0);
                     ui.horizontal_wrapped(|ui| {
-                        for (label, mode) in [("Choose files…", PickMode::Replace), ("Add files…", PickMode::Append)] {
+                        for (label, mode) in [("Choose files", PickMode::Replace), ("Add files", PickMode::Append)] {
                             if ui.button(label).clicked() {
                                 self.pick_mode = mode;
                                 self.file_picker.open_compose(frame, self.compose_files.first().map(String::as_str).unwrap_or(""), &ctx);
@@ -77,26 +77,26 @@ impl DockerView {
                 design::card(ui.ctx()).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(design::heading("Environment", 14.0));
-                    hint(ui, "Choose files for Compose variable substitution. Later files override earlier values; inherited shell variables take precedence.");
+                    design::note(ui, "Choose files for Compose variable substitution. Later files override earlier values; inherited shell variables take precedence.");
                     ui.add_space(12.0);
                     ui.push_id("environment-files", |ui| { if paths(ui, &mut self.compose_env_files, true) { self.file_error = None; } });
-                    if self.compose_env_files.is_empty() { hint(ui, "Using the project’s default .env file, if present."); }
+                    if self.compose_env_files.is_empty() { design::note(ui, "Using the project’s default .env file, if present."); }
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
-                        if ui.add_enabled(self.compose_env_files.len() < 32, egui::Button::new("Choose environment files…")).clicked() {
+                        if ui.add_enabled(self.compose_env_files.len() < 32, egui::Button::new("Choose environment files")).clicked() {
                             self.pick_mode = PickMode::Environment;
                             self.file_picker.open_environment(frame, self.compose_env_files.first().or(self.compose_files.first()).map(String::as_str).unwrap_or(""), &ctx);
                         }
                         if ui.add_enabled(self.compose_env_files.len() < 32, egui::Button::new("Add path")).clicked() { self.compose_env_files.push(String::new()); }
                     });
                     ui.add_space(8.0);
-                    hint(ui, "Studio remembers file paths, not their contents.");
+                    design::note(ui, "Studio remembers file paths, not their contents.");
                 });
                 ui.add_space(12.0);
                 design::card(ui.ctx()).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(design::heading("Profiles", 14.0));
-                    hint(ui, "Enable additional services. Separate profiles with commas, or use * for all.");
+                    design::note(ui, "Enable additional services. Separate profiles with commas, or use * for all.");
                     ui.add_space(8.0);
                     ui.add(egui::TextEdit::singleline(&mut self.compose_profiles).desired_width(f32::INFINITY).hint_text("Default services only").margin(egui::Margin::symmetric(10, 9)));
                 });
@@ -118,7 +118,7 @@ impl DockerView {
                     ui.label("Getting your workspace ready. You can review your project now.");
                 });
             } else {
-                hint(
+                design::note(
                     ui,
                     "Your workspace couldn’t start. Your project selection is still here.",
                 );
@@ -149,7 +149,7 @@ impl DockerView {
                             },
                         );
                     }
-                    if self.compose_name.is_some() && ui.button("Remove containers…").clicked() {
+                    if self.compose_name.is_some() && ui.button("Remove containers").clicked() {
                         self.confirm = Some(Action::Compose {
                             source: source.clone(),
                             up: false,
@@ -159,20 +159,9 @@ impl DockerView {
             },
         );
         if self.compose_name.is_some() {
-            hint(ui, "Named volumes are retained when you remove containers.");
+            design::note(ui, "Named volumes are retained when you remove containers.");
         }
     }
-}
-
-fn hint(ui: &mut egui::Ui, text: &str) {
-    ui.add(
-        egui::Label::new(
-            RichText::new(text)
-                .size(11.5)
-                .color(design::palette(ui).muted),
-        )
-        .wrap(),
-    );
 }
 
 fn paths(ui: &mut egui::Ui, files: &mut Vec<String>, allow_empty: bool) -> bool {
@@ -190,12 +179,8 @@ fn paths(ui: &mut egui::Ui, files: &mut Vec<String>, allow_empty: bool) -> bool 
                 .and_then(|s| s.to_str())
                 .unwrap_or("Choose a file");
             ui.add(
-                egui::Label::new(
-                    RichText::new(format!("{}. {filename}", index + 1))
-                        .small()
-                        .color(design::palette(ui).muted),
-                )
-                .truncate(),
+                egui::Label::new(design::caption(ui, format!("{}. {filename}", index + 1)))
+                    .truncate(),
             );
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

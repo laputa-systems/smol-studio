@@ -228,7 +228,7 @@ impl View {
                 .horizontal(|ui| {
                     ui.label(design::heading(name, 16.0));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.small_button("Close details").clicked()
+                        ui.button("Close details").clicked()
                     })
                     .inner
                 })
@@ -261,16 +261,9 @@ impl View {
 
 impl Studio {
     pub(super) fn networking_header(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::top("networking-header")
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(design::palette(ui).base)
-                    .inner_margin(egui::Margin::symmetric(20, 10)),
-            )
-            .show(ui, |ui| {
-                ui.label(design::heading("Networking", 24.0));
-            });
+        design::page_header(ui, |ui| {
+            design::section_title(ui, "Networking", "Ports and networks on this computer");
+        });
     }
 
     pub(super) fn networking_overview(&mut self, ui: &mut egui::Ui) {
@@ -353,8 +346,10 @@ impl Studio {
             })
         });
         let mut open = None;
+        let edge = design::reach_panel_edge(ui, design::PAGE_MARGIN);
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
+            .content_margin(edge)
             .show(ui, |ui| {
                 ui.label(design::heading("Workloads", 16.0));
                 ui.add_space(6.0);
@@ -470,11 +465,7 @@ fn workload_identity(ui: &mut egui::Ui, owner: &Owner, enabled: bool) -> bool {
                 )
                 .on_hover_text(format!("Open {}", owner.name()))
                 .clicked();
-            ui.label(
-                RichText::new(kind)
-                    .size(11.5)
-                    .color(design::palette(ui).muted),
-            );
+            ui.label(design::caption(ui, kind));
             open
         })
         .inner

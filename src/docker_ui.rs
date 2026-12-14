@@ -23,6 +23,7 @@ use smol_studio::{
     docker::{Action, DockerWorker, Kind, Output, ProjectAction},
     runtime::Runtime,
 };
+use std::time::Duration;
 
 #[derive(Clone, Copy)]
 enum PickMode {
@@ -41,6 +42,9 @@ enum ContainerTab {
     Files,
     Mounts,
 }
+
+/// How long a read-only load may run before the page shows that it is busy.
+const QUIET_LOAD: Duration = Duration::from_millis(400);
 
 pub struct DockerView {
     agent: Option<agents::Pending>,
@@ -85,6 +89,8 @@ pub struct DockerView {
     resource_platform: smol_studio::storage::ImagePlatform,
     resource_error: Option<String>,
     pending: Option<Action>,
+    pending_since: std::time::Instant,
+    subtitles: Vec<(Kind, String)>,
     queued_kill: Option<Action>,
     error: Option<String>,
     text: String,
@@ -274,6 +280,8 @@ impl DockerView {
             resource_platform: smol_studio::storage::ImagePlatform::Default,
             resource_error: None,
             pending: None,
+            pending_since: std::time::Instant::now(),
+            subtitles: Vec::new(),
             queued_kill: None,
             error: None,
             text: String::new(),
@@ -331,11 +339,22 @@ impl DockerView {
         } else {
             "Search containers…"
         };
-        ui.add_enabled_ui(!self.mutating(), |ui| {
-            design::location_filter(ui, &mut self.query, hint, &mut location);
-        });
+        let enabled = !self.mutating();
+        design::location_filter(ui, &mut self.query, hint, &mut location, enabled);
         if location != design::Location::Local {
             self.requested_location = Some(location);
+        }
+    }
+
+    /// Build history reads the local engine, so its tab shows only while it is connected.
+    pub(crate) fn build_history_available(&self) -> bool {
+        self.connected() && !cfg!(windows)
+    }
+
+    pub(crate) fn open_build_history(&mut self) {
+        if self.kind == Kind::Images && self.build_history_available() {
+            self.build_image = None;
+            self.build_history.get_or_insert_with(Default::default);
         }
     }
 
@@ -356,6 +375,58 @@ impl DockerView {
 
     pub fn navigating(&self) -> bool {
         self.pending.is_some()
+    }
+
+    /// While a list reloads, the header keeps the subtitle the page last loaded
+    /// with, so switching pages does not flash a connection message.
+    fn header_subtitle(&mut self) -> String {
+        if self.valid {
+            let status = match self.kind {
+                Kind::Containers => format!(
+                    "Local Smol machines · {} of {} running",
+                    self.rows
+                        .iter()
+                        .filter(|row| text(row, "State") == "running")
+                        .count(),
+                    self.rows.len()
+                ),
+                Kind::Images => format!("This computer · {}", count(self.rows.len(), "image")),
+                Kind::Volumes => count(self.rows.len(), "volume"),
+                Kind::Networks => count(self.rows.len(), "network"),
+            };
+            self.subtitles.retain(|(kind, _)| *kind != self.kind);
+            self.subtitles.push((self.kind, status.clone()));
+            status
+        } else if self.connected() && self.pending.as_ref().is_some_and(|a| !a.mutates()) {
+            match self.subtitles.iter().find(|(kind, _)| *kind == self.kind) {
+                Some((_, status)) => status.clone(),
+                None if self.kind == Kind::Containers => "Local Smol machines".into(),
+                None => "This computer".into(),
+            }
+        } else if matches!(
+            self.pending,
+            Some(Action::ContainerInventory | Action::Prepare)
+        ) {
+            "This computer".into()
+        } else if self.pending.is_some() {
+            "Connecting to the Smol engine…".into()
+        } else {
+            "Check the Smol engine connection".into()
+        }
+    }
+
+    /// A read-only load younger than `QUIET_LOAD`: it blocks input but draws nothing,
+    /// so a page switch that loads quickly does not dim the window.
+    pub fn loading_quietly(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|action| !action.mutates())
+            && self.pending_since.elapsed() < QUIET_LOAD
+    }
+
+    /// Whether controls draw as available: idle, or only loading quietly.
+    fn looks_idle(&self) -> bool {
+        self.pending.is_none() || self.loading_quietly()
     }
 
     pub fn can_navigate(&self) -> bool {
@@ -469,7 +540,7 @@ impl DockerView {
                 && !matches!(self.pending, Some(Action::Prepare)))
     }
     pub fn status(&self) -> &str {
-        if self.agent_observing() {
+        if self.agent_observing() || self.loading_quietly() {
             return &self.activity;
         }
         match &self.pending {
@@ -556,6 +627,7 @@ impl DockerView {
                 }
                 let menu_refresh = matches!(action, Action::MenuInventory);
                 self.pending = Some(action);
+                self.pending_since = std::time::Instant::now();
                 if !menu_refresh && self.error.take().is_some() {
                     self.activity = "Local workloads".into();
                 }
@@ -1209,6 +1281,10 @@ impl DockerView {
             std::time::Instant::now(),
             visible && self.opened && self.connected() && !cfg!(windows),
             self.pending.is_some() || self.modal_open() || modal,
+            matches!(
+                self.pending,
+                Some(Action::ContainerInventory | Action::List(_))
+            ),
             move || repaint.request_repaint_after(std::time::Duration::from_millis(33)),
         );
         if poll.refresh {
@@ -1248,27 +1324,25 @@ impl DockerView {
         }
         window.show(ctx, |ui| {
             ui.add_space(8.0);
-            ui.label(
-                RichText::new(if pulling {
+            design::note(
+                ui,
+                if pulling {
                     "Download an image to use with your local containers."
                 } else {
                     "Keep application data across container restarts and replacements."
-                })
-                .size(12.0)
-                .color(design::palette(ui).muted),
+                },
             );
             ui.add_space(16.0);
             design::card(ui.ctx()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new(if pulling {
+                ui.label(design::caption(
+                    ui,
+                    if pulling {
                         "Image reference"
                     } else {
                         "Volume name"
-                    })
-                    .size(12.0)
-                    .color(design::palette(ui).muted),
-                );
+                    },
+                ));
                 ui.add_enabled_ui(!busy, |ui| {
                     if ui
                         .add(
@@ -1378,7 +1452,7 @@ impl DockerView {
             return;
         };
         let enabled = self.projects_valid && self.pending.is_none();
-        ui.add(egui::Label::new(design::heading(&project.name, 22.0)).truncate())
+        ui.add(egui::Label::new(design::heading(&project.name, 21.0)).truncate())
             .on_hover_text(&project.name);
         ui.label(
             RichText::new(format!(
@@ -1423,12 +1497,7 @@ impl DockerView {
                 self.project_service = None;
             }
             ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("Service")
-                        .small()
-                        .color(design::palette(ui).muted),
-                )
-                .on_hover_text(
+                ui.label(design::caption(ui, "Service")).on_hover_text(
                     "One-off job logs are available from their container entries in Overview.",
                 );
                 egui::ComboBox::from_id_salt("project-log-service")
@@ -1453,12 +1522,13 @@ impl DockerView {
             );
             return;
         }
-        egui::ScrollArea::vertical().id_salt("compose-project-detail").auto_shrink([false, false]).show(ui, |ui| {
+        let edge = design::reach_panel_edge(ui, design::PAGE_MARGIN);
+        egui::ScrollArea::vertical().id_salt("compose-project-detail").auto_shrink([false, false]).content_margin(edge).show(ui, |ui| {
             ui.horizontal(|ui| { design::badge(ui, project.state()); });
             ui.add_space(12.0);
             ui.horizontal_wrapped(|ui| {
                 if let Some(source) = &project.source {
-                    if ui.add_enabled(enabled && (project.containers.is_empty() || project.containers.iter().any(|c| c.can_start())), design::primary(ui, "Start project…")).clicked() {
+                    if ui.add_enabled(enabled && (project.containers.is_empty() || project.containers.iter().any(|c| c.can_start())), design::primary(ui, "Start project")).clicked() {
                         self.confirm = Some(Action::Compose { source: source.clone(), up: true });
                     }
                 } else if ui.add_enabled(enabled && project.containers.iter().any(|c| c.can_start()), design::primary(ui, "Start containers"))
@@ -1476,11 +1546,11 @@ impl DockerView {
                 ui.set_width(ui.available_width());
                 design::eyebrow(ui, "COMPOSE FILES");
                 if let Some(source) = &project.source {
-                    for file in &source.files { ui.add(egui::Label::new(RichText::new(file.display().to_string()).small().color(design::palette(ui).muted)).truncate()).on_hover_text(file.display().to_string()); }
+                    for file in &source.files { ui.add(egui::Label::new(design::caption(ui, file.display().to_string())).truncate()).on_hover_text(file.display().to_string()); }
                     ui.add_space(8.0);
-                    ui.add(egui::Label::new(RichText::new(format!("Profiles: {}", if source.profiles.is_empty() { "Default services".into() } else { source.profiles.join(", ") })).small().color(design::palette(ui).muted)).wrap());
+                    ui.add(egui::Label::new(design::caption(ui, format!("Profiles: {}", if source.profiles.is_empty() { "Default services".into() } else { source.profiles.join(", ") }))).wrap());
                     ui.label(RichText::new(if source.env_files.is_empty() { "Environment: project default".into() } else { format!("Environment: {} selected", count(source.env_files.len(), "file")) }).small().color(design::palette(ui).muted));
-                    if ui.add_enabled(enabled, egui::Button::new("Review / apply changes…")).clicked() {
+                    if ui.add_enabled(enabled, egui::Button::new("Review / apply changes")).clicked() {
                         self.compose_files = source.files.iter().map(|p| p.to_string_lossy().into_owned()).collect();
                         self.compose_name = Some(project.name.clone());
                         self.compose_env_files = source.env_files.iter().map(|p| p.to_string_lossy().into_owned()).collect();
@@ -1492,15 +1562,15 @@ impl DockerView {
                     }
                 } else {
                     if let Ok(recorded) = project.recorded_source() {
-                        ui.label(RichText::new("File locations recorded by Compose").small().color(design::palette(ui).muted));
+                        ui.label(design::caption(ui, "File locations recorded by Compose"));
                         ui.add(egui::Label::new(RichText::new(&recorded.config_files).small()).truncate()).on_hover_text(&recorded.config_files);
-                        if ui.add_enabled(enabled, design::primary(ui, "Review detected files…")).clicked() {
+                        if ui.add_enabled(enabled, design::primary(ui, "Review detected files")).clicked() {
                             self.submit(runtime, Action::DiscoverProject(project.name.clone()));
                         }
                     } else {
-                        ui.label(RichText::new("Link the files to update this project from Studio.").small().color(design::palette(ui).muted));
+                        design::note(ui, "Link the files to update this project from Studio.");
                     }
-                    if ui.add_enabled(enabled, egui::Button::new("Link Compose files…")).clicked() {
+                    if ui.add_enabled(enabled, egui::Button::new("Link Compose files")).clicked() {
                         self.compose_files = vec![String::new()];
                         self.compose_env_files.clear();
                         self.compose_profiles.clear();
@@ -1511,7 +1581,7 @@ impl DockerView {
                         self.file_error = None;
                     }
                 }
-                if project.containers.is_empty() && ui.add_enabled(enabled, egui::Button::new("Forget project…")).clicked() { self.confirm = Some(Action::ForgetProject(project.name.clone())); }
+                if project.containers.is_empty() && ui.add_enabled(enabled, egui::Button::new("Forget project")).clicked() { self.confirm = Some(Action::ForgetProject(project.name.clone())); }
             });
             });
             ui.add_space(12.0);
@@ -1520,7 +1590,7 @@ impl DockerView {
                 ui.add_space(16.0);
                 ui.horizontal(|ui| {
                     ui.label(design::heading(service, 14.0));
-                    ui.label(RichText::new(count(containers.len(), "container")).small().color(design::palette(ui).muted));
+                    ui.label(design::caption(ui, count(containers.len(), "container")));
                     if containers.iter().any(|c| !c.is_job()) && ui.add_enabled(enabled, egui::Button::new("View logs")).clicked() {
                         self.project_service = Some(service.to_owned());
                         self.project_logs_open = true;
@@ -1547,7 +1617,7 @@ impl DockerView {
             }
             if project.containers.iter().any(|c| c.is_job()) {
                 ui.add_space(16.0);
-                ui.label(RichText::new("Completed one-off jobs are kept stopped when you start containers.").small().color(design::palette(ui).muted));
+                design::note(ui, "Completed one-off jobs are kept stopped when you start containers.");
             }
         });
     }
@@ -1584,15 +1654,14 @@ impl DockerView {
         details: &smol_studio::container_details::ContainerDetails,
         enabled: bool,
     ) {
-        ui.spacing_mut().interact_size.y = 32.0;
         ui.add_enabled_ui(enabled, |ui| {
             ui.menu_button("More", |ui| {
-                if details.can_rename() && ui.button("Rename…").clicked() {
+                if details.can_rename() && ui.button("Rename").clicked() {
                     self.rename_container =
                         Some(rename_container::Form::new(&details.id, &details.name));
                     ui.close();
                 }
-                if details.state == "running" && ui.button("Restart…").clicked() {
+                if details.state == "running" && ui.button("Restart").clicked() {
                     self.confirm = Some(Action::Restart(details.id.clone()));
                     ui.close();
                 }
@@ -1606,7 +1675,7 @@ impl DockerView {
                 if details.can_remove() {
                     ui.separator();
                     if ui
-                        .button(RichText::new("Remove container…").color(design::palette(ui).red))
+                        .button(RichText::new("Remove container").color(design::palette(ui).red))
                         .clicked()
                     {
                         self.confirm = Some(Action::Delete(details.id.clone()));
@@ -1619,7 +1688,7 @@ impl DockerView {
             && ui
                 .add_enabled(
                     enabled || self.stopping(&details.id),
-                    egui::Button::new("Force stop…"),
+                    egui::Button::new("Force stop"),
                 )
                 .clicked()
         {
@@ -1652,7 +1721,6 @@ impl DockerView {
     }
 
     fn inspector(&mut self, ui: &mut egui::Ui, runtime: &Runtime, frame: &eframe::Frame) {
-        ui.spacing_mut().item_spacing.y = 4.0;
         let Some(details) = self.details.clone() else {
             ui.add_space(20.0);
             if self.pending.is_some() {
@@ -1666,7 +1734,6 @@ impl DockerView {
         let heading = |ui: &mut egui::Ui| {
             design::workload_heading(
                 ui,
-                design::Icon::Containers,
                 &details.name,
                 &details.image,
                 &details.state,
@@ -1695,14 +1762,7 @@ impl DockerView {
         }
         if let Some(notice) = details.state_notice() {
             ui.add_space(10.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(notice)
-                        .size(12.0)
-                        .color(design::palette(ui).muted),
-                )
-                .wrap(),
-            );
+            ui.add(egui::Label::new(design::caption(ui, notice)).wrap());
         }
         ui.add_space(12.0);
         ui.horizontal(|ui| {
@@ -1730,6 +1790,7 @@ impl DockerView {
             }
             return;
         }
+        let edge = design::reach_panel_edge(ui, design::PAGE_MARGIN);
         egui::ScrollArea::vertical()
             .id_salt((
                 "container-inspector-scroll",
@@ -1737,17 +1798,14 @@ impl DockerView {
                 self.container_tab,
             ))
             .auto_shrink([false, false])
+            .content_margin(edge)
             .show(ui, |ui| match self.container_tab {
                 ContainerTab::Logs | ContainerTab::Files => {}
                 ContainerTab::Mounts => {
                     ui.label(design::heading("Shared folders & volumes", 14.0));
                     ui.add_space(8.0);
                     if details.mounts.is_empty() {
-                        ui.label(
-                            RichText::new("No folders or volumes are mounted in this container.")
-                                .size(12.0)
-                                .color(design::palette(ui).muted),
-                        );
+                        design::note(ui, "No folders or volumes are mounted in this container.");
                     }
                     for (index, mount) in details.mounts.iter().enumerate() {
                         ui.push_id(index, |ui| {
@@ -1757,7 +1815,7 @@ impl DockerView {
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            if ui.small_button("Copy path").clicked() {
+                                            if ui.add(design::copy_button("Copy path")).clicked() {
                                                 ui.ctx().copy_text(mount.target.clone());
                                             }
                                             ui.with_layout(
@@ -1777,8 +1835,9 @@ impl DockerView {
                                         },
                                     );
                                 });
-                                ui.label(
-                                    RichText::new(format!(
+                                ui.label(design::caption(
+                                    ui,
+                                    format!(
                                         "{} · {}",
                                         mount.kind,
                                         if mount.writable {
@@ -1786,20 +1845,11 @@ impl DockerView {
                                         } else {
                                             "Read only"
                                         }
-                                    ))
-                                    .size(11.5)
-                                    .color(design::palette(ui).muted),
-                                );
+                                    ),
+                                ));
                                 ui.add_space(8.0);
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&mount.source)
-                                            .size(12.0)
-                                            .color(design::palette(ui).muted),
-                                    )
-                                    .wrap(),
-                                )
-                                .on_hover_text(&mount.source);
+                                ui.add(egui::Label::new(design::caption(ui, &mount.source)).wrap())
+                                    .on_hover_text(&mount.source);
                             });
                             ui.add_space(8.0);
                         });
@@ -1809,12 +1859,12 @@ impl DockerView {
                     if let Some((id, warning)) = &self.run_warning
                         && id == &details.id
                     {
-                        design::error_notice(
+                        if design::error_notice_with(
                             ui,
                             "Container created; startup needs attention.",
                             warning,
-                        );
-                        if ui.small_button("Dismiss notice").clicked() {
+                            |ui| ui.button("Dismiss notice").clicked(),
+                        ) {
                             self.run_warning = None;
                         }
                         ui.add_space(12.0);
@@ -1838,11 +1888,7 @@ impl DockerView {
                             self.refresh(runtime);
                         }
                         if let Some(service) = &details.service {
-                            ui.label(
-                                RichText::new(format!("Service: {service}"))
-                                    .size(12.0)
-                                    .color(design::palette(ui).muted),
-                            );
+                            ui.label(design::caption(ui, format!("Service: {service}")));
                         }
                     }
                     ui.add_space(20.0);
@@ -1903,6 +1949,10 @@ impl DockerView {
             self.opened = true;
             self.refresh(runtime);
         }
+        if self.loading_quietly() {
+            design::disable_dialog_background(ui);
+            ctx.request_repaint_after(QUIET_LOAD);
+        }
         if self.migration.is_some()
             || self.registry_signins.is_some()
             || self.confirm.is_some()
@@ -1913,195 +1963,158 @@ impl DockerView {
         {
             design::disable_dialog_background(ui);
         }
-        egui::Panel::top("docker-heading")
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(design::palette(ui).base)
-                    .inner_margin(egui::Margin::symmetric(22, 14)),
-            )
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if self.compose_import {
-                        design::section_title(ui, "Project", "Runs on local Smol machines");
-                        return;
+        let status = self.header_subtitle();
+        design::page_header(ui, |ui| {
+            ui.horizontal(|ui| {
+                if self.compose_import {
+                    design::section_title(ui, "Project", "Runs on local Smol machines");
+                    return;
+                }
+                ui.vertical(|ui| {
+                    if self.kind == Kind::Networks {
+                        ui.label(&status);
+                    } else {
+                        design::section_title(ui, self.kind.label(), &status);
                     }
-                    ui.vertical(|ui| {
-                        let status = if self.valid {
-                            match self.kind {
-                                Kind::Containers => format!(
-                                    "Local Smol machines · {} of {} running",
-                                    self.rows
-                                        .iter()
-                                        .filter(|row| text(row, "State") == "running")
-                                        .count(),
-                                    self.rows.len()
-                                ),
-                                Kind::Images => {
-                                    format!("This computer · {}", count(self.rows.len(), "image"))
-                                }
-                                Kind::Volumes => count(self.rows.len(), "volume"),
-                                Kind::Networks => count(self.rows.len(), "network"),
-                            }
-                        } else if matches!(
-                            self.pending,
-                            Some(Action::ContainerInventory | Action::Prepare)
-                        ) {
-                            "This computer".into()
-                        } else if self.pending.is_some() {
-                            "Connecting to the Smol engine…".into()
-                        } else {
-                            "Check the Smol engine connection".into()
-                        };
-                        if self.kind == Kind::Networks {
-                            ui.label(&status);
-                        } else {
-                            design::section_title(ui, self.kind.label(), &status);
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.menu_button("More", |ui| {
+                        if ui
+                            .add_enabled(self.looks_idle(), egui::Button::new("Refresh"))
+                            .clicked()
+                        {
+                            self.refresh(runtime);
+                            ui.close();
                         }
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.menu_button("More", |ui| {
-                            if ui
-                                .add_enabled(self.pending.is_none(), egui::Button::new("Refresh"))
-                                .clicked()
-                            {
-                                self.refresh(runtime);
-                                ui.close();
-                            }
-                            if self.kind == Kind::Containers
-                                && !cfg!(windows)
-                                && ui
-                                    .add_enabled(
-                                        self.pending.is_none(),
-                                        egui::Button::new(
-                                            "Import from Docker Desktop or OrbStack…",
-                                        ),
-                                    )
-                                    .clicked()
-                            {
-                                self.open_migration(runtime);
-                                ui.close();
-                            }
-                            if self.kind == Kind::Images
-                                && !cfg!(windows)
-                                && ui
-                                    .add_enabled(
-                                        self.pending.is_none() && self.connected(),
-                                        egui::Button::new("Import images…"),
-                                    )
-                                    .clicked()
-                            {
-                                self.archive_image = Some(image_archive::Form::import());
-                                ui.close();
-                            }
-                            ui.separator();
-                            if ui.button("Tools & diagnostics…").clicked() {
-                                self.connection_open = true;
-                                self.check_connection(runtime, false);
-                                ui.close();
-                            }
-                        });
                         if self.kind == Kind::Containers
                             && !cfg!(windows)
                             && ui
                                 .add_enabled(
-                                    self.pending.is_none() && self.connected(),
-                                    egui::Button::new("Run container…"),
+                                    self.looks_idle(),
+                                    egui::Button::new("Import from Docker Desktop or OrbStack"),
                                 )
                                 .clicked()
                         {
-                            self.open_run_container(runtime, None);
+                            self.open_migration(runtime);
+                            ui.close();
                         }
-                        if self.kind == Kind::Containers && !cfg!(windows) {
-                            if ui
-                                .add_enabled(
-                                    self.can_choose_project(),
-                                    design::primary(ui, "Open project…"),
-                                )
-                                .clicked()
-                            {
-                                self.open_project(frame, &ctx);
-                            }
-                        } else if matches!(self.kind, Kind::Images | Kind::Volumes)
+                        if self.kind == Kind::Images
                             && !cfg!(windows)
                             && ui
                                 .add_enabled(
-                                    self.pending.is_none() && self.connected(),
-                                    design::primary(
-                                        ui,
-                                        if self.kind == Kind::Images {
-                                            "Pull image…"
-                                        } else {
-                                            "+  Create volume"
-                                        },
-                                    ),
+                                    self.looks_idle() && self.connected(),
+                                    egui::Button::new("Import images"),
                                 )
                                 .clicked()
                         {
-                            self.resource_input.clear();
-                            self.resource_platform = smol_studio::storage::ImagePlatform::Default;
-                            self.resource_error = None;
-                            self.new_resource = Some(self.kind);
+                            self.archive_image = Some(image_archive::Form::import());
+                            ui.close();
                         }
-                        if !self.compose
-                            && self.kind == Kind::Images
-                            && !cfg!(windows)
-                            && ui
-                                .add_enabled(
-                                    self.pending.is_none() && self.connected(),
-                                    egui::Button::new("Build image…"),
-                                )
-                                .clicked()
-                        {
-                            self.build_history = None;
-                            self.build_image.get_or_insert_with(Default::default);
-                        }
-                        if self.pending.is_some() {
-                            ui.spinner();
+                        ui.separator();
+                        if ui.button("Tools & diagnostics").clicked() {
+                            self.connection_open = true;
+                            self.check_connection(runtime, false);
+                            ui.close();
                         }
                     });
-                });
-                if self.kind == Kind::Images && self.connected() && !cfg!(windows) {
-                    ui.add_space(6.0);
-                    ui.add_enabled_ui(
-                        !matches!(self.pending, Some(Action::BuildImage { .. })),
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                if design::tab(
+                    if self.kind == Kind::Containers
+                        && !cfg!(windows)
+                        && ui
+                            .add_enabled(
+                                self.looks_idle() && self.connected(),
+                                egui::Button::new("Run container"),
+                            )
+                            .clicked()
+                    {
+                        self.open_run_container(runtime, None);
+                    }
+                    if self.kind == Kind::Containers && !cfg!(windows) {
+                        if ui
+                            .add_enabled(
+                                self.can_choose_project(),
+                                design::primary(ui, "Open project"),
+                            )
+                            .clicked()
+                        {
+                            self.open_project(frame, &ctx);
+                        }
+                    } else if matches!(self.kind, Kind::Images | Kind::Volumes)
+                        && !cfg!(windows)
+                        && ui
+                            .add_enabled(
+                                self.looks_idle() && self.connected(),
+                                design::primary(
                                     ui,
-                                    self.build_history.is_none() && self.build_image.is_none(),
-                                    "Images",
-                                )
-                                .clicked()
-                                {
-                                    self.build_history = None;
-                                    self.build_image = None;
-                                }
-                                if design::tab(ui, self.build_history.is_some(), "Build history")
-                                    .clicked()
-                                {
-                                    self.build_image = None;
-                                    self.build_history.get_or_insert_with(Default::default);
-                                }
-                            });
-                        },
-                    );
-                }
-                if let Some(error) = &self.error
-                    && self.connected()
-                {
-                    ui.add_space(10.0);
-                    design::error_notice(
-                        ui,
-                        if error.contains("context not found") {
-                            "The container engine isn’t connected yet."
-                        } else {
-                            "The container engine couldn’t complete this request."
-                        },
-                        error,
-                    );
-                }
+                                    if self.kind == Kind::Images {
+                                        "Pull image"
+                                    } else {
+                                        "+  Create volume"
+                                    },
+                                ),
+                            )
+                            .clicked()
+                    {
+                        self.resource_input.clear();
+                        self.resource_platform = smol_studio::storage::ImagePlatform::Default;
+                        self.resource_error = None;
+                        self.new_resource = Some(self.kind);
+                    }
+                    if !self.compose
+                        && self.kind == Kind::Images
+                        && !cfg!(windows)
+                        && ui
+                            .add_enabled(
+                                self.looks_idle() && self.connected(),
+                                egui::Button::new("Build image"),
+                            )
+                            .clicked()
+                    {
+                        self.build_history = None;
+                        self.build_image.get_or_insert_with(Default::default);
+                    }
+                });
             });
+            if self.kind == Kind::Images && self.connected() && !cfg!(windows) {
+                ui.add_space(6.0);
+                ui.add_enabled_ui(
+                    !matches!(self.pending, Some(Action::BuildImage { .. })),
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            if design::tab(
+                                ui,
+                                self.build_history.is_none() && self.build_image.is_none(),
+                                "Images",
+                            )
+                            .clicked()
+                            {
+                                self.build_history = None;
+                                self.build_image = None;
+                            }
+                            if design::tab(ui, self.build_history.is_some(), "Build history")
+                                .clicked()
+                            {
+                                self.build_image = None;
+                                self.build_history.get_or_insert_with(Default::default);
+                            }
+                        });
+                    },
+                );
+            }
+            if let Some(error) = &self.error
+                && self.connected()
+            {
+                ui.add_space(10.0);
+                design::error_notice(
+                    ui,
+                    if error.contains("context not found") {
+                        "The container engine isn’t connected yet."
+                    } else {
+                        "The container engine couldn’t complete this request."
+                    },
+                    error,
+                );
+            }
+        });
         self.progress.panel(ui, &self.worker.progress);
         if !self.text.is_empty() {
             egui::Panel::bottom("docker-output")
@@ -2111,16 +2124,16 @@ impl DockerView {
                 .frame(
                     egui::Frame::new()
                         .fill(design::palette(ui).base)
-                        .inner_margin(18),
+                        .inner_margin(16),
                 )
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         design::eyebrow(ui, "OUTPUT");
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Close").clicked() {
+                            if ui.button("Close").clicked() {
                                 self.text.clear();
                             }
-                            if ui.small_button("Copy").clicked() {
+                            if ui.add(design::copy_button("Copy")).clicked() {
                                 ctx.copy_text(self.text.clone());
                             }
                         });
@@ -2138,15 +2151,7 @@ impl DockerView {
         if matches!(self.kind, Kind::Images | Kind::Containers)
             && (!self.connected() || cfg!(windows))
         {
-            design::inventory_panel(
-                ui,
-                if self.kind == Kind::Images {
-                    "image-list"
-                } else {
-                    "container-list"
-                },
-            )
-            .show(ui, |ui| self.local_filter(ui));
+            design::inventory_panel(ui, |ui| self.local_filter(ui));
         }
         if !self.compose
             && self.build_image.is_none()
@@ -2170,7 +2175,7 @@ impl DockerView {
         {
             history.show(ui);
         } else {
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(design::palette(ui).base).inner_margin(24)).show(ui,|ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(design::palette(ui).base).inner_margin(design::PAGE_MARGIN)).show(ui,|ui| {
             if cfg!(windows){ui.label("The Docker API is available on macOS and Linux. Local and cloud machines are available on Windows.");return;}
             if self.kind == Kind::Images && self.build_image.is_some() {
                 self.build_image_form(ui, runtime, frame);
@@ -2202,20 +2207,18 @@ impl DockerView {
             }
             let query=self.query.to_lowercase();
             let visible: Vec<usize>=self.rows.iter().enumerate().filter(|(_,r)|["Names","Name","Repository","Image","ID"].iter().any(|key|text(r,key).to_lowercase().contains(&query))).map(|(i,_)|i).collect();
-            if visible.is_empty() {
-                ui.add_space(70.0);
-                ui.vertical_centered(|ui| {
-                    ui.heading(if !query.is_empty() && self.valid {"No matching resources"}else if self.valid && self.kind == Kind::Containers {"Run your first project"}else if self.valid {"Nothing here yet"}else if self.pending.is_some() {"Loading containers…"}else{"Couldn’t load containers"});
-                    if self.valid || self.pending.is_none() {
-                        ui.label(RichText::new(if !query.is_empty() && self.valid {"Try a different name or clear your search."}else if self.valid {"Open your project folder or run a container to start your app."}else{"Check the connection details above, then refresh to try again."}).color(design::palette(ui).muted));
-                    }
-                    ui.add_space(16.0);
-                    if self.valid && self.kind == Kind::Containers && query.is_empty() {
-                        if ui.add_enabled(self.pending.is_none(),design::primary(ui, "Open project…")).clicked() { self.open_project(frame, &ctx); }
-                        if ui.add_enabled(self.pending.is_none(),egui::Button::new("Run a container…")).clicked() { self.open_run_container(runtime,None); }
-                    }
-                    if self.valid && self.kind == Kind::Containers && query.is_empty() && ui.add_enabled(self.pending.is_none(), egui::Button::new("Import from Docker Desktop or OrbStack…")).clicked() { self.open_migration(runtime); }
-                    if !self.valid && self.pending.is_none() && ui.add(design::primary(ui, "Refresh")).clicked(){self.refresh(runtime);}
+            if visible.is_empty() && (self.valid || !self.loading_quietly()) {
+                let title = if !query.is_empty() && self.valid {"No matching resources"} else if self.valid && self.kind == Kind::Containers {"Run your first project"} else if self.valid {"Nothing here yet"} else if self.pending.is_some() {"Loading containers…"} else {"Couldn’t load containers"};
+                let message = if !self.valid && self.pending.is_some() {""} else if !query.is_empty() && self.valid {"Try a different name or clear your search."} else if self.valid {"Open your project folder or run a container to start your app."} else {"Check the connection details above, then refresh to try again."};
+                design::empty_page(ui, design::Icon::Containers, title, message, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if self.valid && self.kind == Kind::Containers && query.is_empty() {
+                            if ui.add_enabled(self.pending.is_none(),design::primary(ui, "Open project")).clicked() { self.open_project(frame, &ctx); }
+                            if ui.add_enabled(self.pending.is_none(),egui::Button::new("Run a container")).clicked() { self.open_run_container(runtime,None); }
+                            if ui.add_enabled(self.pending.is_none(), egui::Button::new("Import from Docker Desktop or OrbStack")).clicked() { self.open_migration(runtime); }
+                        }
+                        if !self.valid && self.pending.is_none() && ui.add(design::primary(ui, "Refresh")).clicked(){self.refresh(runtime);}
+                    });
                 });
             }
 
@@ -2263,12 +2266,12 @@ impl DockerView {
                     Action::RemoveTerminalTools => {
                         ui.label("Remove Studio’s Docker command and credential-helper copies from your user account? Recorded PATH additions are removed when no other commands need them.");
                         ui.add_space(8.0);
-                        ui.label("Studio keeps working with its bundled tools. Existing tools, credentials, Docker contexts and containers are preserved. Restart your terminal afterward.");
+                        design::note(ui, "Studio keeps working with its bundled tools. Existing tools, credentials, Docker contexts and containers are preserved. Restart your terminal afterward.");
                     }
                     Action::InstallTerminalTools => {
                         ui.label("Install Studio’s Docker command and credential helper in your user account and add them to your shell’s PATH. Existing tools keep their precedence.");
                         ui.add_space(8.0);
-                        ui.label("Restart your terminal afterward. Your Docker context stays the same.");
+                        design::note(ui, "Restart your terminal afterward. Your Docker context stays the same.");
                     }
                     Action::Kill(id) => {
                         let name = self.rows.iter().find(|r| text(r, "ID") == *id).map(|r| text(r, "Names")).unwrap_or_else(|| id.clone());

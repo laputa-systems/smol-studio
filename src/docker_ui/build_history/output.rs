@@ -106,7 +106,7 @@ impl Output {
                         ui.monospace(line);
                     }
                     ui.label(reason);
-                    if ui.small_button("Copy failure").clicked() {
+                    if ui.add(design::copy_button("Copy failure")).clicked() {
                         let mut report = vec![display_name(build).to_owned()];
                         if !location.is_empty() {
                             report.push(location.to_owned());
@@ -122,11 +122,11 @@ impl Output {
         ui.horizontal_wrapped(|ui| {
             design::segmented(ui, raw, &[(false, "Steps"), (true, "Full log")]);
             if *raw {
-                if !self.raw.is_empty() && ui.small_button("Copy log").clicked() {
+                if !self.raw.is_empty() && ui.add(design::copy_button("Copy log")).clicked() {
                     ui.ctx().copy_text(self.raw.clone());
                 }
             } else {
-                ui.checkbox(slowest, "Slowest first");
+                ui.add(design::Checkbox::new(slowest, "Slowest first"));
             }
         });
         ui.add_space(8.0);
@@ -153,11 +153,10 @@ impl Output {
             return;
         }
         let cached = self.steps.values().filter(|s| s.result == "Cached").count();
-        ui.label(
-            RichText::new(format!("{} steps · {cached} cached", self.steps.len()))
-                .small()
-                .color(design::palette(ui).muted),
-        );
+        ui.label(design::caption(
+            ui,
+            format!("{} steps · {cached} cached", self.steps.len()),
+        ));
         let mut rows: Vec<_> = self.steps.iter().collect();
         if *slowest {
             rows.sort_by(|(_, a), (_, b)| {

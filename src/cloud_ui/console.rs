@@ -124,7 +124,9 @@ impl Console {
                                     .desired_rows(2)
                                     .desired_width(f32::INFINITY)
                                     .font(egui::TextStyle::Monospace)
-                                    .hint_text("Enter a shell command…"),
+                                    .hint_text(
+                                        egui::RichText::new("Enter a shell command…").monospace(),
+                                    ),
                             );
                         });
                 });
@@ -143,17 +145,16 @@ impl Console {
                     }
                 });
             });
-            ui.label(
-                RichText::new(if !ready {
+            ui.label(design::caption(
+                ui,
+                if !ready {
                     "Start this machine to run commands in it."
                 } else if !allowed {
                     "Your account does not have permission to run commands."
                 } else {
                     "Shell command · 60 second limit · output appears when finished"
-                })
-                .size(11.5)
-                .color(design::palette(ui).muted),
-            );
+                },
+            ));
         });
         ui.add_space(12.0);
         if let Some(error) = &self.error {
@@ -188,30 +189,20 @@ impl Console {
                     None => design::palette(ui).muted,
                 }));
                 if ui
-                    .add_enabled(
-                        !output.text.is_empty(),
-                        egui::Button::new("Copy all").small(),
-                    )
+                    .add_enabled(!output.text.is_empty(), design::copy_button("Copy all"))
                     .clicked()
                 {
                     ui.ctx().copy_text(output.text.clone());
                 }
                 if !self.filter.is_empty()
                     && ui
-                        .add_enabled(
-                            !self.lines.is_empty(),
-                            egui::Button::new("Copy shown").small(),
-                        )
+                        .add_enabled(!self.lines.is_empty(), design::copy_button("Copy shown"))
                         .clicked()
                 {
                     ui.ctx().copy_text(self.shown_text());
                 }
             } else if self.running {
-                ui.label(
-                    RichText::new("Running…")
-                        .size(11.5)
-                        .color(design::palette(ui).muted),
-                );
+                ui.label(design::caption(ui, "Running…"));
             }
             let search = ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
@@ -270,20 +261,17 @@ impl Console {
             .show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 if self.lines.is_empty() {
-                    ui.label(
-                        RichText::new(
-                            if self.output.as_ref().is_some_and(|o| !o.text.is_empty()) {
-                                "No lines match this filter."
-                            } else if self.running {
-                                "Waiting for command output…"
-                            } else if self.output.is_some() {
-                                "The command produced no output."
-                            } else {
-                                "Run a command to see its output here."
-                            },
-                        )
-                        .size(12.0)
-                        .color(design::palette(ui).muted),
+                    design::note(
+                        ui,
+                        if self.output.as_ref().is_some_and(|o| !o.text.is_empty()) {
+                            "No lines match this filter."
+                        } else if self.running {
+                            "Waiting for command output…"
+                        } else if self.output.is_some() {
+                            "The command produced no output."
+                        } else {
+                            "Run a command to see its output here."
+                        },
                     );
                     return;
                 }

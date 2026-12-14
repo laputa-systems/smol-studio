@@ -61,40 +61,43 @@ impl Studio {
                 }),
         );
         let colors = design::palette(ui);
-        egui::Panel::top("workload-inventory-heading")
-            .resizable(false)
-            .frame(
-                egui::Frame::new()
-                    .fill(colors.base)
-                    .inner_margin(Margin::symmetric(22, 14)),
-            )
-            .show(ui, |ui| {
-                design::section_title(
-                    ui,
-                    kind.label(),
-                    if location == Location::Cloud {
-                        "Smol Cloud"
-                    } else {
-                        "This computer and Smol Cloud"
-                    },
-                )
-            });
+        let tabs = images && self.docker.build_history_available();
+        let mut open_history = false;
+        design::page_header(ui, |ui| {
+            design::section_title(
+                ui,
+                kind.label(),
+                if location == Location::Cloud {
+                    "Smol Cloud"
+                } else {
+                    "This computer and Smol Cloud"
+                },
+            );
+            // The same tabs as the local Images page, so switching location keeps the header still.
+            if tabs {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    design::tab(ui, true, "Images");
+                    open_history = design::tab(ui, false, "Build history").clicked();
+                });
+            }
+        });
+        if open_history {
+            self.set_workload_location(kind, Location::Local);
+            if self.workspace == Workspace::Containers {
+                self.docker.open_build_history();
+            }
+            ui.ctx().request_repaint();
+            return;
+        }
         let mut next = location;
-        design::inventory_panel(
-            ui,
-            if images {
-                "image-list"
-            } else {
-                "container-list"
-            },
-        )
-        .show(ui, |ui| {
+        design::inventory_panel(ui, |ui| {
             let hint = if images {
                 "Search images…"
             } else {
                 "Search containers…"
             };
-            design::location_filter(ui, &mut self.docker.query, hint, &mut next);
+            design::location_filter(ui, &mut self.docker.query, hint, &mut next, true);
             let query = self.docker.query.trim().to_lowercase();
             rows.retain(|r| {
                 [&r.name, &r.subtitle, &r.id]
@@ -107,6 +110,7 @@ impl Studio {
                 ui,
                 &format!("{}  /  {}", kind.label().to_uppercase(), rows.len()),
             );
+            ui.add_space(8.0);
             if !rows.iter().any(|r| {
                 self.workload_selection
                     .as_ref()
@@ -115,36 +119,46 @@ impl Studio {
                 self.workload_selection = rows.first().map(|r| (r.cloud, r.id.clone()));
             }
             if rows.is_empty() {
-                ui.label("No matches");
+                design::note(
+                    ui,
+                    if query.is_empty() {
+                        format!("No {} yet", kind.label().to_lowercase())
+                    } else {
+                        "No matches".to_owned()
+                    },
+                );
             }
             if location == Location::All && self.docker.inventory_rows(kind).is_none() {
-                ui.weak("Local inventory unavailable");
+                design::note(ui, "Local inventory unavailable");
             }
-            ui.add_space(8.0);
-            egui::ScrollArea::vertical().show_rows(ui, 60.0, rows.len(), |ui, range| {
-                for r in &rows[range] {
-                    let selected = self
-                        .workload_selection
-                        .as_ref()
-                        .is_some_and(|(cloud, id)| *cloud == r.cloud && id == &r.id);
-                    if design::resource_row(
-                        ui,
-                        selected,
-                        &r.name,
-                        &r.subtitle,
-                        "",
-                        if images {
-                            Icon::Image
-                        } else {
-                            Icon::Containers
-                        },
-                    )
-                    .clicked()
-                    {
-                        self.workload_selection = Some((r.cloud, r.id.clone()));
+            let edge = design::reach_panel_edge(ui, design::LIST_MARGIN);
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .content_margin(edge)
+                .show_rows(ui, 60.0, rows.len(), |ui, range| {
+                    for r in &rows[range] {
+                        let selected = self
+                            .workload_selection
+                            .as_ref()
+                            .is_some_and(|(cloud, id)| *cloud == r.cloud && id == &r.id);
+                        if design::resource_row(
+                            ui,
+                            selected,
+                            &r.name,
+                            &r.subtitle,
+                            "",
+                            if images {
+                                Icon::Image
+                            } else {
+                                Icon::Containers
+                            },
+                        )
+                        .clicked()
+                        {
+                            self.workload_selection = Some((r.cloud, r.id.clone()));
+                        }
                     }
-                }
-            });
+                });
         });
         if next != location {
             self.set_workload_location(kind, next);
@@ -152,7 +166,11 @@ impl Studio {
             return;
         }
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(colors.base).inner_margin(24))
+            .frame(
+                egui::Frame::new()
+                    .fill(colors.base)
+                    .inner_margin(design::PAGE_MARGIN),
+            )
             .show(ui, |ui| {
                 if let Some((false, id)) = &self.workload_selection {
                     let Some(row) = rows.iter().find(|r| !r.cloud && r.id == *id) else {

@@ -25,13 +25,13 @@ impl DockerView {
                 } else {
                     "Checking engine connection…"
                 };
-                ui.label(design::heading(status, 22.0));
+                ui.label(design::heading(status, 20.0));
                 ui.label(
                     RichText::new("Your local workloads will appear here automatically.")
                         .color(design::palette(ui).muted),
                 );
             } else {
-                ui.label(design::heading("Local workloads couldn’t start", 22.0));
+                ui.label(design::heading("Local workloads couldn’t start", 20.0));
                 ui.add_space(8.0);
                 ui.label(
                     RichText::new("Try again to open your projects and containers.")
@@ -49,7 +49,7 @@ impl DockerView {
                     if let Some(report) = &self.connection {
                         ui.add(egui::Label::new(report.diagnostics()).wrap());
                     }
-                    if ui.button("Tools & diagnostics…").clicked() {
+                    if ui.button("Tools & diagnostics").clicked() {
                         self.connection_open = true;
                     }
                 });
@@ -86,13 +86,12 @@ impl DockerView {
             });
             if !self.connected() {
                 ui.add_space(6.0);
-                ui.label(
-                    RichText::new(self.connection.as_ref().map_or(
+                design::note(
+                    ui,
+                    self.connection.as_ref().map_or(
                         "Studio prepares its included engine when you open local workloads.",
                         Connection::description,
-                    ))
-                    .size(12.0)
-                    .color(design::palette(ui).muted),
+                    ),
                 );
             }
             if let Some(report) = &self.connection {
@@ -121,7 +120,7 @@ impl DockerView {
                 && ui
                     .add_enabled(
                         self.pending.is_none(),
-                        egui::Button::new("Import from Docker Desktop or OrbStack…"),
+                        egui::Button::new("Import from Docker Desktop or OrbStack"),
                     )
                     .clicked()
             {
@@ -137,9 +136,9 @@ impl DockerView {
                                 .as_ref()
                                 .is_some_and(|report| !report.terminal_tools_installed)
                             {
-                                "Install terminal tools…"
+                                "Install terminal tools"
                             } else {
-                                "Remove terminal tools…"
+                                "Remove terminal tools"
                             },
                         ),
                     )
@@ -188,12 +187,18 @@ impl DockerView {
         if report.state == State::Ready {
             ui.label(design::heading("Use Smol from your terminal", 14.0));
             ui.add_space(8.0);
-            ui.label(RichText::new("These commands select Smol explicitly, regardless of your default Docker context.").size(12.0).color(design::palette(ui).muted));
-            ui.label(RichText::new(if !report.terminal_tools_installed {
-                "Studio uses its included tools. Install terminal tools to use them from your shell too."
-            } else {
-                "Terminal tools are installed. Open a new terminal to use them."
-            }).size(12.0).color(design::palette(ui).muted));
+            design::note(
+                ui,
+                "These commands select Smol explicitly, regardless of your default Docker context.",
+            );
+            design::note(
+                ui,
+                if !report.terminal_tools_installed {
+                    "Studio uses its included tools. Install terminal tools to use them from your shell too."
+                } else {
+                    "Terminal tools are installed. Open a new terminal to use them."
+                },
+            );
             ui.add_space(10.0);
             design::card(ui.ctx()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -211,7 +216,7 @@ impl DockerView {
         }
         ui.collapsing("Connection details", |ui| {
             ui.add_space(6.0);
-            if ui.small_button("Copy diagnostics").clicked() {
+            if ui.add(design::copy_button("Copy diagnostics")).clicked() {
                 ui.ctx().copy_text(report.diagnostics());
             }
             ui.add_space(6.0);
@@ -262,16 +267,12 @@ impl DockerView {
 }
 
 fn command_row(ui: &mut egui::Ui, label: &str, command: &str) {
-    ui.label(
-        RichText::new(label)
-            .size(11.5)
-            .color(design::palette(ui).muted),
-    );
+    ui.label(design::caption(ui, label));
     ui.add_space(5.0);
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
-                .small_button("Copy")
+                .add(design::copy_button("Copy"))
                 .on_hover_text(format!("Copy {command}"))
                 .clicked()
             {

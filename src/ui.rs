@@ -8,7 +8,7 @@ mod workload_location;
 mod workload_menu;
 use crate::design::Location;
 
-use eframe::egui::{self, Color32, Margin, RichText, Vec2};
+use eframe::egui::{self, Margin, RichText, Vec2};
 use smol_studio::{
     inventory::Inventory,
     model::{Machine, Operation},
@@ -18,6 +18,8 @@ use smol_studio::{
 use std::time::Instant;
 
 use crate::design::{self, Icon, theme};
+use crate::navigation_ui::Destination;
+use smol_studio::docker::Kind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Hash)]
 enum Tab {
@@ -49,6 +51,8 @@ pub struct Studio {
     visibility: crate::visibility::Visibility,
     desktop_menu: crate::desktop_menu::DesktopMenu,
     switcher: crate::navigation_ui::Switcher,
+    /// A container page chosen while a quiet load ran; opened when it ends.
+    queued_destination: Option<Destination>,
     cloud: crate::cloud_ui::CloudView,
     workspace: Workspace,
     workload_selection: Option<(bool, String)>,
@@ -109,8 +113,121 @@ pub struct Studio {
     console_snapshot: Option<smol_studio::command_progress::Snapshot>,
 }
 
+#[cfg(test)]
+mod sidebar_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod visibility_tests;
+
+/// Sidebar groups in order; Help and Settings sit in the footer below them.
+const NAV_GROUPS: [(&str, &[Destination]); 4] = [
+    (
+        "General",
+        &[
+            Destination::Home,
+            Destination::ActivityMonitor,
+            Destination::Networking,
+        ],
+    ),
+    (
+        crate::desktop_menu::model::VIRTUAL_MACHINES_SECTION,
+        &[Destination::Machines],
+    ),
+    (
+        "Containers",
+        &[
+            Destination::Docker(Kind::Containers),
+            Destination::Docker(Kind::Images),
+            Destination::Kubernetes,
+        ],
+    ),
+    ("Storage", &[Destination::Docker(Kind::Volumes)]),
+];
+const NAV_FOOTER: [Destination; 2] = [Destination::Help, Destination::Settings];
+
+enum SidebarClick {
+    Switcher,
+    Go(Destination),
+}
+
+fn sidebar_label(destination: Destination) -> (&'static str, Option<&'static str>) {
+    match destination {
+        Destination::Machines => (
+            "Machines",
+            Some("Virtual machines on this computer and in the cloud"),
+        ),
+        Destination::Docker(Kind::Containers) => (
+            "Containers",
+            Some("Local containers and image-based cloud workloads"),
+        ),
+        Destination::Docker(Kind::Images) => (
+            "Images",
+            Some("Local images and image references used in Smol Cloud"),
+        ),
+        Destination::Docker(Kind::Volumes) => ("Volumes", Some("Persistent data on this computer")),
+        Destination::Kubernetes => ("Kubernetes", Some("Clusters, workloads and services")),
+        other => (other.label(), None),
+    }
+}
+
+/// The sidebar fits every row at the minimum window height, so it never scrolls:
+/// each row is `NAV_ROW_HEIGHT` with 4 points between rows, and every group
+/// heading has 10 points above and below it.
+/// `row` says whether a destination's row is selected and enabled.
+fn sidebar_panel(
+    ui: &mut egui::Ui,
+    row: impl Fn(Destination) -> (bool, bool),
+) -> Option<SidebarClick> {
+    let mut click = None;
+    egui::Panel::left("navigation")
+        .resizable(false)
+        .default_size(design::SIDEBAR_WIDTH)
+        .frame(
+            egui::Frame::new()
+                .fill(design::palette(ui).sidebar)
+                .inner_margin(12),
+        )
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            design::brand(ui);
+            ui.add_space(8.0);
+            let shortcut = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
+                egui::Modifiers::COMMAND,
+                egui::Key::K,
+            ));
+            if design::switcher_button(ui, &shortcut).clicked() {
+                click = Some(SidebarClick::Switcher);
+            }
+            let mut nav_row = |ui: &mut egui::Ui, destination: Destination| {
+                let (selected, enabled) = row(destination);
+                let (label, hover) = sidebar_label(destination);
+                ui.add_enabled_ui(enabled, |ui| {
+                    let mut response = design::nav(ui, selected, destination.icon(), label);
+                    if let Some(hover) = hover {
+                        response = response.on_hover_text(hover);
+                    }
+                    if response.clicked() && !selected {
+                        click = Some(SidebarClick::Go(destination));
+                    }
+                });
+            };
+            for (group, destinations) in NAV_GROUPS {
+                ui.add_space(6.0);
+                design::nav_group(ui, group);
+                ui.add_space(6.0);
+                for destination in destinations {
+                    nav_row(ui, *destination);
+                }
+            }
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                for destination in NAV_FOOTER.into_iter().rev() {
+                    nav_row(ui, destination);
+                }
+                ui.add_space(4.0);
+                ui.separator();
+            });
+        });
+    click
+}
 
 impl Studio {
     fn shell_focused(&self, ctx: &egui::Context) -> bool {
@@ -171,6 +288,7 @@ impl Studio {
             visibility: crate::visibility::Visibility::new(&cc.egui_ctx),
             desktop_menu: crate::desktop_menu::DesktopMenu::new(&cc.egui_ctx),
             switcher: crate::navigation_ui::Switcher::default(),
+            queued_destination: None,
             cloud,
             workspace: Workspace::Home,
             workload_selection: None,
@@ -575,6 +693,73 @@ impl Studio {
         self.start_inventory();
     }
 
+    /// Every page, then every machine, container, Compose project and cluster Studio knows.
+    fn switcher_items(&self, ctx: &egui::Context) -> Vec<crate::navigation_ui::Item> {
+        use crate::desktop_menu::model::{Entry, Target, Verb};
+        use crate::navigation_ui::{Choice, Item};
+        let docker_busy = self.docker.navigating();
+        let mut items: Vec<_> = Item::pages(ctx, docker_busy).collect();
+        let menu = self.workload_menu();
+        let mut entries: Vec<&Entry> = menu
+            .virtual_machines
+            .iter()
+            .chain(&menu.containers)
+            .collect();
+        while let Some(entry) = entries.pop() {
+            entries.extend(&entry.children);
+            let Some(open) = entry.choices.iter().find(|c| c.action.verb == Verb::Open) else {
+                continue;
+            };
+            let (page, kind, icon, enabled) = match open.action.target {
+                Target::Local(..) => (Destination::Machines, "Local machine", Icon::Machine, true),
+                Target::Cloud { .. } => (Destination::Machines, "Cloud machine", Icon::Cloud, true),
+                Target::Container(..) => (
+                    Destination::Docker(Kind::Containers),
+                    "Container",
+                    Icon::Containers,
+                    !docker_busy,
+                ),
+                Target::Project(..) => (
+                    Destination::Docker(Kind::Containers),
+                    "Compose project",
+                    Icon::Project,
+                    !docker_busy,
+                ),
+                _ => continue,
+            };
+            // Menu titles read "name · location · state".
+            let name = entry.title.split(" · ").next().unwrap_or_default();
+            let choice = Choice::Workload(page, open.action.clone());
+            items.push(Item::object(name, kind, icon, enabled, choice));
+        }
+        items.extend(self.kubernetes.cluster_names().map(|name| {
+            Item::object(
+                name,
+                "Kubernetes cluster",
+                Icon::Kubernetes,
+                true,
+                Choice::Cluster(name.into()),
+            )
+        }));
+        items
+    }
+
+    fn go_to(&mut self, ctx: &egui::Context, choice: crate::navigation_ui::Choice) {
+        use crate::navigation_ui::Choice;
+        match choice {
+            Choice::Page(destination) => self.navigate(destination),
+            Choice::Workload(page, action) => {
+                if !self.workload_menu_action(ctx, action) {
+                    self.navigate(page);
+                }
+            }
+            Choice::Cluster(name) => {
+                self.navigate(Destination::Kubernetes);
+                self.kubernetes.open_cluster(ctx, &self.runtime, &name);
+            }
+        }
+    }
+
     fn navigate(&mut self, destination: crate::navigation_ui::Destination) {
         use crate::navigation_ui::Destination;
         match destination {
@@ -601,6 +786,9 @@ impl Studio {
                     self.docker.navigate(&self.runtime, kind);
                 }
             }
+            Destination::Docker(_) if self.docker.loading_quietly() => {
+                self.queued_destination = Some(destination);
+            }
             Destination::Docker(_) => {}
         }
     }
@@ -623,170 +811,38 @@ impl Studio {
             || (self.workspace == Workspace::Containers && self.docker.modal_open())
     }
 
-    fn docker_nav_row(
-        &mut self,
-        ui: &mut egui::Ui,
-        kind: smol_studio::docker::Kind,
-        icon: Icon,
-        label: &str,
-        description: &str,
-    ) {
-        let selected = matches!(self.workspace, Workspace::WorkloadInventory(active, _) if active == kind)
-            || (self.workspace == Workspace::Containers && self.docker.destination() == kind);
-        ui.add_enabled_ui(self.docker.can_navigate(), |ui| {
-            if design::nav(ui, selected, icon, label)
-                .on_hover_text(description)
-                .clicked()
-                && !selected
-            {
-                self.navigate(crate::navigation_ui::Destination::Docker(kind));
+    fn nav_selected(&self, destination: Destination) -> bool {
+        match destination {
+            Destination::Home => self.workspace == Workspace::Home,
+            Destination::ActivityMonitor => self.workspace == Workspace::ActivityMonitor,
+            Destination::Networking => self.workspace == Workspace::Networking,
+            Destination::Machines => self.workspace == Workspace::Machines,
+            Destination::Kubernetes => self.workspace == Workspace::Kubernetes,
+            Destination::Help => self.workspace == Workspace::Help,
+            Destination::Settings => self.workspace == Workspace::Settings,
+            Destination::Account => false,
+            Destination::Docker(kind) => {
+                matches!(self.workspace, Workspace::WorkloadInventory(active, _) if active == kind)
+                    || (self.workspace == Workspace::Containers
+                        && self.docker.destination() == kind)
             }
-        });
+        }
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
-        use smol_studio::docker::Kind;
-        egui::Panel::left("navigation")
-            .resizable(false)
-            .default_size(184.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(design::palette(ui).sidebar)
-                    .inner_margin(12),
+        let click = sidebar_panel(ui, |destination| {
+            (
+                self.nav_selected(destination),
+                !matches!(destination, Destination::Docker(_))
+                    || self.docker.can_navigate()
+                    || self.docker.loading_quietly(),
             )
-            .show(ui, |ui| {
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.add(egui::Image::new((
-                        design::brand_texture(ui.ctx()).id(),
-                        Vec2::splat(32.0),
-                    )));
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().interact_size.y = 16.0;
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            ui.label(design::heading("smol studio", 14.0));
-                            let colors = design::palette(ui);
-                            egui::Frame::new()
-                                .fill(colors.selected)
-                                .inner_margin(egui::Margin::symmetric(3, 1))
-                                .show(ui, |ui| {
-                                    ui.label(RichText::new("Preview").size(10.0).color(colors.ink));
-                                });
-                        });
-                        ui.label(
-                            RichText::new("by smol machines")
-                                .size(10.0)
-                                .color(design::palette(ui).muted),
-                        );
-                    });
-                });
-                ui.add_space(12.0);
-                let shortcut = ui.ctx().format_shortcut(&egui::KeyboardShortcut::new(
-                    egui::Modifiers::COMMAND,
-                    egui::Key::K,
-                ));
-                if design::switcher_button(ui, &shortcut).clicked() {
-                    self.switcher.open();
-                }
-                ui.add_space(12.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("navigation-sections")
-                    .max_height((ui.available_height() - 106.0).max(0.0))
-                    .show(ui, |ui| {
-                        design::nav_group(ui, "General");
-                        if design::nav(ui, self.workspace == Workspace::Home, Icon::Project, "Home")
-                            .clicked()
-                        {
-                            self.workspace = Workspace::Home;
-                        }
-                        if design::nav(
-                            ui,
-                            self.workspace == Workspace::ActivityMonitor,
-                            Icon::Activity,
-                            crate::desktop_menu::model::ACTIVITY_MONITOR_TITLE,
-                        )
-                        .clicked()
-                        {
-                            self.workspace = Workspace::ActivityMonitor;
-                        }
-                        let networking = self.workspace == Workspace::Networking;
-                        if design::nav(ui, networking, Icon::Network, "Networking").clicked() {
-                            self.navigate(crate::navigation_ui::Destination::Networking);
-                        }
-                        ui.add_space(12.0);
-                        design::nav_group(ui, crate::desktop_menu::model::VIRTUAL_MACHINES_SECTION);
-                        if design::nav(
-                            ui,
-                            self.workspace == Workspace::Machines,
-                            Icon::Machine,
-                            "Machines",
-                        )
-                        .on_hover_text("Virtual machines on this computer and in the cloud")
-                        .clicked()
-                        {
-                            self.workspace = Workspace::Machines;
-                        }
-                        ui.add_space(12.0);
-                        design::nav_group(ui, "Containers");
-                        self.docker_nav_row(
-                            ui,
-                            Kind::Containers,
-                            Icon::Containers,
-                            "Containers",
-                            "Local containers and image-based cloud workloads",
-                        );
-                        self.docker_nav_row(
-                            ui,
-                            Kind::Images,
-                            Icon::Image,
-                            "Images",
-                            "Local images and image references used in Smol Cloud",
-                        );
-                        if design::nav(
-                            ui,
-                            self.workspace == Workspace::Kubernetes,
-                            Icon::Network,
-                            "Kubernetes",
-                        )
-                        .on_hover_text("Clusters, workloads and services")
-                        .clicked()
-                        {
-                            self.navigate(crate::navigation_ui::Destination::Kubernetes);
-                        }
-                        ui.add_space(12.0);
-                        design::nav_group(ui, "Storage");
-                        self.docker_nav_row(
-                            ui,
-                            Kind::Volumes,
-                            Icon::Volume,
-                            "Volumes",
-                            "Persistent data on this computer",
-                        );
-                    });
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.add_space(4.0);
-                    if design::nav(
-                        ui,
-                        self.workspace == Workspace::Settings,
-                        Icon::Settings,
-                        "Settings",
-                    )
-                    .clicked()
-                    {
-                        self.open_settings();
-                    }
-                    if design::nav(ui, self.workspace == Workspace::Help, Icon::Help, "Help")
-                        .clicked()
-                    {
-                        self.navigate(crate::navigation_ui::Destination::Help);
-                    }
-                    ui.add_space(8.0);
-                    ui.separator();
-                });
-            });
+        });
+        match click {
+            Some(SidebarClick::Switcher) => self.switcher.open(),
+            Some(SidebarClick::Go(destination)) => self.navigate(destination),
+            None => {}
+        }
     }
 
     fn open_machine_console(&mut self, ctx: &egui::Context, name: &str) {
@@ -831,7 +887,7 @@ impl Studio {
                 && ui
                     .add_enabled(
                         enabled || self.stopping(&m.name),
-                        egui::Button::new("Force stop…"),
+                        egui::Button::new("Force stop"),
                     )
                     .clicked()
             {
@@ -848,7 +904,7 @@ impl Studio {
                 && ui
                     .add_enabled(
                         enabled && self.cloud.can_prepare_move(),
-                        egui::Button::new("Move to cloud…"),
+                        egui::Button::new("Move to cloud"),
                     )
                     .on_hover_text(
                         "Free resources on this computer by moving this environment to Smol Cloud.",
@@ -867,7 +923,7 @@ impl Studio {
                     if m.can_delete() {
                         ui.separator();
                         if ui
-                            .button(RichText::new("Delete machine…").color(design::palette(ui).red))
+                            .button(RichText::new("Delete machine").color(design::palette(ui).red))
                             .clicked()
                         {
                             self.delete = Some(m.name.clone());
@@ -888,12 +944,10 @@ impl Studio {
         else {
             return;
         };
-        ui.spacing_mut().item_spacing.y = 4.0;
         let enabled = self.local_ready();
         self.live_access.select(&self.runtime, &m);
         design::workload_heading(
             ui,
-            Icon::Machine,
             &m.name,
             &format!("Local VM · {}", m.workspace_label()),
             &m.state,
@@ -902,7 +956,7 @@ impl Studio {
         ui.add_space(10.0);
         self.machine_actions(ui, &m, enabled);
         if m.state == "frozen" {
-            ui.label("This machine is a branch source for its children.");
+            design::note(ui, "This machine is a branch source for its children.");
         }
         if let Some(reason) = &m.state_reason {
             ui.add_space(8.0);
@@ -927,9 +981,11 @@ impl Studio {
         ui.add_space(16.0);
         match self.tab {
             Tab::Usage => {
+                let edge = design::reach_panel_edge(ui, design::PAGE_MARGIN);
                 egui::ScrollArea::vertical()
                     .id_salt(("machine-detail", &m.name, self.tab))
                     .auto_shrink([false, false])
+                    .content_margin(edge)
                     .show(ui, |ui| crate::usage_ui::show(ui, &self.usage, &m));
             }
             Tab::Files => {
@@ -981,19 +1037,18 @@ impl Studio {
                                     .desired_rows(2)
                                     .desired_width(f32::INFINITY)
                                     .font(egui::TextStyle::Monospace)
-                                    .hint_text("uname -a"),
+                                    .hint_text(RichText::new("uname -a").monospace()),
                             );
                         });
                     self.live_access.command_secret(ui);
-                    ui.label(
-                        RichText::new(if m.state == "running" {
+                    ui.label(design::caption(
+                        ui,
+                        if m.state == "running" {
                             "Shell command · 60 second limit"
                         } else {
                             "Start this machine to run commands."
-                        })
-                        .size(11.5)
-                        .color(design::palette(ui).muted),
-                    );
+                        },
+                    ));
                 });
                 ui.add_space(16.0);
                 let snapshot = self
@@ -1017,7 +1072,7 @@ impl Studio {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if let Some(text) = text.filter(|t| !t.is_empty())
-                            && ui.small_button("Copy output").clicked()
+                            && ui.add(design::copy_button("Copy output")).clicked()
                         {
                             ui.ctx().copy_text(text.to_owned());
                         }
@@ -1051,14 +1106,24 @@ impl Studio {
                             }
                         });
                 } else {
-                    ui.label(RichText::new(if matches!(&self.pending, Some(Operation::ConsoleExec { name, .. }) if name == &m.name) { "Waiting for command output…" } else { "Command output will appear here." }).size(12.0).color(design::palette(ui).muted));
+                    design::note(
+                        ui,
+                        if matches!(&self.pending, Some(Operation::ConsoleExec { name, .. }) if name == &m.name)
+                        {
+                            "Waiting for command output…"
+                        } else {
+                            "Command output will appear here."
+                        },
+                    );
                 }
             }
 
             Tab::Overview => {
+                let edge = design::reach_panel_edge(ui, design::PAGE_MARGIN);
                 egui::ScrollArea::vertical()
                     .id_salt(("machine-detail", &m.name, self.tab))
                     .auto_shrink([false, false])
+                    .content_margin(edge)
                     .show(ui, |ui| self.machine_overview(ui, frame, &m, enabled));
             }
 
@@ -1084,7 +1149,7 @@ impl Studio {
                 if ui
                     .add_enabled(
                         enabled && matches!(m.state.as_str(), "created" | "stopped"),
-                        egui::Button::new("Edit settings…"),
+                        egui::Button::new("Edit settings"),
                     )
                     .on_disabled_hover_text(
                         "Stop this machine to change resources, saved folders and published ports.",
@@ -1178,18 +1243,14 @@ impl Studio {
             }
             ui.add_space(8.0);
             ui.separator();
-            ui.label(
-                RichText::new("Saved folders")
-                    .size(12.0)
-                    .color(design::palette(ui).muted),
-            );
+            ui.label(design::caption(ui, "Saved folders"));
             if !cfg!(windows)
                 && ui
                     .add_enabled(
                         enabled
                             && !self.docker.navigating()
                             && matches!(m.state.as_str(), "created" | "stopped"),
-                        egui::Button::new("Attach volume…"),
+                        egui::Button::new("Attach volume"),
                     )
                     .on_disabled_hover_text("Stop this machine to attach a persistent volume.")
                     .clicked()
@@ -1207,7 +1268,10 @@ impl Studio {
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         if ui
-                                            .small_button(format!("Copy {}", label.to_lowercase()))
+                                            .add(design::copy_button(format!(
+                                                "Copy {}",
+                                                label.to_lowercase()
+                                            )))
                                             .clicked()
                                         {
                                             ui.ctx().copy_text(path.clone());
@@ -1233,27 +1297,25 @@ impl Studio {
                                 );
                             });
                         }
-                        ui.label(
-                            RichText::new(match folder.mode.as_str() {
+                        ui.label(design::caption(
+                            ui,
+                            match folder.mode.as_str() {
                                 "ro" => "Read only",
                                 "rw" => "Read and write",
                                 "staged" => "Staged copy",
                                 mode => mode,
-                            })
-                            .size(11.5)
-                            .color(design::palette(ui).muted),
-                        );
+                            },
+                        ));
                     }
                 }
                 _ => {
-                    ui.label(
-                        RichText::new(if m.mounts == 0 {
+                    design::note(
+                        ui,
+                        if m.mounts == 0 {
                             "No saved folders".into()
                         } else {
                             format!("{} folders · details not reported", m.mounts)
-                        })
-                        .size(12.0)
-                        .color(design::palette(ui).muted),
+                        },
                     );
                 }
             }
@@ -1281,7 +1343,7 @@ impl Studio {
             let command = format!("smol _engine machine exec --name {} -it -- /bin/sh", m.name);
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Copy").clicked() {
+                    if ui.add(design::copy_button("Copy")).clicked() {
                         ui.ctx().copy_text(command.clone());
                     }
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -1374,7 +1436,11 @@ impl Studio {
                         if ui
                             .add_enabled(
                                 allowed,
-                                egui::Button::new("Force stop").fill(design::palette(ui).red),
+                                egui::Button::new(
+                                    RichText::new("Force stop")
+                                        .color(design::on_fill(design::palette(ui).red)),
+                                )
+                                .fill(design::palette(ui).red),
                             )
                             .clicked()
                         {
@@ -1397,7 +1463,7 @@ impl Studio {
                 ui.add_space(16.0);
                 let allowed = self.local_ready() && self.machines.iter().any(|m| m.name == name && m.can_delete());
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(allowed, egui::Button::new(RichText::new("Delete machine").color(Color32::WHITE)).fill(design::palette(ui).danger_fill)).clicked() {
+                    if ui.add_enabled(allowed, egui::Button::new(RichText::new("Delete machine").color(design::on_fill(design::palette(ui).danger_fill))).fill(design::palette(ui).danger_fill)).clicked() {
                         self.submit(Operation::Delete(name)); self.delete = None;
                     }
                     if ui.button("Cancel").clicked() { self.delete = None; }
@@ -1459,6 +1525,11 @@ impl eframe::App for Studio {
                 && visible,
         );
         self.docker.logic(&self.runtime);
+        if self.docker.can_navigate()
+            && let Some(destination) = self.queued_destination.take()
+        {
+            self.navigate(destination);
+        }
         self.receive_agents(ctx);
         self.receive_workload_menu(ctx);
         self.kubernetes.logic(
@@ -1608,8 +1679,11 @@ impl eframe::App for Studio {
             self.navigate(destination);
         }
         let switching = self.switcher.open;
-        if let Some(destination) = self.switcher.show(&ctx, self.docker.navigating()) {
-            self.navigate(destination);
+        if switching {
+            let items = self.switcher_items(&ctx);
+            if let Some(choice) = self.switcher.show(&ctx, &items, self.docker.navigating()) {
+                self.go_to(&ctx, choice);
+            }
         }
         if let Some((id, name)) = self.docker.take_terminal_request()
             && let Err(error) = self.terminals.open_container(&ctx, id, name)
@@ -1625,10 +1699,11 @@ impl eframe::App for Studio {
             .frame(
                 egui::Frame::new()
                     .fill(design::palette(ui).surface)
-                    .inner_margin(Margin::symmetric(16, 4)),
+                    .inner_margin(Margin::symmetric(16, 1)),
             )
             .show(ui, |ui| {
-                ui.spacing_mut().interact_size.y = 18.0;
+                // The Terminals button fits the 26 point bar without changing its height.
+                ui.spacing_mut().interact_size.y = 24.0;
                 ui.horizontal(|ui| {
                     self.terminals.status_button(ui);
                     let label = if self.close_notice {
@@ -1746,7 +1821,7 @@ impl eframe::App for Studio {
                     .frame(
                         egui::Frame::new()
                             .fill(design::palette(ui).base)
-                            .inner_margin(20),
+                            .inner_margin(design::PAGE_MARGIN),
                     )
                     .show(ui, |ui| self.networking_overview(ui));
             }
@@ -1768,20 +1843,14 @@ impl eframe::App for Studio {
                 }
             }
             Workspace::Machines => {
-                egui::Panel::top("machines-heading")
-                    .resizable(false)
-                    .frame(
-                        egui::Frame::new()
-                            .fill(design::palette(ui).base)
-                            .inner_margin(Margin::symmetric(22, 14)),
-                    )
-                    .show(ui, |ui| self.header(ui));
-                design::inventory_panel(ui, "machines-list").show(ui, |ui| {
+                design::page_header(ui, |ui| self.header(ui));
+                design::inventory_panel(ui, |ui| {
                     design::location_filter(
                         ui,
                         &mut self.query,
                         "Search machines…",
                         &mut self.location,
+                        true,
                     );
                     self.machine_list(ui);
                 });
@@ -1789,7 +1858,7 @@ impl eframe::App for Studio {
                     .frame(
                         egui::Frame::new()
                             .fill(design::palette(ui).base)
-                            .inner_margin(24),
+                            .inner_margin(design::PAGE_MARGIN),
                     )
                     .show(ui, |ui| {
                         if self.selected_cloud && self.cloud.selected().is_some() {
@@ -1798,41 +1867,38 @@ impl eframe::App for Studio {
                         } else if self.selected.is_some() && !self.selected_cloud {
                             self.details(ui, frame);
                         } else if !self.machines.is_empty() || !self.cloud.inventory().is_empty() {
-                            ui.add_space(100.0);
-                            ui.vertical_centered(|ui| {
-                                design::empty_state(
-                                    ui,
-                                    Icon::Machine,
-                                    "No matching machines",
-                                    "Try a different name or clear your filters.",
-                                );
-                                ui.add_space(16.0);
-                                if ui.button("Clear filters").clicked() {
-                                    self.query.clear();
-                                    self.state_filter = None;
-                                    self.location = Location::All;
-                                }
-                            });
+                            design::empty_page(
+                                ui,
+                                Icon::Machine,
+                                "No matching machines",
+                                "Try a different name or clear your filters.",
+                                |ui| {
+                                    if ui.button("Clear filters").clicked() {
+                                        self.query.clear();
+                                        self.state_filter = None;
+                                        self.location = Location::All;
+                                    }
+                                },
+                            );
                         } else {
-                            ui.add_space(100.0);
-                            ui.vertical_centered(|ui| {
-                                design::empty_state(
-                                    ui,
-                                    Icon::Machine,
-                                    "Your workspace starts here",
-                                    "Create a virtual machine, open a terminal, and get to work.",
-                                );
-                                ui.add_space(20.0);
-                                if ui
-                                    .add_enabled(
-                                        self.local_ready(),
-                                        design::primary(ui, "+  New machine"),
-                                    )
-                                    .clicked()
-                                {
-                                    self.create = Some(crate::new_machine_ui::Editor::default());
-                                }
-                            });
+                            design::empty_page(
+                                ui,
+                                Icon::Machine,
+                                "Your workspace starts here",
+                                "Create a virtual machine, open a terminal, and get to work.",
+                                |ui| {
+                                    if ui
+                                        .add_enabled(
+                                            self.local_ready(),
+                                            design::primary(ui, "+  New machine"),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.create =
+                                            Some(crate::new_machine_ui::Editor::default());
+                                    }
+                                },
+                            );
                         }
                     });
             }

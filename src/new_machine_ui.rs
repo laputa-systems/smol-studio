@@ -107,7 +107,10 @@ impl Editor {
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     fn gpu(&mut self, ui: &mut egui::Ui) {
-        if ui.checkbox(&mut self.draft.gpu, "Vulkan GPU").changed() {
+        if ui
+            .add(design::Checkbox::new(&mut self.draft.gpu, "Vulkan GPU"))
+            .changed()
+        {
             if self.draft.gpu && self.image_choice == ContainerImage::Bare {
                 self.image_choice = ContainerImage::Ubuntu;
                 self.draft.image = "ubuntu:24.04".into();
@@ -187,11 +190,7 @@ impl Editor {
             ))
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label(
-                    RichText::new("Create a virtual machine on this computer.")
-                        .size(12.0)
-                        .color(design::palette(ui).muted),
-                );
+                design::note(ui, "Create a virtual machine on this computer.");
                 ui.add_space(12.0);
                 let form_height = (ui.available_height() - 82.0).max(180.0);
                 ui.add_enabled_ui(enabled, |ui| {
@@ -245,19 +244,15 @@ impl Editor {
                             #[cfg(any(target_os = "macos", target_os = "linux"))]
                             self.gpu(ui);
                             #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-                            ui.checkbox(&mut self.draft.rosetta, "Run Intel Linux binaries (Rosetta)");
+                            ui.add(design::Checkbox::new(&mut self.draft.rosetta, "Run Intel Linux binaries (Rosetta)"));
                         });
                         ui.add_space(16.0);
                         ui.label(design::heading("Connectivity", 14.0));
-                        ui.checkbox(&mut self.draft.network, "Allow outbound network access");
+                        ui.add(design::Checkbox::new(&mut self.draft.network, "Allow outbound network access"));
                         crate::live_access_ui::bindings(ui,&mut self.draft.credentials);
-                        ui.checkbox(&mut self.draft.ssh_agent, "Forward this computer’s SSH agent");
+                        ui.add(design::Checkbox::new(&mut self.draft.ssh_agent, "Forward this computer’s SSH agent"));
                         if self.draft.ssh_agent {
-                            ui.label(
-                                RichText::new("Use your loaded SSH keys inside this machine without copying them.")
-                                    .small()
-                                    .color(design::palette(ui).muted),
-                            );
+                            design::note(ui, "Use your loaded SSH keys inside this machine without copying them.");
                         }
                         ui.add_space(8.0);
                         egui::CollapsingHeader::new(format!(
@@ -266,13 +261,7 @@ impl Editor {
                         ))
                         .id_salt("new-shared-folders")
                         .show(ui, |ui| {
-                            ui.label(
-                                RichText::new(
-                                    "Make a folder on your computer available inside the machine.",
-                                )
-                                .small()
-                                .color(design::palette(ui).muted),
-                            );
+                            design::note(ui, "Make a folder on your computer available inside the machine.",);
                             let mut remove = None;
                             let mut pick = None;
                             for (index, folder) in self.draft.folders.iter_mut().enumerate() {
@@ -280,9 +269,7 @@ impl Editor {
                                     design::card(ui.ctx()).show(ui, |ui| {
                                         ui.set_width(ui.available_width());
                                         ui.label(
-                                            RichText::new("On your computer")
-                                                .small()
-                                                .color(design::palette(ui).muted),
+                                            design::caption(ui, "On your computer"),
                                         );
                                         ui.horizontal(|ui| {
                                             ui.add(
@@ -292,14 +279,12 @@ impl Editor {
                                                     )
                                                     .hint_text("Choose a folder…"),
                                             );
-                                            if ui.button("Choose…").clicked() {
+                                            if ui.button("Choose").clicked() {
                                                 pick = Some(index);
                                             }
                                         });
                                         ui.label(
-                                            RichText::new("Inside the machine")
-                                                .small()
-                                                .color(design::palette(ui).muted),
+                                            design::caption(ui, "Inside the machine"),
                                         );
                                         ui.add(
                                             egui::TextEdit::singleline(&mut folder.guest)
@@ -307,11 +292,11 @@ impl Editor {
                                                 .hint_text("/workspace"),
                                         );
                                         ui.horizontal(|ui| {
-                                            ui.checkbox(&mut folder.read_only, "Read only");
+                                            ui.add(design::Checkbox::new(&mut folder.read_only, "Read only"));
                                             ui.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
                                                 |ui| {
-                                                    if ui.small_button("Remove").clicked() {
+                                                    if ui.button("Remove").clicked() {
                                                         remove = Some(index);
                                                     }
                                                 },
@@ -358,26 +343,8 @@ impl Editor {
                                         ui.add(
                                             egui::DragValue::new(&mut port.guest).range(1..=65535),
                                         );
-                                        egui::ComboBox::from_id_salt("protocol")
-                                            .selected_text(if port.protocol == Protocol::Tcp {
-                                                "TCP"
-                                            } else {
-                                                "UDP"
-                                            })
-                                            .width(64.0)
-                                            .show_ui(ui, |ui| {
-                                                ui.selectable_value(
-                                                    &mut port.protocol,
-                                                    Protocol::Tcp,
-                                                    "TCP",
-                                                );
-                                                ui.selectable_value(
-                                                    &mut port.protocol,
-                                                    Protocol::Udp,
-                                                    "UDP",
-                                                );
-                                            });
-                                        if ui.small_button("Remove").clicked() {
+                                        protocol_picker(ui, &mut port.protocol);
+                                        if ui.button("Remove").clicked() {
                                             remove = Some(index);
                                         }
                                     });
@@ -393,21 +360,13 @@ impl Editor {
                                     protocol: Protocol::Tcp,
                                 });
                             }
-                            ui.label(
-                                RichText::new("Published ports also enable networking.")
-                                    .small()
-                                    .color(design::palette(ui).muted),
-                            );
+                            design::note(ui, "Published ports also enable networking.");
                         });
                         ui.add_space(8.0);
                         egui::CollapsingHeader::new("First-start setup")
                             .id_salt("new-first-start")
                             .show(ui, |ui| {
-                                ui.label(
-                                    RichText::new("Run a shell script inside the machine on its first start.")
-                                        .small()
-                                        .color(design::palette(ui).muted),
-                                );
+                                design::note(ui, "Run a shell script inside the machine on its first start.");
                                 ui.add(
                                     egui::TextEdit::multiline(&mut self.draft.init_script)
                                         .id_salt("first-start-script")
@@ -415,13 +374,9 @@ impl Editor {
                                         .desired_width(f32::INFINITY)
                                         .desired_rows(6)
                                         .char_limit(16 * 1024)
-                                        .hint_text("mkdir -p /workspace/project"),
+                                        .hint_text(RichText::new("mkdir -p /workspace/project").monospace()),
                                 );
-                                ui.label(
-                                    RichText::new("Enable outbound networking above if setup needs to download packages.")
-                                        .small()
-                                        .color(design::palette(ui).muted),
-                                );
+                                design::note(ui, "Enable outbound networking above if setup needs to download packages.");
                             });
                         ui.add_space(8.0);
                         let duplicate = machines.iter().any(|m| m.name == self.draft.name);
@@ -444,16 +399,10 @@ impl Editor {
                     if creating {
                         ui.spinner();
                         ui.label(
-                            RichText::new("Creating machine…")
-                                .small()
-                                .color(design::palette(ui).muted),
+                            design::caption(ui, "Creating machine…"),
                         );
                     } else {
-                        ui.label(
-                            RichText::new("Starts when you’re ready.")
-                                .small()
-                                .color(design::palette(ui).muted),
-                        );
+                        design::note(ui, "Starts when you’re ready.");
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let valid = self.draft.validate_local().is_ok()
@@ -479,6 +428,21 @@ impl Editor {
             });
         ((!open || close) && enabled, action)
     }
+}
+
+/// The TCP or UDP choice for a published port.
+pub(crate) fn protocol_picker(ui: &mut egui::Ui, protocol: &mut Protocol) {
+    egui::ComboBox::from_id_salt("protocol")
+        .selected_text(if *protocol == Protocol::Tcp {
+            "TCP"
+        } else {
+            "UDP"
+        })
+        .width(64.0)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(protocol, Protocol::Tcp, "TCP");
+            ui.selectable_value(protocol, Protocol::Udp, "UDP");
+        });
 }
 
 #[cfg(test)]

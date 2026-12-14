@@ -86,7 +86,7 @@ impl DockerView {
     }
 
     pub(super) fn container_list(&mut self, ui: &mut egui::Ui, runtime: &Runtime) {
-        design::inventory_panel(ui, "container-list").show(ui, |ui| {
+        design::inventory_panel(ui, |ui| {
             self.local_filter(ui);
             design::eyebrow(ui, &format!("CONTAINERS  /  {}", self.rows.len()));
             ui.add_space(8.0);
@@ -97,21 +97,23 @@ impl DockerView {
                 &self.query,
             );
             if visible.is_empty() && self.valid {
-                ui.label(
-                    RichText::new(if self.rows.is_empty() && self.projects.is_empty() {
+                design::note(
+                    ui,
+                    if self.rows.is_empty() && self.projects.is_empty() {
                         "No containers yet"
                     } else {
-                        "No matching projects or containers"
-                    })
-                    .small()
-                    .color(design::palette(ui).muted),
+                        "No matches"
+                    },
                 );
             }
-            if self.pending.is_some() {
+            if !self.looks_idle() {
                 ui.disable();
             }
+            let edge = design::reach_panel_edge(ui, design::LIST_MARGIN);
             egui::ScrollArea::vertical()
                 .id_salt("container-list-scroll")
+                .auto_shrink([false, false])
+                .content_margin(edge)
                 .show_rows(ui, 60.0, visible.len(), |ui, range| {
                     for entry in &visible[range] {
                         match *entry {
