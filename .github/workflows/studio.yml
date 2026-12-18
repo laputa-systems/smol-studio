@@ -122,3 +122,17 @@ jobs:
         run: |
           python packaging/docker_tools.py --output "${{ runner.temp }}/studio-docker-tools" --cache "${{ runner.temp }}/studio-docker-downloads"
           python tests/credential_helper_linux.py --helper "${{ runner.temp }}/studio-docker-tools/bin/docker-credential-secretservice" --docker "${{ runner.temp }}/studio-docker-tools/bin/docker" --reference-cache "${{ runner.temp }}/credential-reference"
+  linux-headless:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Check the production dependency graph
+        shell: bash
+        run: |
+          cargo tree --locked -p smol-studio --no-default-features --edges normal --prefix none > "$RUNNER_TEMP/headless-deps"
+          if grep -E '^(eframe|egui|winit|wgpu|rfd|vt100|portable-pty) v' "$RUNNER_TEMP/headless-deps"; then
+            echo 'A desktop dependency was selected for the headless binary.'
+            exit 1
+          fi
+      - run: cargo test --locked -p smol-studio --no-default-features --test headless_cli

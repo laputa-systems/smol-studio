@@ -36,6 +36,27 @@ python3 "$studio/packaging/package.py" --cli-archive "${cli[0]}" --cli-checksums
   --runtime-archive "${engine[0]}" --checksums "$inputs" --output dist
 ```
 
+## Build a headless Linux package
+
+The default build still includes the desktop. For a CLI-only executable, use
+`cargo build --locked --release --no-default-features --bin smol-studio`.
+To bundle the pinned SMOL runtime and Docker tools, run this on Linux x86-64
+from the repository root:
+
+```sh
+work=$(mktemp -d)
+inputs="$PWD/packaging/linux-x86_64-inputs.sha256"
+bash packaging/fetch-linux-inputs.sh "$work"
+python3 packaging/package.py --headless \
+  --cli-archive "$work"/smol-*-linux-x86_64.tar.gz --cli-checksums "$inputs" \
+  --runtime-archive "$work"/smolvm-*-linux-x86_64.tar.gz --checksums "$inputs" \
+  --output "$work/dist"
+```
+
+Extract the `-headless.tar.gz` and run `./smol-studio --prepare-containers`
+from the extracted directory. Keep its bundled tools beside it. This variant
+has no desktop installer and still needs working `/dev/kvm` access to run a VM.
+
 ## Runtime updates
 
 Studio consumes matching Smol CLI and smolvm distributions. Contribute engine changes to smolvm, guest-kernel changes to its libkrunfw dependency, and CLI changes to Smol. Tagged builds download both archives directly from their upstream GitHub Releases and verify the pinned checksums. When the upstream distributions are available, pin their archive checksums and run Studio’s capability checks and affected benchmarks.
