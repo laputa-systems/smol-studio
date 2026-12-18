@@ -56,6 +56,8 @@ python3 packaging/package.py --headless \
 Extract the `-headless.tar.gz` and run `./smol-studio --prepare-containers`
 from the extracted directory. Keep its bundled tools beside it. This variant
 has no desktop installer and still needs working `/dev/kvm` access to run a VM.
+Its `--mcp` command forwards tool calls to a separate, already-running Studio
+desktop in the same user session; it does not start one.
 
 ## Runtime updates
 

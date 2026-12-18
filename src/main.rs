@@ -192,10 +192,16 @@ fn main() -> MainResult {
             Some("--cli") => runtime.executable = path_argument(&mut args, "--cli"),
             Some("--help" | "-h") => {
                 println!(
-                    "Smol Studio\n\nUsage: smol-studio [--cli PATH] [--prepare-containers]\n       smol-studio [--cli PATH] --build-for-kubernetes CLUSTER IMAGE:TAG FOLDER\n       smol-studio [--cli PATH] --wait-for-kubernetes-image CLUSTER IMAGE:TAG\n       smol-studio [--cli PATH] --install-mac-command VM\n       smol-studio --migrate-orbstack-url URL\n       smol-studio --mcp\n\nThe Smol CLI is found beside Studio, on PATH, or through SMOL_STUDIO_CLI.\nAgent tools connect to the open desktop through MCP stdio.\nClosing Studio leaves machines running."
+                    "Smol Studio\n\nUsage: smol-studio [--cli PATH] [--prepare-containers]\n       smol-studio [--cli PATH] --build-for-kubernetes CLUSTER IMAGE:TAG FOLDER\n       smol-studio [--cli PATH] --wait-for-kubernetes-image CLUSTER IMAGE:TAG\n       smol-studio [--cli PATH] --install-mac-command VM\n       smol-studio --migrate-orbstack-url URL\n       smol-studio --mcp\n\nThe Smol CLI is found beside Studio, on PATH, or through SMOL_STUDIO_CLI."
+                );
+                #[cfg(feature = "gui")]
+                println!(
+                    "Agent tools connect to the open desktop through MCP stdio.\nClosing Studio leaves machines running."
                 );
                 #[cfg(not(feature = "gui"))]
-                println!("\nThis build has no desktop UI; choose an explicit command.");
+                println!(
+                    "\nThis build has no desktop UI; choose an explicit command.\n--mcp forwards tool calls to a separate, already-running Studio desktop."
+                );
                 #[cfg(all(feature = "gui", target_os = "linux"))]
                 println!(
                     "\nInstall or upgrade: smol-studio --install\nList installed versions: smol-studio --installed-versions\nRestore an installed version: smol-studio --restore-version ID"

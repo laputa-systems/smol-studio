@@ -30,8 +30,10 @@ fn headless_binary_dispatches_container_setup_without_a_display() {
     assert!(help.status.success());
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.contains("--prepare-containers"));
-    assert!(!help.contains("--install without"));
-    assert!(!help.contains("smol-studio --install\n"));
+    assert!(
+        help.contains("--mcp forwards tool calls to a separate, already-running Studio desktop")
+    );
+    assert!(!help.contains("Install or upgrade:"));
 
     let desktop = run(&[]);
     assert_eq!(desktop.status.code(), Some(2));
