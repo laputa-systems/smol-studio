@@ -5,7 +5,7 @@ pub mod app_routes;
 pub mod cloud;
 mod credential_store;
 pub mod inventory;
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "gui", target_os = "linux"))]
 pub mod linux_install;
 pub mod machine_access;
 pub mod machine_settings;
@@ -22,6 +22,7 @@ mod docker_tools;
 pub mod editor;
 mod shell_tools;
 
+#[cfg(any(feature = "gui", test))]
 pub mod terminal;
 
 pub mod compose;

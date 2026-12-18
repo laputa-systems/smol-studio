@@ -1,36 +1,67 @@
-#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+#![cfg_attr(
+    all(feature = "gui", target_os = "windows"),
+    windows_subsystem = "windows"
+)]
 
+#[cfg(feature = "gui")]
 mod activity_monitor_ui;
+#[cfg(feature = "gui")]
 mod app_access_ui;
+#[cfg(feature = "gui")]
 mod appearance;
+#[cfg(feature = "gui")]
 mod cloud_ui;
+#[cfg(feature = "gui")]
 mod command_progress_ui;
+#[cfg(feature = "gui")]
 mod design;
+#[cfg(feature = "gui")]
 mod desktop_menu;
+#[cfg(feature = "gui")]
 mod docker_ui;
+#[cfg(feature = "gui")]
 mod file_picker;
+#[cfg(feature = "gui")]
 mod files_ui;
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "gui", target_os = "linux"))]
 mod installation_ui;
+#[cfg(feature = "gui")]
 mod kubernetes_ui;
+#[cfg(feature = "gui")]
 mod live_access_ui;
+#[cfg(feature = "gui")]
 mod live_logs_ui;
+#[cfg(feature = "gui")]
 mod local_apps_ui;
+#[cfg(feature = "gui")]
 mod machine_settings_ui;
+#[cfg(feature = "gui")]
 mod navigation_ui;
+#[cfg(feature = "gui")]
 mod new_machine_ui;
+#[cfg(feature = "gui")]
 mod search_ui;
+#[cfg(feature = "gui")]
 mod terminal_ui;
-#[cfg(test)]
+#[cfg(all(feature = "gui", test))]
 mod test_support;
+#[cfg(feature = "gui")]
 mod ui;
+#[cfg(feature = "gui")]
 mod usage_ui;
+#[cfg(feature = "gui")]
 mod visibility;
 
+#[cfg(feature = "gui")]
 use eframe::egui;
 use smol_studio::runtime::Runtime;
 
-fn main() -> eframe::Result {
+#[cfg(feature = "gui")]
+type MainResult = eframe::Result;
+#[cfg(not(feature = "gui"))]
+type MainResult = Result<(), std::convert::Infallible>;
+
+fn main() -> MainResult {
     #[cfg(unix)]
     if std::env::args_os().nth(1).as_deref()
         == Some(std::ffi::OsStr::new("--watch-container-mounts"))
@@ -71,7 +102,7 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "gui", target_os = "linux"))]
     if let Some(result) = installation_command() {
         if let Err(error) = result {
             eprintln!("{error}");
@@ -79,7 +110,7 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(all(feature = "gui", target_os = "linux"))]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--install")) {
         if std::env::args_os().count() != 2 {
             eprintln!("Run smol-studio --install without other arguments.");
@@ -161,9 +192,17 @@ fn main() -> eframe::Result {
             Some("--cli") => runtime.executable = path_argument(&mut args, "--cli"),
             Some("--help" | "-h") => {
                 println!(
-                    "Smol Studio\n\nUsage: smol-studio [--cli PATH] [--prepare-containers]\n       smol-studio [--cli PATH] --build-for-kubernetes CLUSTER IMAGE:TAG FOLDER\n       smol-studio [--cli PATH] --wait-for-kubernetes-image CLUSTER IMAGE:TAG\n       smol-studio [--cli PATH] --install-mac-command VM\n       smol-studio --migrate-orbstack-url URL\n       smol-studio --mcp\n\nThe Smol CLI is found beside Studio, on PATH, or through SMOL_STUDIO_CLI.\nAgent tools connect to the open desktop through MCP stdio.\nClosing Studio leaves machines running."
+                    "Smol Studio\n\nUsage: smol-studio [--cli PATH] [--prepare-containers]\n       smol-studio [--cli PATH] --build-for-kubernetes CLUSTER IMAGE:TAG FOLDER\n       smol-studio [--cli PATH] --wait-for-kubernetes-image CLUSTER IMAGE:TAG\n       smol-studio [--cli PATH] --install-mac-command VM\n       smol-studio --migrate-orbstack-url URL\n       smol-studio --mcp\n\nThe Smol CLI is found beside Studio, on PATH, or through SMOL_STUDIO_CLI."
                 );
-                #[cfg(target_os = "linux")]
+                #[cfg(feature = "gui")]
+                println!(
+                    "Agent tools connect to the open desktop through MCP stdio.\nClosing Studio leaves machines running."
+                );
+                #[cfg(not(feature = "gui"))]
+                println!(
+                    "\nThis build has no desktop UI; choose an explicit command.\n--mcp forwards tool calls to a separate, already-running Studio desktop."
+                );
+                #[cfg(all(feature = "gui", target_os = "linux"))]
                 println!(
                     "\nInstall or upgrade: smol-studio --install\nList installed versions: smol-studio --installed-versions\nRestore an installed version: smol-studio --restore-version ID"
                 );
@@ -244,6 +283,17 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
+    open_desktop(runtime, relaunch)
+}
+
+#[cfg(not(feature = "gui"))]
+fn open_desktop(_runtime: Runtime, _relaunch: bool) -> MainResult {
+    eprintln!("This build has no desktop UI. Run smol-studio --help for available commands.");
+    std::process::exit(2);
+}
+
+#[cfg(feature = "gui")]
+fn open_desktop(runtime: Runtime, relaunch: bool) -> MainResult {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
     let _instance = loop {
         match smol_studio::preferences::instance_lock() {
@@ -284,24 +334,26 @@ fn main() -> eframe::Result {
 }
 
 /// Size the window opens at.
+#[cfg(feature = "gui")]
 pub(crate) const DEFAULT_WINDOW_SIZE: egui::Vec2 = egui::vec2(1080.0, 720.0);
 /// Smallest window the layout tests hold every page to.
+#[cfg(feature = "gui")]
 pub(crate) const MIN_WINDOW_SIZE: egui::Vec2 = egui::vec2(960.0, 640.0);
 
 /// eframe replaces the macOS application icon with any non-empty icon, so the
 /// bundle's `SmolStudio.icns` stays the Dock icon only when this one is empty.
-#[cfg(target_os = "macos")]
+#[cfg(all(feature = "gui", target_os = "macos"))]
 fn window_icon() -> egui::IconData {
     egui::IconData::default()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(feature = "gui", not(target_os = "macos")))]
 fn window_icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(include_bytes!("../assets/brand-mark.png"))
         .expect("bundled Studio icon")
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "gui", target_os = "linux"))]
 fn installation_command() -> Option<Result<(), String>> {
     use smol_studio::linux_install::{RestoreRequest, installed_versions, restore_version};
     let args: Vec<_> = std::env::args_os().skip(1).collect();

@@ -29,6 +29,7 @@ parser.add_argument('--runtime-archive', type=Path, required=True)
 parser.add_argument('--checksums', type=Path, required=True)
 parser.add_argument('--output', type=Path, default=app / 'dist')
 parser.add_argument('--tool-cache', type=Path, default=app / 'target' / 'docker-tools-cache')
+parser.add_argument('--headless', action='store_true', help='Package Linux CLI without the desktop UI.')
 args = parser.parse_args()
 def verified_archive(path, checksums):
     path = path.resolve()
@@ -46,6 +47,8 @@ version = tomllib.loads((app / 'Cargo.toml').read_text())['package']['version']
 system, arch = target()
 if system not in ('linux', 'darwin', 'windows'):
     raise SystemExit('Supported desktop platforms are macOS, Linux and Windows.')
+if args.headless and system != 'linux':
+    raise SystemExit('--headless packaging is supported on Linux only.')
 for distribution in (archive, cli_archive):
     if f'-{system}-{arch}.' not in distribution.name:
         raise SystemExit('Both archives must match this build host and architecture.')
@@ -53,8 +56,11 @@ if (not archive.name.startswith('smolvm-') or not cli_archive.name.startswith('s
         archive.name.removeprefix('smolvm-') != cli_archive.name.removeprefix('smol-')):
     raise SystemExit('Smol CLI and engine archives must have matching versions and formats.')
 # Cargo reports the actual artifact, including CARGO_TARGET_DIR / configured targets.
-built = subprocess.run(['cargo', 'build', '--release', '--locked', '--message-format=json',
-                        '--manifest-path', str(app / 'Cargo.toml')],
+build = ['cargo', 'build', '--release', '--locked', '--message-format=json',
+         '--manifest-path', str(app / 'Cargo.toml')]
+if args.headless:
+    build += ['--no-default-features', '--bin', 'smol-studio']
+built = subprocess.run(build,
                        check=True, stdout=subprocess.PIPE, text=True)
 artifacts = [json.loads(line) for line in built.stdout.splitlines()]
 executables = [Path(item['executable']) for item in artifacts
@@ -66,6 +72,8 @@ if len(executables) != 1:
 verify_machine(executables[0], system, arch)
 args.output.mkdir(parents=True, exist_ok=True)
 name = f'smol-studio-{version}-{system}-{arch}'
+if args.headless:
+    name += '-headless'
 def write_checksum(artifact):
     with artifact.open('rb') as source:
         digest = hashlib.file_digest(source, 'sha256').hexdigest()
@@ -114,9 +122,10 @@ with tempfile.TemporaryDirectory() as temporary:
     studio = 'smol-studio.exe' if system == 'windows' else 'smol-studio'
     shutil.copy2(executables[0], binaries / studio)
     resources = contents / 'Resources' if system == 'darwin' else binaries
-    (resources / 'licenses').mkdir(parents=True, exist_ok=True)
-    shutil.copy2(app / 'assets/Inter-LICENSE.txt', resources / 'licenses/Inter.txt')
-    shutil.copy2(app / 'assets/Lucide-LICENSE.txt', resources / 'licenses/Lucide.txt')
+    if not args.headless:
+        (resources / 'licenses').mkdir(parents=True, exist_ok=True)
+        shutil.copy2(app / 'assets/Inter-LICENSE.txt', resources / 'licenses/Inter.txt')
+        shutil.copy2(app / 'assets/Lucide-LICENSE.txt', resources / 'licenses/Lucide.txt')
     shutil.copytree(cli, resources / 'runtime', symlinks=True)
     shutil.copytree(engine, resources / 'engine', symlinks=True)
     docker_tools = bundle_docker_tools(resources / 'docker', args.tool_cache, system, arch)
@@ -144,7 +153,7 @@ with tempfile.TemporaryDirectory() as temporary:
         'runtimeArchive': archive.name, 'runtimeSha256': actual,
         'platform': system, 'architecture': arch,
         'dockerTools': {item['name']: item['version'] for item in docker_tools['artifacts']}}, indent=2))
-    if system == 'linux':
+    if system == 'linux' and not args.headless:
         shutil.copy2(app / 'packaging' / 'smol-studio.svg', root)
     if system == 'darwin':
         iconset = temporary / 'SmolStudio.iconset'
@@ -168,7 +177,8 @@ with tempfile.TemporaryDirectory() as temporary:
         subprocess.run(['codesign', '--force', '--sign', '-', str(bundle)], check=True)
         subprocess.run(['codesign', '--verify', '--deep', '--strict', str(bundle)], check=True)
     if system == 'linux':
-        write_manifest(root)
+        if not args.headless:
+            write_manifest(root)
         destination = args.output / f'{name}.tar.gz'
         with tarfile.open(destination, 'w:gz') as bundle:
             bundle.add(root, arcname=name)
